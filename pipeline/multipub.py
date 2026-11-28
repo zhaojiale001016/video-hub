@@ -24,7 +24,7 @@ SAU_DIR = "vendor/sau"
 # bilibili 由内置 biliup 走)。extra_platforms 可勾选其中任意平台;
 # 未列出的自定义 id 也允许(按 sau 实际支持)。
 SAU_PLATFORMS = [
-    "kuaishou", "tencent", "douyin", "baijiahao",
+    "kuaishou", "tencent", "douyin", "xiaohongshu", "baijiahao",
     "weibo", "youtube", "facebook-page", "instagram",
     "alipay", "hupu", "dayu", "zhihu",
 ]
@@ -50,7 +50,7 @@ def valid_platform_id(pid: str) -> str | None:
 _NO_THUMB = {"zhihu", "facebook-page"}   # 不支持 --thumbnail
 _NO_TAGS = {"zhihu"}                     # 不支持 --tags
 _LAND_THUMB = {"tencent", "douyin"}      # 支持 --thumbnail-landscape 横版位 + --thumbnail-portrait 竖版位
-_PORTRAIT_THUMB = {"kuaishou"}                # 竖版信息流: 有 3:4 竖封时优先喂竖封
+_PORTRAIT_THUMB = {"kuaishou", "xiaohongshu"}  # 竖版信息流: 有 3:4 竖封时优先喂竖封
 _NO_SCHEDULE = {"weibo", "instagram", "hupu",
                 "baijiahao", "alipay"}   # 不支持 --schedule
 LOGIN_CMD = {"kuaishou": "ks", "tencent": "sph"}   # 便捷别名; 通用命令 login-extra <platform>
