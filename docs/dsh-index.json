@@ -1,166 +1,180 @@
 {
- "format": 1,
- "title": {
-  "en": "video-hub plugins",
-  "zh": "video-hub 插件"
- },
- "plugins": [
-  {
-   "name": "dsh-video-hub",
-   "title": "video-hub",
-   "description": "本地视频搬运中台的 23 个 hub_* 工具：查队列/改元数据/发布/补投/加源/追任务进度",
-   "icon": "icons/dsh-video-hub.svg",
-   "author": "zhaojiale001016",
-   "homepage": "https://github.com/zhaojiale001016/video-hub",
-   "repository": {
-    "url": "https://github.com/zhaojiale001016/video-hub"
-   },
-   "keywords": [
-    "video",
-    "bilibili",
-    "automation"
-   ],
-   "versions": [
+  "format": 1,
+  "title": {
+    "en": "video-hub plugins",
+    "zh": "video-hub 插件"
+  },
+  "plugins": [
     {
-     "version": "0.3.6",
-     "publishTimestamp": 1796007981,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "80cd54f2528d43a397401748122a978b3ddc0fe6",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.5",
-     "publishTimestamp": 1796006995,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "4bc702fb0d4d5c2f37c8b7a2f385e05a470e7ae6",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.4",
-     "publishTimestamp": 1796006627,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "f7143eb88bb89111b718f288671425fb5d933063",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.3",
-     "publishTimestamp": 1796006311,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "f1dc733a9e603610fc082ebabc2a492e073b7b82",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.2",
-     "publishTimestamp": 1795871297,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "a749a0945f6d3197a3ddf5ef1f41f73b87f09558",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.1",
-     "publishTimestamp": 1795870937,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "ad47535721846993ee3edb87d7aae5d619565eb4",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.3.0",
-     "publishTimestamp": 1795767729,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "e1f372c46e1998289e4dbb4629688bcec43f40c5",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.2.1",
-     "publishTimestamp": 1795750927,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "e1f372c46e1998289e4dbb4629688bcec43f40c5",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.2.0",
-     "publishTimestamp": 1795685988,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "d69bb47ec0f5c5fbbd8499508be40260fe8e7d9b",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "node": "^22.19.0 || >=24.0.0",
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
-    },
-    {
-     "version": "0.1.0",
-     "publishTimestamp": 1751500800,
-     "source": {
-      "type": "git",
-      "url": "https://github.com/zhaojiale001016/video-hub",
-      "commit": "dc0f2d64ace61ba7a9d2047214f45dee9d883532",
-      "path": "plugins/dsh-video-hub"
-     },
-     "engines": {
-      "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
-     }
+      "name": "dsh-video-hub",
+      "title": "video-hub",
+      "description": "本地视频搬运中台的 23 个 hub_* 工具：查队列/改元数据/发布/补投/加源/追任务进度",
+      "icon": "icons/dsh-video-hub.svg",
+      "author": "zhaojiale001016",
+      "homepage": "https://github.com/zhaojiale001016/video-hub",
+      "repository": {
+        "url": "https://github.com/zhaojiale001016/video-hub"
+      },
+      "keywords": [
+        "video",
+        "bilibili",
+        "automation"
+      ],
+      "versions": [
+        {
+          "version": "0.3.7",
+          "publishTimestamp": 1796010642,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "ddc0699f39c0042ce27c1975d112007f1e0bf3ec",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.6",
+          "publishTimestamp": 1796007981,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "80cd54f2528d43a397401748122a978b3ddc0fe6",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.5",
+          "publishTimestamp": 1796006995,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "4bc702fb0d4d5c2f37c8b7a2f385e05a470e7ae6",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.4",
+          "publishTimestamp": 1796006627,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "f7143eb88bb89111b718f288671425fb5d933063",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.3",
+          "publishTimestamp": 1796006311,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "f1dc733a9e603610fc082ebabc2a492e073b7b82",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.2",
+          "publishTimestamp": 1795871297,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "a749a0945f6d3197a3ddf5ef1f41f73b87f09558",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.1",
+          "publishTimestamp": 1795870937,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "ad47535721846993ee3edb87d7aae5d619565eb4",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1795767729,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "e1f372c46e1998289e4dbb4629688bcec43f40c5",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.2.1",
+          "publishTimestamp": 1795750927,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "e1f372c46e1998289e4dbb4629688bcec43f40c5",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1795685988,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "d69bb47ec0f5c5fbbd8499508be40260fe8e7d9b",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1751500800,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "dc0f2d64ace61ba7a9d2047214f45dee9d883532",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        }
+      ]
     }
-   ]
-  }
- ]
+  ]
 }
