@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>video-hub · 视频搬运流水线</title>
-<meta name="description" content="开源、本地私有的视频搬运流水线：订阅源 → 下载 → 字幕翻译烧录 → LLM 中文元数据 → 审核 → B站/快手/抖音等 14 平台投递。五层防重，逐平台记账，agent 四种方式接管。">
+<meta name="description" content="开源、本地私有的视频搬运流水线：订阅源 → 下载 → 字幕翻译烧录 → LLM 中文元数据 → 审核 → B站/快手/抖音等 12 平台投递。五层防重，逐平台记账，agent 四种方式接管。">
 <meta property="og:title" content="video-hub · 视频搬运流水线">
 <meta property="og:description" content="订阅源进，各平台稿件出。本地跑的一条显式、可干预、可补投的视频流水线。">
 <meta property="og:type" content="website">
@@ -304,7 +304,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
   </div>
   <div class="wrap">
     <div class="statline rv in" style="--d:.24s">
-      <div><b>14</b><span>可投递平台</span></div>
+      <div><b>12</b><span>可投递平台</span></div>
       <div><b>7</b><span>流水线环节</span></div>
       <div><b>5</b><span>层防重复</span></div>
       <div><b>23</b><span>agent 工具</span></div>
@@ -338,7 +338,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         <p>下载前按目标平台逐平台搜相似稿：B站（登录态在时中文最大语料代理探测）+ YouTube 免登录搜索；无公开搜索的平台靠本地防线兜底。相似度 <b>≥0.72</b> 拦全平台腿，<b>≥0.85</b> 直接跳过并清文件。</p></div>
       <div class="step rv"><div class="no">03</div>
         <h3>下载入库<code>yt-dlp + archive</code></h3>
-        <p>清晰度上限、代理、每日额度 <code>daily_download_limit</code>、磁盘水位 <code>min_free_gb</code> 都是守卫。顺手做片头纯黑段修剪、封面源缩略图优先(缺失走 <b>AI 封面</b>: 抽亮帧+LLM文案压字)、自动裁 <b>3:4 竖封</b>。archive 记录保证重下永不重复拉流。</p></div>
+        <p>清晰度上限、代理、每日额度 <code>daily_download_limit</code>、磁盘水位 <code>min_free_gb</code> 都是守卫。顺手做片头纯黑段修剪、封面源缩略图优先(缺失走 <b>AI 封面</b>: 抽亮帧+LLM文案压字)、<b>3:4 竖封</b>整图居中+模糊底不裁主体；封面策略可按内容线 <code>cover_line_policy</code>(auto/plain/manual) 细调。archive 记录保证重下永不重复拉流。</p></div>
       <div class="step rv"><div class="no">04</div>
         <h3>字幕：生肉 → 熟肉<code>whisper</code></h3>
         <p>按内容线配策略：<code>always / auto / subs_only / never</code>。auto 模式先试转前 3 分钟、VAD 过滤幻觉、≥60字/分钟才判定有解说。字号随分辨率自适应，烧录或外挂可选。</p></div>
@@ -347,10 +347,10 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         <p>本地 kscc 或任意 OpenAI 兼容后端，按内容线风格生成：标题 ≤80 字、标签 ≤12 个、简介 ≤1500 字，并给出 B站分区建议。随时「重生成」。</p></div>
       <div class="step rv"><div class="no">06</div>
         <h3>人工审核<code>管理台</code></h3>
-        <p>FastAPI 单页管理台：五态队列、封面预览、抽屉里改标题/简介/标签、勾发布平台、设定时；封面面板可改钩子字/换帧/去字/上传图，钩子字持久化回显。批量重试/恢复按筛选作用于全库，服务端搜索直达任意条目；平台中枢页收齐全平台登录态/启用开关/创作中心直达。published 之后锁死只读——不与线上稿件脱节。</p></div>
+        <p>FastAPI 单页管理台：五态队列、封面预览、抽屉里改标题/简介/标签、勾发布平台、设定时；封面面板可改钩子字/换帧/去字/上传图，钩子字持久化回显。批量重试/恢复按筛选作用于全库，服务端搜索直达任意条目；平台中枢页收齐全平台登录态/启用开关/创作中心直达；每日巡检顺带把 B站稿件的播放/点赞/收藏/评论回流到卡片。published 之后锁死只读——不与线上稿件脱节。</p></div>
       <div class="step rv"><div class="no">07</div>
         <h3>逐平台投递<code>publish</code></h3>
-        <p>B站走 biliup-rs（分区/活动/版权/定时），其余 13 平台走浏览器自动化。<b>每平台独立记账 extra_pub</b>，失败不阻断、原因自动归类（登录失效/风控/限流）；补投自动跳过已成功平台。</p></div>
+        <p>B站走 biliup-rs（分区/活动/版权/定时），其余 11 平台走浏览器自动化。<b>每平台独立记账 extra_pub</b>，失败不阻断、原因自动归类（登录失效/风控/限流）；补投自动跳过已成功平台。</p></div>
     </div>
     <div class="guard rv">
       <div><div class="g-no">GUARD 01</div><b>DB 唯一键</b><p>UNIQUE(platform, source_id)——同一视频只入队一次，频道源和搜索源命中也合并；本地导入按内容指纹去重，改路径/改名挡不住</p></div>
@@ -384,7 +384,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         </div>
       </div>
       <div class="panel rv" style="--d:.08s">
-        <h3>social-auto-upload<span class="tag">13 平台 · 浏览器自动化</span></h3>
+        <h3>social-auto-upload<span class="tag">11 平台 · 浏览器自动化</span></h3>
         <p>vendored 副本独立 venv 隔离。各平台能力有差异——封面/标签/定时参数按能力矩阵自动适配，不支持的平台自动跳过对应参数。分平台错峰 <code>offset_min</code>、有头模式 <code>headed</code> 人工过风控、自主声明 <code>declaration</code> 都可按平台配；封面策略 <code>cover=auto</code> 则交给平台自带推荐封面（抖音推荐帧/快手自动封面等），默认 <code>file</code> 用本机封面（源缩略图优先/AI压字兜底）。封面有整套防御：设封面失败重试 3 次仍败则<b>发布前中止</b>(<code>cover_strict</code>)；确认后等 <code>cover_settle_s</code> 落账再点发布；快手识别「扫码验证」风控弹窗等人工扫码、描述打完回读校验防发无标题稿；发布后到作品列表<b>核验缩略图实际落账</b>并记账 <code>cover_live</code>。</p>
         <div class="matrix">
           <table>
@@ -407,6 +407,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         <tr><td class="p">tencent</td><td class="s"><span class="pill ok">✓ ok</span></td><td class="d">视频号成功，与快手失败互不干扰——平台间零阻断</td></tr>
         <tr><td class="p">douyin</td><td class="s"><span class="pill wait">⏰ 18:00</span></td><td class="d">错峰定时已占位（publish_slots 自动分配档位）</td></tr>
       </table>
+      <div style="padding:10px 18px;font-size:12px;color:var(--tx3);border-top:1px solid var(--line);line-height:1.7">每条腿出结果<b>立即落盘</b>——进程中途死掉也不丢账，重试不重复发帖；每次尝试另记 <code>pub_attempts</code> 表可回溯（<code>GET /api/items/{id}/attempts</code>）。全部目标平台成功后本地文件才按配置自动清理。</div>
     </div>
   </div>
 </section>
@@ -441,6 +442,10 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         <p>子进程/第三方报错按模式归类——登录失效/风控/超时/磁盘/限流/审核，UI 不吃原始 stderr。</p></div>
       <div class="bc rv"><div class="k">Mix</div><h3>内容线混排</h3>
         <p><code>download_mix_lines</code> 批量下载按线轮转取稿，每日额度跨线均摊，不被单一线吃满。</p></div>
+      <div class="bc rv"><div class="k">Resilience</div><h3>断网熔断</h3>
+        <p>网络类错误(DNS/超时/5xx)留队重试不改状态，连续 3 条熔断本轮；单条累计 3 次才判 failed——一次断网不再扫掉整队。</p></div>
+      <div class="bc rv"><div class="k">Guard</div><h3>来源守卫</h3>
+        <p>非本机 <code>Host</code> 一律 403(防 DNS 重绑定)；写请求跨源 <code>Origin</code>/<code>Sec-Fetch-Site</code> 一律 403——浏览器里别的网页动不了你的队列。</p></div>
       <div class="bc wide rv"><div class="k">Doctor</div><h3>一体检三命令</h3>
         <p><code>cli.py doctor</code> 查登录态/活动/队列/额度；<code>cli.py reconcile</code> 手动调和；<code>cli.py jobs</code> 看跨重启的任务历史。</p>
         <div class="demo">$ cli.py doctor &nbsp;→&nbsp; <b>cookie ✓ · 登录态 ✓ · 今日已投 2/5 · 磁盘 41G</b></div></div>
