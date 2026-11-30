@@ -39,8 +39,10 @@ def test_index_shell_integrity(app_client):
     for t in ("style", "script", "body", "html"):
         assert h.count("<" + t) <= h.count("</" + t + ">") or h.count(f"<{t} ") == 0, \
             f"孤儿 <{t}> 开标签(会把后续 HTML 吞成文本导致页面空白)"
-    assert 'src="/static/app.js"' in h
-    assert 'href="/static/style.css"' in h
+    import re
+    assert re.search(r'src="/static/app\.js\?v=\d+"', h)        # 带 mtime 版本号防旧缓存
+    assert re.search(r'href="/static/style\.css\?v=\d+"', h)
+    assert r.headers["cache-control"] == "no-cache"
 
 
 def test_static_assets_served(app_client):
@@ -49,6 +51,9 @@ def test_static_assets_served(app_client):
     for u in ("/static/app.js", "/static/style.css"):
         r = c.get(u)
         assert r.status_code == 200 and len(r.content) > 1000, u
+        # 回归: 资源没缓存头时浏览器启发式缓存, 页面更新了脚本还是旧的
+        assert r.headers["cache-control"] == "no-cache", u
+        assert c.get(u, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
 
 def test_api_stats_shape(app_client):
     c, db = app_client

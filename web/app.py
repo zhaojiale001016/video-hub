@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -73,7 +73,10 @@ async def _origin_guard(request: Request, call_next):
             trusted = request.headers.get("sec-fetch-site") != "cross-site"
         if not trusted:
             return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
-    return await call_next(request)
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"   # 每次带 ETag 校验, 没变回 304
+    return resp
 
 
 app.mount("/media", StaticFiles(directory=str(DL_DIR)), name="media")
@@ -232,9 +235,18 @@ def _job_brief(result) -> str:
 
 @app.get("/")
 def index():
-    # no-cache: 前端频繁改，浏览器每次校验重取，避免旧JS继续跑
-    return FileResponse(str(ROOT / "web" / "static" / "index.html"),
-                        headers={"Cache-Control": "no-cache"})
+    # no-cache: 前端频繁改，浏览器每次校验重取，避免旧JS继续跑。
+    # 光 index 不缓存不够: app.js/style.css 没缓存头时浏览器会按启发式缓存继续用旧文件
+    # (页面是新的、脚本是旧的)。这里给资源 URL 拼文件 mtime 版本号, 文件一改 URL 就变。
+    static = ROOT / "web" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        try:
+            ver = int((static / name).stat().st_mtime)
+        except OSError:
+            continue
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={ver}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 _login_cache = {"ts": 0, "ok": None}
