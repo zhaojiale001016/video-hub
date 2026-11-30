@@ -700,23 +700,20 @@ class KSVideo(KSBaseUploader):
         try:
             await page.wait_for_load_state("load")
             await page.wait_for_timeout(4000)      # 等列表渲染+新稿入列
-            img = await self._first_work_thumbnail(page)
-            if img is None:
-                print("[SAU_COVER_LIVE] unknown platform=kuaishou "
-                      "reason=作品列表缩略图未找到", flush=True)
-                return
-            src = await img.get_attribute("src")
-            from utils.cover_guard import (
-                evidence as _shot, remote_luminance as _rl, file_luminance as _fl)
+            verdict, live, exp = await self._check_live_thumb(page)
+            if verdict == "suspect":
+                # 列表缩略图可能还在转码/换封面——等15s刷新再核一次, 不误判
+                await page.wait_for_timeout(15000)
+                try:
+                    await page.reload()
+                    await page.wait_for_load_state("load")
+                except Exception:
+                    pass
+                verdict, live2, _ = await self._check_live_thumb(page)
+                if live2 is not None:
+                    live = live2
+            from utils.cover_guard import evidence as _shot
             shot = await _shot(page, "kuaishou_live_list")
-            live = await _rl(page, src)
-            exp = _fl(self.thumbnail_path)
-            if live is None or exp is None:
-                verdict = "unknown"
-            elif live < 20 and exp >= 40:
-                verdict = "suspect"
-            else:
-                verdict = "ok"
             print(f"[SAU_COVER_LIVE] {verdict} platform=kuaishou "
                   f"live_lum={live if live is not None else -1:.0f} "
                   f"exp_lum={exp if exp is not None else -1:.0f} shot={shot}", flush=True)
@@ -728,22 +725,69 @@ class KSVideo(KSBaseUploader):
             print(f"[SAU_COVER_LIVE] unknown platform=kuaishou "
                   f"reason={str(exc)[:120]}", flush=True)
 
+    async def _check_live_thumb(self, page) -> tuple[str, float | None, float | None]:
+        """读列表顶行: (verdict, 线上缩略图亮度, 预期封面亮度)。
+        行文本含描述前缀才算关联到本稿; 未关联时亮度正常也只报 unknown, 不给假确认。"""
+        from utils.cover_guard import (
+            remote_luminance as _rl, file_luminance as _fl)
+        img, row_text = await self._first_work_thumbnail(page)
+        exp = _fl(self.thumbnail_path)
+        if img is None:
+            return "unknown", None, exp
+        probe = "".join((self.desc or self.title or "").split())[:10]
+        row_norm = "".join((row_text or "").split())
+        if probe and row_norm and probe not in row_norm:
+            return "unknown", None, exp            # 顶行不是本稿(可能还在审核)
+        correlated = bool(probe and row_norm)
+        live = await self._thumb_luminance(page, img)
+        if live is None or exp is None:
+            return "unknown", live, exp
+        if live < 20 and exp >= 40:
+            return "suspect", live, exp
+        return ("ok" if correlated else "unknown"), live, exp
+
+    async def _thumb_luminance(self, page, img) -> float | None:
+        """缩略图亮度: 优先对 img 元素截图(所见即所得, 不依赖 src 可直连),
+        元素截不到再退带会话拉 src。"""
+        try:
+            buf = await img.screenshot(timeout=5000)
+            if buf:
+                from io import BytesIO
+                from PIL import Image
+                im = Image.open(BytesIO(buf)).convert("L").resize((32, 32))
+                return sum(im.getdata()) / 1024.0
+        except Exception:
+            pass
+        try:
+            from utils.cover_guard import remote_luminance as _rl
+            return await _rl(page, await img.get_attribute("src"))
+        except Exception:
+            return None
+
     async def _first_work_thumbnail(self, page):
-        """作品管理列表里最新一条(顶部)的缩略图 img; 快手改版时按策略逐个试。"""
-        strategies = [
-            lambda: page.locator("tbody tr").first.locator("img").first,
-            lambda: page.locator("[class*=work] img").first,
-            lambda: page.locator("img[src*='yximgs']").first,
-            lambda: page.locator("img[src*='gifshow']").first,
-        ]
-        for make in strategies:
+        """作品管理列表最新一条(顶部)的(缩略图img, 行文本); 找不到返回(None,'')。"""
+        for make in (
+            lambda: page.locator("tbody tr").first,
+            lambda: page.locator("[class*=work]").first,
+            lambda: page.locator("[class*=item]").first,
+        ):
             try:
-                loc = make()
-                if await loc.count() and await loc.is_visible():
-                    return loc
+                row = make()
+                if await row.count() and await row.is_visible():
+                    img = row.locator("img").first
+                    if await img.count():
+                        return img, (await row.inner_text() or "")
             except Exception:
                 continue
-        return None
+        # 行定位不到时退化找图——行文本为空, 调用方按未关联处理不给假确认
+        for pat in ("img[src*='yximgs']", "img[src*='gifshow']"):
+            try:
+                loc = page.locator(pat).first
+                if await loc.count() and await loc.is_visible():
+                    return loc, ""
+            except Exception:
+                continue
+        return None, ""
 
     async def upload(self, playwright: Playwright) -> None:
         kuaishou_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
