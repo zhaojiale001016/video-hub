@@ -201,6 +201,10 @@ def download_item(item: dict, cfg: dict) -> dict:
         # 片头纯黑段: 不止封面黑, 快手等平台播放器直接显首帧。默认剪掉
         if C.get_setting(cfg, "trim_black_intro", True) is not False:
             trim_leading_black(files["file_path"])
+        # 按源配的水印矩形抹除(delogo)——在封面抽帧之前, 封面才拿到干净画面
+        if src.get("watermark"):
+            from . import watermark
+            watermark.delogo_video(files["file_path"], src["watermark"])
         # 封面总装: 源缩略图优先(过质量门) → 抽帧兜底 → 竖版 → 横竖各自压字
         covers = build_covers(files["file_path"], item, cfg, item_dir,
                               src_cover=files["cover_path"])

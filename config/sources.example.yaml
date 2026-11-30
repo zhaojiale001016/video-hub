@@ -133,6 +133,13 @@ sources:
   #   max_duration: 3600           # 可选
   #   limit: 5                     # search 源: 每次发现上限
   #   min_height: 720 / max_height: 2160   # 可选, 清晰度窗口
+  #   watermark: auto                       # 可选, 四角水印自动检测(搜索源适用)
+  #   watermark:                            # 或显式矩形(ffmpeg delogo), 多段配多条
+  #     - {corner: tl, w: 240, h: 70, margin: 16}   # 左上角 240x70, 距边16px
+  #     - {corner: br, wpct: 0.10, hpct: 0.07}      # 右下角, 按视频宽10%高7%
+  #     - {x: 1600, y: 40, w: 300, h: 90}           # 或绝对坐标
+  #   注意: delogo 会重编码一次(H.264/crf20), 抹除区留插值糊痕; auto 宁缺毋滥,
+  #   静止镜头/检测不到时不动原片。处理时机: 剪片头黑段后、抽封面帧前。
   #   enabled: true
   #
   # search 源 url 写法: "ytsearch5:你的搜索关键词"  (5=每次拉取量)
