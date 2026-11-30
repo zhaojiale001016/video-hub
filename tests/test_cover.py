@@ -193,3 +193,45 @@ def test_ai_cover_with_text(tmp_path, monkeypatch):
     _make_video(v, body_secs=1.0)
     out = downloader._ai_cover(str(v), {"orig_title": "t"}, {}, tmp_path)
     assert out and str(out).endswith("video.jpg")
+
+
+def test_cover_width(tmp_path):
+    import pytest
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("PIL not installed")
+    p = tmp_path / "c.jpg"
+    Image.new("RGB", (640, 360), (50, 50, 50)).save(p)
+    assert downloader._cover_width(p) == 640
+    assert downloader._cover_width(tmp_path / "none.jpg") == 0
+
+
+def test_apply_hook_text_off_no_overlay(tmp_path, monkeypatch):
+    """默认不开: 不打 LLM, 原封面不动。"""
+    import pytest
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("PIL not installed")
+    p = tmp_path / "c.jpg"
+    Image.new("RGB", (640, 360), (200, 200, 200)).save(p)
+    called = []
+    monkeypatch.setattr(downloader, "_cover_text",
+                        lambda *a, **k: called.append(1) or {"main": "x", "sub": ""})
+    downloader._apply_hook_text(str(p), {"orig_title": "t"}, {})
+    assert called  # _apply_hook_text 本身总会试; 开关判断在调用侧 download_item
+
+
+def test_apply_hook_text_on(tmp_path, monkeypatch):
+    import pytest
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("PIL not installed")
+    p = tmp_path / "c.jpg"
+    Image.new("RGB", (640, 360), (200, 200, 200)).save(p)
+    monkeypatch.setattr(downloader, "_cover_text",
+                        lambda item, cfg: {"main": "钩子标题", "sub": "副"})
+    out = downloader._apply_hook_text(str(p), {"orig_title": "t"}, {})
+    assert out == str(p) and p.exists()

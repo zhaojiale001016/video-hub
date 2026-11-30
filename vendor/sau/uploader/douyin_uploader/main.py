@@ -960,6 +960,14 @@ class DouYinVideo(DouYinBaseUploader):
 
         if closed:
             douyin_logger.info(_msg("🥳", "视频封面设置完成，弹窗已关闭"))
+            # [video-hub patch] 封面设置结果留证截图, 事后可核验封面是否真生效(对齐 ks_uploader 的留证惯例)
+            try:
+                dbg_dir = Path("dy_debug")
+                dbg_dir.mkdir(parents=True, exist_ok=True)
+                await page.screenshot(
+                    path=str(dbg_dir / f"cover_set_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"))
+            except Exception:
+                pass
         else:
             douyin_logger.warning(_msg("⚠️", "封面弹窗未能关闭，可能挡住自主声明/发布"))
 

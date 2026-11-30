@@ -427,6 +427,7 @@ const SGROUPS = [
  ["📤 投稿", [
   ["settings.submit_api","B站投稿接口","sel:app|web","默认 app; web接口已被B站废弃(会WARN降级)"],
   ["settings.tencent_content_label","视频号标注","","none=不勾任何标注; 可填如 含AI生成内容"],
+  ["settings.cover_hook_text","封面钩子字","bool","开启后给源封面压中文标题(AI封面本就有字)"],
  ]],
  ["💬 字幕", [
   ["subtitles.enabled","启用中文字幕","bool"],

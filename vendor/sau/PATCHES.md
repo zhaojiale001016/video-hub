@@ -11,6 +11,7 @@
 | `uploader/tencent_uploader/main.py` | `apply_original_statement` 支持 `SAU_TENCENT_CONTENT_LABEL` 环境变量覆盖标注文案；`none/off/skip` 时整段跳过 | 上游硬编码「含AI生成内容」，搬运内容不该勾；multipub 由设置项 `tencent_content_label` 注入 |
 | `uploader/tencent_uploader/main.py` | `open_thumbnail_dialog` 改为 `wait_for(visible,8s)` 等 Vue 挂载（原 `count()>0` 即返回会漏慢弹窗）；`upload_thumbnail_in_dialog` 可见等待 5s→15s | 大文件上传后页面卡顿导致「编辑封面」对话框超时，封面被静默跳过 |
 | `uploader/xiaohongshu_uploader/main.py` | 4 处 `while True` 无界循环加截止时间: 上传受理 `SAU_XHS_UPLOAD_WAIT_TIMEOUT_S`(默认1800s)/发布跳转 `SAU_XHS_PUBLISH_WAIT_TIMEOUT_S`(默认300s), 超时截图留证后抛错; 发布重试每轮先查 URL 是否已到成功页 | 原实现无限重试点「发布」——弹窗/风控挡住时死循环挂死整腿(实测空转1.5h), 且 URL 检测漏检时重复点击可能重复发帖 |
+| `uploader/douyin_uploader/main.py` | `set_thumbnail` 封面弹窗成功关闭后落盘 `dy_debug/cover_set_*.png` 留证截图 | 对齐 ks_uploader 留证惯例, 便于事后核验封面是否真生效(黑封面类问题排查) |
 
 ## 本地集成约定（非补丁，是依赖关系）
 

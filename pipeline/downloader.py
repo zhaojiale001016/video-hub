@@ -200,15 +200,24 @@ def download_item(item: dict, cfg: dict) -> dict:
         # 片头纯黑段: 不止封面黑, 快手等平台播放器直接显首帧。默认剪掉
         if C.get_setting(cfg, "trim_black_intro", True) is not False:
             trim_leading_black(files["file_path"])
-        # 源缩略图过暗(首帧黑屏类)或缺失 → 用智能抽帧(跳黑帧)生成/替换
-        if files["cover_path"] and _frame_luminance(
-                Path(files["cover_path"])) < 20:
-            log.info("源缩略图过暗(%s), 改用视频智能抽帧", files["cover_path"])
-            files["cover_path"] = ""
+        # 源缩略图质量门: 过暗(首帧黑屏类)/低分辨率 → 弃用换 AI 封面兜底
+        if files["cover_path"]:
+            lum = _frame_luminance(Path(files["cover_path"]))
+            w = _cover_width(Path(files["cover_path"]))
+            if lum < 20 or (0 < w < 480):
+                log.info("源缩略图不合格(lum=%.0f w=%d), 改用 AI 封面兜底: %s",
+                         lum, w, files["cover_path"])
+                files["cover_path"] = ""
+        ai_cover = False
         if not files["cover_path"]:
             alt = _ai_cover(files["file_path"], item, cfg, item_dir)
             if alt:
                 files["cover_path"] = alt
+                ai_cover = True
+        # AI 封面自带钩子字; 源封面仅在 cover_hook_text 开启时压中文标题
+        if (files["cover_path"] and not ai_cover
+                and C.get_setting(cfg, "cover_hook_text", False)):
+            _apply_hook_text(files["cover_path"], item, cfg)
     if files["cover_path"]:
         pc = _make_portrait_cover(files["cover_path"], item_dir)
         if pc:
@@ -381,6 +390,24 @@ def _overlay_cover_text(img_path: Path, txt: dict) -> bool:
     except Exception as e:
         log.warning("cover text overlay failed: %s", e)
         return False
+
+
+def _cover_width(p: Path) -> int:
+    """封面宽度 px; 读不了返回 0(不用于拦截)。"""
+    try:
+        from PIL import Image
+        return Image.open(p).size[0]
+    except Exception:
+        return 0
+
+
+def _apply_hook_text(cover_path: str, item: dict, cfg: dict) -> str:
+    """settings.cover_hook_text 开启时给源封面压中文钩子(LLM 爆款文案)。
+    LLM 不可用/压字失败保留原封面。返回封面路径。"""
+    txt = _cover_text(item, cfg)
+    if txt and _overlay_cover_text(Path(cover_path), txt):
+        log.info("cover hook text: %s", txt)
+    return cover_path
 
 
 def _ai_cover(video_path: str, item: dict, cfg: dict, item_dir: Path) -> str:
