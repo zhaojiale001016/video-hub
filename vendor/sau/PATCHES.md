@@ -16,6 +16,7 @@
 | `uploader/douyin_uploader/main.py` | `set_thumbnail` 拆成守卫包装 + `_set_thumbnail_once()->bool`; 弹窗打不开/没关返回 False; **Esc 兜底关掉弹窗改判失败**(原记成功); 残留弹窗重试时复用; 原 `dy_debug/cover_set_*.png` 留证改由守卫统一落 `SAU_DEBUG_DIR` | Esc=放弃修改, 记成功是假成功; 原"打不开就跳过继续发布"静默丢封面 |
 | `uploader/tencent_uploader/main.py` | `set_thumbnail` 拆成守卫包装 + `_set_thumbnail_once()->bool`; `set_single_thumbnail` 返回 bool; 3:4 竖版为必须项, 4:3 横版设不上只打 `[SAU_COVER] partial ... missing=4:3横版`; 已设上的槽位重试不重复设; 确认后等弹窗收起(超时仅告警) | 历史日志里 4:3 横版弹窗从未打开过(入口选择器疑似随页面改版失效, 待有头模式对照真实 DOM 修), 设为硬性要求会让视频号腿必败 |
 | `uploader/xiaohongshu_uploader/main.py` | `set_thumbnail` 拆成守卫包装 + `_set_thumbnail_once()->bool`; 去掉整段 `try/except` 吞异常(函数体整体左移一级缩进), 弹窗没关返回 False | 原实现任何一步失败都 warning 后继续发布(首帧封面); 历史日志 6/6 次都卡在点 `div.upload-cover` 超时——入口选择器疑似已失效, 待对照真实 DOM 修 |
+| `uploader/ks_uploader/main.py` | 新增 `_wait_verify_modal_gone`: 检测到「扫码验证」风控弹窗就等用户扫码(上限15min); 填描述循环和上传等待循环两处调用; 填描述改为最多3次重试且打完回读 `document.activeElement.innerText` 校验非空, 仍空抛错中止发布 | 实测风控弹窗挡住页面时上传停 0%、desc/话题打字全落空——稿子以"无标题"发出; 原实现打完字不校验, 弹窗也不识别 |
 
 ## 本地集成约定（非补丁，是依赖关系）
 

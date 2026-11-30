@@ -93,6 +93,30 @@ async def _focus_desc_editor(page) -> None:
         f"请据此更新选择器。最后错误: {last_err}")
 
 
+async def _wait_verify_modal_gone(page: Page, timeout_s: float = 900) -> None:
+    """快手风控「扫码验证」弹窗: 挡住页面时上传停在 0%、键盘输入全落空。
+    有头模式下用户在弹窗里用快手APP扫码即可; 轮询等它消失, 超时抛错。"""
+    modal = page.locator("text=扫码验证").first
+    warned = False
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        try:
+            visible = await modal.is_visible()
+        except Exception:
+            visible = False
+        if not visible:
+            if warned:
+                kuaishou_logger.success(_msg("🥳", "扫码验证已完成, 小人继续"))
+            return
+        if not warned:
+            kuaishou_logger.warning(_msg(
+                "📱", "快手弹出扫码验证, 请用快手APP扫浏览器窗口里的码完成"))
+            warned = True
+        if asyncio.get_running_loop().time() > deadline:
+            raise TimeoutError("快手扫码验证等待超时(未在限时内完成)")
+        await asyncio.sleep(3)
+
+
 async def _click_visible_publish_confirm(page: Page) -> bool:
     """Confirm an already-open Ant Design publish dialog before touching the page behind it."""
     modal = page.locator("div.ant-modal-confirm-centered:visible").first
@@ -712,14 +736,32 @@ class KSVideo(KSBaseUploader):
             await self.close_guide_overlay(page)
 
             kuaishou_logger.info(_msg("✍️", "小人开始填描述和话题"))
-            # 再次检查并关闭 Joyride（可能在文件上传后才弹出）
-            await self.close_guide_overlay(page)
-            await _focus_desc_editor(page)
-            await page.keyboard.press("Backspace")
-            await page.keyboard.press("Control+KeyA")
-            await page.keyboard.press("Delete")
-            await page.keyboard.type(self.desc or self.title)
-            await page.keyboard.press("Enter")
+            want_desc = self.desc or self.title
+            # 风控「扫码验证」弹窗会挡住整个发布页: 上传停在 0%, 键盘输入全落空。
+            # 打字前等弹窗消失(有头模式由用户扫码), 打完回读编辑器校验真打上了
+            for attempt in range(1, 4):
+                await _wait_verify_modal_gone(page)
+                # 再次检查并关闭 Joyride（可能在文件上传后才弹出）
+                await self.close_guide_overlay(page)
+                await _focus_desc_editor(page)
+                await page.keyboard.press("Backspace")
+                await page.keyboard.press("Control+KeyA")
+                await page.keyboard.press("Delete")
+                await page.keyboard.type(want_desc)
+                await page.keyboard.press("Enter")
+                try:
+                    typed = await page.evaluate(
+                        "() => (document.activeElement && "
+                        "document.activeElement.innerText || '').trim()")
+                except Exception:
+                    typed = ""
+                if typed or not want_desc:
+                    break
+                kuaishou_logger.warning(
+                    _msg("😵", f"描述没打上(可能被弹窗挡住了), 重试 {attempt}/3"))
+            if want_desc and not typed:
+                raise RuntimeError(
+                    "快手描述始终未写入编辑器(疑似弹窗遮挡)——中止发布, 避免发出无标题稿件")
 
             for index, tag in enumerate(self.tags[:3], start=1):
                 kuaishou_logger.info(_msg("🏷️", f"小人正在添加第 {index} 个话题: #{tag}"))
@@ -738,6 +780,14 @@ class KSVideo(KSBaseUploader):
 
                     if retry_count % 5 == 0:
                         kuaishou_logger.info(_msg("🏃", "小人正在努力上传视频"))
+
+                    # 上传中被风控弹「扫码验证」会停在 0%/卡住——等用户扫完继续
+                    try:
+                        if await page.locator("text=扫码验证").first.is_visible():
+                            await _wait_verify_modal_gone(page)
+                            continue
+                    except Exception:
+                        pass
 
                     if await page.locator("text=上传失败").count():
                         await self.handle_upload_error(page)
