@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.3.0 (2025-11) — 烧录崩溃修复 + AI封面兜底 + 小红书补丁
+
+- **fix(字幕)**: `burn_subtitle` 重写为单 image2 序列输入 + split/select/eof_action=repeat 单遍烧录——原"每 cue 一个 -i 输入"在 ~280+ 输入时触发 ffmpeg `pthread_create EAGAIN`(rc=221)，长解说片烧录静默失败发出无中字稿件(#3664 56min/#3881 44min)；烧录全链路静默路径补日志
+- **AI 封面**：封面优先级=源站缩略图→AI封面(抽亮帧+LLM封面文案+底部渐变条压字，热门封面风格)→裸帧；LLM 纯文本模型无法生图，此方案等价复刻搬运号爆款封面套路。B站腿发布前封面自愈同步走 `_ai_cover`
+- **fix(sau/小红书)**: 4 处 `while True` 无界循环加截止(上传 1800s/发布 300s，env 可调)超时截图后抛错；发布重试抽 `_click_publish_until_success` 每轮先查 URL 防重复发帖；PATCHES.md 已登记
+- **UI**：平台卡封面选项文案「自抽」→「本地」(语义对齐源缩略图/AI兜底)
+- **测试**：+11 例（AI封面×8、小红书发布重试×3）→ 126/126；vendor xhs 测试 13/13，顺带修复既有 fill_meta 超时断言漂移
+- **插件**：dsh-video-hub 0.3.3(烧录+封面) / 0.3.4(小红书补丁)
+
 ## v2.2.1 (2025-11) — 控制台对账修复 + 默认调参
 
 - **fix**: doVerifyCode api() 参数序写反致验证码按钮失效；publish() 对 published 条目读表单崩溃(补投按钮失效)；PUT settings 白名单吞掉 extra_platforms 的 cover/offset_min/headed/declaration → 平台页封面下拉假生效，白名单扩全+非法值 400

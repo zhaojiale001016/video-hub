@@ -8,7 +8,7 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 12 个模块: config(覆盖层) db(sqlite) downloader(下载+黑段修剪+本地导入+智能封面) precheck(撞稿) subtitle(whisper+烧录) metagen(LLM) llm(后端适配) missions(B站活动) uploader(B站投递) multipub(sau多平台+平台中枢) progress errfmt(子进程错误归类) |
+| `pipeline/` | 12 个模块: config(覆盖层) db(sqlite) downloader(下载+黑段修剪+本地导入+封面:源缩略图优先/AI压字兜底) precheck(撞稿) subtitle(whisper+烧录) metagen(LLM) llm(后端适配) missions(B站活动) uploader(B站投递) multipub(sau多平台+平台中枢) progress errfmt(子进程错误归类) |
 | `web/app.py` | FastAPI 管理台, 全部 API + 后台任务 + 启动调和 |
 | `web/static/` | 前端(index.html 外壳 + app.js 逻辑 + style.css, vanilla JS + daisyUI) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
