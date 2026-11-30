@@ -426,6 +426,10 @@ def _decorate(r: dict) -> dict:
         r["stats"] = json.loads(r.get("stats") or "{}")
     except Exception:
         r["stats"] = {}
+    try:
+        r["cover_text"] = json.loads(r.get("cover_text") or "{}") or None
+    except Exception:
+        r["cover_text"] = None
     # 转可预览 URL: data/ 内走 /media 静态目录; download_dir 指到 data/ 外时
     # relative_to 失败——回退到条目作用域的文件端点, 任意位置都能预览
     for k, kind in (("file_path", "video"), ("cover_path", "cover"),
@@ -653,6 +657,7 @@ async def set_cover(item_id: int, request: Request, mode: str = "llm",
     db.update(item_id, **out)
     fresh = _decorate(db.get(item_id))
     return {"ok": True, "text": txt, "updated_at": fresh["updated_at"],
+            "cover_text": fresh["cover_text"],
             "cover_path_url": fresh["cover_path_url"],
             "cover_portrait_path_url": fresh["cover_portrait_path_url"]}
 

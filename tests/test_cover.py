@@ -283,8 +283,9 @@ def test_build_covers_source_hook_default_on(tmp_path, monkeypatch):
                         lambda q, t, band=None: calls.append((Path(q).name, band)) or real(q, t, band=band))
     out = downloader.build_covers("nope.mp4", {"orig_title": "t"}, {}, tmp_path,
                                   src_cover=str(p))
-    assert out == {"cover_path": str(p),
-                   "cover_portrait_path": str(tmp_path / "cover_portrait.jpg")}
+    import json
+    assert set(out) == {"cover_path", "cover_portrait_path", "cover_text"}
+    assert json.loads(out["cover_text"]) == {"main": "钩子标题", "sub": "副"}
     assert calls == [("video.jpg", None), ("cover_portrait.jpg", (0, 416))]
     assert (tmp_path / "cover_src.jpg").exists()
 
@@ -313,3 +314,49 @@ def test_build_covers_rejects_dark_source(tmp_path, monkeypatch):
     assert downloader.build_covers("v.mp4", {"orig_title": "t"}, {}, tmp_path,
                                    src_cover=str(p)) == {}
     assert seen == ["v.mp4"]
+
+
+# ---------- 钩子字入库回显(cover_text) ----------
+
+def test_cover_text_recorded_when_overlaid(tmp_path, monkeypatch):
+    """压字成功 → cover_text 存 JSON; 没压字(hook off/自带封面) → 空串。"""
+    import json
+    p = _src_cover(tmp_path)
+    monkeypatch.setattr(downloader, "_cover_text",
+                        lambda item, cfg: {"main": "钩子标题", "sub": "副"})
+    out = downloader.build_covers("nope.mp4", {"orig_title": "t"}, {}, tmp_path,
+                                  src_cover=str(p))
+    assert json.loads(out["cover_text"]) == {"main": "钩子标题", "sub": "副"}
+
+    p2 = _src_cover(tmp_path)
+    out = downloader.build_covers("nope.mp4", {"orig_title": "t"},
+                                  {"settings": {"cover_hook_text": False}},
+                                  tmp_path, src_cover=str(p2))
+    assert out["cover_text"] == ""
+    out = downloader.build_covers("nope.mp4", {"orig_title": "t"}, {}, tmp_path,
+                                  src_cover=str(p2), as_is=True)
+    assert out["cover_text"] == ""          # 自带封面原样用, 无字可回显
+
+
+def test_rebuild_text_records_plain_clears(tmp_path):
+    """压字/AI写把字存进 cover_text, 去字/上传清空——抽屉重开回显一致。"""
+    import json, pytest
+    pytest.importorskip("PIL")
+    p = _src_cover(tmp_path)
+    item = {"id": 1, "cover_path": str(p), "line": "x"}
+    out = downloader.rebuild_covers(item, {}, "text", "新主标题", "副题")
+    assert json.loads(out["cover_text"]) == {"main": "新主标题", "sub": "副题"}
+    assert out["text"] == {"main": "新主标题", "sub": "副题"}
+    out = downloader.rebuild_covers(item, {}, "plain")
+    assert out["cover_text"] == "" and "text" not in out
+
+
+def test_rebuild_overlay_failure_records_nothing(tmp_path, monkeypatch):
+    """压字失败(字体缺失等)不能把没压上的字记成已压——否则回显骗人。"""
+    import pytest
+    pytest.importorskip("PIL")
+    p = _src_cover(tmp_path)
+    monkeypatch.setattr(downloader, "_overlay_cover_text", lambda *a, **k: False)
+    item = {"id": 1, "cover_path": str(p)}
+    out = downloader.rebuild_covers(item, {}, "text", "标题", "")
+    assert out["cover_text"] == "" and "text" not in out

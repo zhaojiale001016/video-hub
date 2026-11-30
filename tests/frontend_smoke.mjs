@@ -84,5 +84,10 @@ const box = run(`coverBox({id: 3, file_path: "/x/video.mp4", cover_portrait_path
 for (const m of ["text", "llm", "frame", "plain", "upload"]) assert.ok(box.includes(`'${m}'`), m);
 assert.ok(box.includes('id="dwPortrait"'));
 assert.equal(run(`coverBox({id: 3, file_path: "", cover_path: ""})`), "");
+// 已压钩子字回显进输入框(含引号/尖括号需转义), 无记录则空
+const box2 = run(`coverBox({id: 3, file_path: "/x/v.mp4", cover_text: {main: '记住<我>', sub: 'a"b'}, cover_portrait_path_url: "/m.jpg"})`);
+assert.ok(box2.includes('value="记住&lt;我&gt;"'), box2.slice(0, 400));
+assert.ok(box2.includes('value="a&quot;b"'), box2.slice(0, 400));
+assert.ok(!run(`coverBox({id: 3, file_path: "/x/v.mp4"})`).match(/value="[^"]+/), "无 cover_text 不应回显");
 
 console.log("frontend smoke ok");

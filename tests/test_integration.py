@@ -326,6 +326,26 @@ def test_cover_upload_and_validation(cover_item):
     assert c.post("/api/items/99999/cover").status_code == 404
 
 
+def test_cover_text_persisted_for_drawer_echo(cover_item):
+    """回归: 压上的钩子字入库(cover_text 列), 重拉条目能回显; 去字/上传清空。"""
+    import io, json
+    from PIL import Image
+    c, db, iid, d = cover_item
+    r = c.post(f"/api/items/{iid}/cover", params={"mode": "text", "main": "记住我", "sub": "副"})
+    assert r.status_code == 200 and r.json()["cover_text"] == {"main": "记住我", "sub": "副"}
+    assert json.loads(db.get(iid)["cover_text"]) == {"main": "记住我", "sub": "副"}
+    got = c.get("/api/items", params={"status": "ready"}).json()["items"]
+    assert [x for x in got if x["id"] == iid][0]["cover_text"] == {"main": "记住我", "sub": "副"}
+    # 去字 → 清空回显(图上没字, 输入框也不能有)
+    r = c.post(f"/api/items/{iid}/cover", params={"mode": "plain"})
+    assert r.json()["cover_text"] is None and db.get(iid)["cover_text"] == ""
+    # 上传自定义图(原样不压字) → 同样清空
+    c.post(f"/api/items/{iid}/cover", params={"mode": "text", "main": "再压", "sub": ""})
+    buf = io.BytesIO(); Image.new("RGB", (1600, 900), (9, 9, 9)).save(buf, "PNG")
+    r = c.post(f"/api/items/{iid}/cover", params={"mode": "upload"}, content=buf.getvalue())
+    assert r.json()["cover_text"] is None and db.get(iid)["cover_text"] == ""
+
+
 def test_items_expose_portrait_url_with_cache_buster(cover_item):
     c, db, iid, d = cover_item
     c.post(f"/api/items/{iid}/cover", params={"mode": "plain"})

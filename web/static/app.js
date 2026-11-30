@@ -351,6 +351,7 @@ function coverBox(it) {
   if (!it.file_path && !it.cover_path) return "";     // 文件已清理的条目没法改
   const b = (mode, label, tip) =>
     `<button class="btn btn-xs btn-outline" title="${tip}" onclick="setCover(${it.id},'${mode}',this)">${label}</button>`;
+  const ct = it.cover_text || {};            // 已压在图上的钩子字回显, 便于微调而不是重敲
   return `
     <div id="coverBox" class="mt-2.5 rounded-lg border border-base-300/60 bg-base-200/40 p-2.5 flex gap-2.5">
       ${it.cover_portrait_path_url
@@ -359,8 +360,8 @@ function coverBox(it) {
         : `<div id="dwPortraitNone" class="w-[78px] h-[104px] rounded border border-dashed border-base-300 text-[10px] text-base-content/40 flex items-center justify-center text-center">无竖版</div>`}
       <div class="flex-1 min-w-0 space-y-1.5">
         <div class="text-[10px] font-bold text-base-content/45">🖼 封面 <span class="font-normal">（改完横版+竖版一起重出，立即生效）</span></div>
-        <input type="text" id="cvMain" maxlength="10" class="input input-xs input-bordered w-full" placeholder="主标题（≤8字最佳）">
-        <input type="text" id="cvSub" maxlength="16" class="input input-xs input-bordered w-full" placeholder="副标题（可空）">
+        <input type="text" id="cvMain" maxlength="10" class="input input-xs input-bordered w-full" placeholder="主标题（≤8字最佳）" value="${esc(ct.main || "")}">
+        <input type="text" id="cvSub" maxlength="16" class="input input-xs input-bordered w-full" placeholder="副标题（可空）" value="${esc(ct.sub || "")}">
         <div class="flex gap-1 flex-wrap">
           ${b("text","压字","用上面两行文字重压钩子字")}
           ${b("llm","✨ AI写","LLM 重写钩子字并压上")}
@@ -385,13 +386,14 @@ async function setCover(id, mode, btn, file) {
     const r = await api(`/api/items/${id}/cover?${qs}`, "POST", file);
     const it = curItems.find(x => x.id === id);
     if (it) Object.assign(it, {cover_path_url: r.cover_path_url,
-      cover_portrait_path_url: r.cover_portrait_path_url, updated_at: r.updated_at});
+      cover_portrait_path_url: r.cover_portrait_path_url, updated_at: r.updated_at,
+      cover_text: r.cover_text || null});
     for (const [el, url] of [["dwCover", r.cover_path_url], [`cimg-${id}`, r.cover_path_url],
                              ["dwPortrait", r.cover_portrait_path_url]])
       if (g(el) && url) g(el).src = url;
     if (dwItem && dwItem.id === id && !g("dwPortrait") && r.cover_portrait_path_url && !dwDirty)
       openDrawer(id);                      // 之前没有竖版: 重画抽屉把预览补出来
-    if (r.text && g("cvMain")) { g("cvMain").value = r.text.main || ""; g("cvSub").value = r.text.sub || ""; }
+    if (g("cvMain")) { g("cvMain").value = r.text?.main || ""; g("cvSub").value = r.text?.sub || ""; }
     toast("封面已更新", "ok");
   } catch(e) { toast(e.message, "err"); }
   btn.classList.remove("busy");

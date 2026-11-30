@@ -60,6 +60,8 @@ MIGRATIONS = [
          item_id INTEGER NOT NULL, platform TEXT NOT NULL,
          ok INTEGER, msg TEXT DEFAULT '', cover INTEGER, ts INTEGER);
        CREATE INDEX IF NOT EXISTS idx_attempt_item ON pub_attempts(item_id);""",
+    # v3: 封面钩子字入库——此前只压在图上没存, 抽屉重开主/副标题输入框无法回显
+    """ALTER TABLE items ADD COLUMN cover_text TEXT DEFAULT '';""",
 ]
 
 

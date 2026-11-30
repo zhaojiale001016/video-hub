@@ -1,6 +1,7 @@
 """yt-dlp 订阅源轮询与视频下载。"""
 import glob
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -448,7 +449,7 @@ def cover_policy(cfg: dict, line: str | None) -> str:
 
 def build_covers(video_path: str, item: dict, cfg: dict, item_dir: Path,
                  src_cover: str = "", as_is: bool = False) -> dict:
-    """封面总装, 返回 {cover_path, cover_portrait_path}(产不出的键不含)。
+    """封面总装, 返回 {cover_path, cover_portrait_path, cover_text}(产不出的键不含)。
     底图: 源缩略图(过暗/宽<480 弃用) → 智能抽帧兜底;
     竖版: 从无字底图出(整图+模糊底), 再横竖各自压 LLM 钩子字——横版压底部,
     竖版压顶部留白带(先压字再出竖版会把字裁断/缩小)。
@@ -478,8 +479,9 @@ def build_covers(video_path: str, item: dict, cfg: dict, item_dir: Path,
 
 
 def _dress(base: str, item_dir: Path, txt: dict | None) -> dict:
-    """无字底图 base → 出竖版 → 横竖各自压字(txt 为空则都不压)。"""
-    out = {"cover_path": base}
+    """无字底图 base → 出竖版 → 横竖各自压字(txt 为空则都不压)。
+    cover_text 记实际压上的钩子字(JSON)——抽屉回显用; 没压/压失败为空串。"""
+    out = {"cover_path": base, "cover_text": ""}
     pc = _make_portrait_cover(base, item_dir)
     if txt:
         try:
@@ -488,6 +490,7 @@ def _dress(base: str, item_dir: Path, txt: dict | None) -> dict:
             pass
         band = _portrait_band(base)
         if _overlay_cover_text(Path(base), txt):
+            out["cover_text"] = json.dumps(txt, ensure_ascii=False)
             log.info("cover hook text: %s", txt)
         if pc:
             _overlay_cover_text(Path(pc), txt, band=band)
@@ -498,7 +501,7 @@ def _dress(base: str, item_dir: Path, txt: dict | None) -> dict:
 
 def rebuild_covers(item: dict, cfg: dict, mode: str = "llm", main: str = "",
                    sub: str = "", image: bytes | None = None) -> dict:
-    """人工改封面(管理台抽屉用), 返回 {cover_path, cover_portrait_path}。
+    """人工改封面(管理台抽屉用), 返回 {cover_path, cover_portrait_path, cover_text, text?}。
     mode: text=用给定 main/sub 压字 | llm=LLM 重写钩子字 | plain=不压字
           | frame=从视频重新抽一帧当底图(再 LLM 压字) | upload=image 字节当底图(不压字, 原样用)。
     底图恒取无字版(cover_src.jpg 优先), 所以可反复改字不会叠字。"""
@@ -546,7 +549,7 @@ def rebuild_covers(item: dict, cfg: dict, mode: str = "llm", main: str = "",
     else:
         raise ValueError(f"未知 mode: {mode}")
     out = _dress(str(base), item_dir, txt)
-    if txt:
+    if out.get("cover_text"):           # 只有真压上了才回显(字体缺失等压失败不算数)
         out["text"] = txt
     return out
 
