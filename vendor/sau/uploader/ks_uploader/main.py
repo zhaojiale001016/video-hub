@@ -30,7 +30,7 @@ KUAISHOU_MANAGE_URL_PATTERN = "**/article/manage/video?status=2&from=publish**"
 KUAISHOU_COOKIE_INVALID_SELECTOR = "div.names div.container div.name:text('机构服务')"
 KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 KUAISHOU_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
-KUAISHOU_UPLOAD_TIMEOUT_SECONDS = 1500  # 原480对大文件(>400MB)不够,提到25分钟
+KUAISHOU_UPLOAD_TIMEOUT_SECONDS = 3600  # 原480对大文件不够;1500对~350MB+慢上行仍不够(#10 25min未传完),提到60分钟
 KUAISHOU_PUBLISH_ATTEMPTS = 3
 
 
