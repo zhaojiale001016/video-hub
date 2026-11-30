@@ -55,6 +55,34 @@ async def evidence(page, name: str) -> str:
         return ""
 
 
+def file_luminance(path: str) -> float | None:
+    """本地图片平均亮度(0-255, 32x32 缩样均值); 读不了返回 None。"""
+    try:
+        from io import BytesIO  # noqa: F401  (PIL 只依赖 BytesIO 路径, 留作显式标记)
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("L").resize((32, 32))
+            return sum(im.getdata()) / 1024.0
+    except Exception:
+        return None
+
+
+async def remote_luminance(page, src: str | None) -> float | None:
+    """带会话上下文下载远程图片算平均亮度; src 非 http 或取不到返回 None。"""
+    if not src or not src.startswith("http"):
+        return None
+    try:
+        resp = await page.context.request.get(src, timeout=15000)
+        if not resp.ok:
+            return None
+        from io import BytesIO
+        from PIL import Image
+        im = Image.open(BytesIO(await resp.body())).convert("L").resize((32, 32))
+        return sum(im.getdata()) / 1024.0
+    except Exception:
+        return None
+
+
 async def ensure_cover(page, attempt, logger, platform: str) -> bool:
     """跑 attempt()(返回 True=确认设上; False/抛错=没设上)直到成功或用完次数。"""
     total, reason = _retries(), ""

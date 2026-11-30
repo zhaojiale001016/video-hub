@@ -690,6 +690,61 @@ class KSVideo(KSBaseUploader):
         # 留证截图由 cover_guard 统一截整页(原先截 [class*=cover] img 首个命中是 14px 小图标, 没法核验)
         return True
 
+    async def _verify_live_cover(self, page) -> None:
+        """发布后结果级封面核验: 此时页面已跳作品管理列表, 读最新稿件缩略图,
+        和预期封面比亮度——'封面应用成功'toast 不可靠(实测 toast 成功但稿件
+        仍是首帧黑图)。结论打 [SAU_COVER_LIVE] ok|suspect|unknown 由 multipub 记账。
+        核验失败不影响已发出的稿件本身。"""
+        if not self.thumbnail_path:
+            return
+        try:
+            await page.wait_for_load_state("load")
+            await page.wait_for_timeout(4000)      # 等列表渲染+新稿入列
+            img = await self._first_work_thumbnail(page)
+            if img is None:
+                print("[SAU_COVER_LIVE] unknown platform=kuaishou "
+                      "reason=作品列表缩略图未找到", flush=True)
+                return
+            src = await img.get_attribute("src")
+            from utils.cover_guard import (
+                evidence as _shot, remote_luminance as _rl, file_luminance as _fl)
+            shot = await _shot(page, "kuaishou_live_list")
+            live = await _rl(page, src)
+            exp = _fl(self.thumbnail_path)
+            if live is None or exp is None:
+                verdict = "unknown"
+            elif live < 20 and exp >= 40:
+                verdict = "suspect"
+            else:
+                verdict = "ok"
+            print(f"[SAU_COVER_LIVE] {verdict} platform=kuaishou "
+                  f"live_lum={live if live is not None else -1:.0f} "
+                  f"exp_lum={exp if exp is not None else -1:.0f} shot={shot}", flush=True)
+            if verdict == "suspect":
+                kuaishou_logger.warning(_msg(
+                    "😵", f"作品列表缩略图接近纯黑(亮度{live:.0f}), 封面疑似没落账——"
+                          f"请到快手创作中心核对本条稿件"))
+        except Exception as exc:
+            print(f"[SAU_COVER_LIVE] unknown platform=kuaishou "
+                  f"reason={str(exc)[:120]}", flush=True)
+
+    async def _first_work_thumbnail(self, page):
+        """作品管理列表里最新一条(顶部)的缩略图 img; 快手改版时按策略逐个试。"""
+        strategies = [
+            lambda: page.locator("tbody tr").first.locator("img").first,
+            lambda: page.locator("[class*=work] img").first,
+            lambda: page.locator("img[src*='yximgs']").first,
+            lambda: page.locator("img[src*='gifshow']").first,
+        ]
+        for make in strategies:
+            try:
+                loc = make()
+                if await loc.count() and await loc.is_visible():
+                    return loc
+            except Exception:
+                continue
+        return None
+
     async def upload(self, playwright: Playwright) -> None:
         kuaishou_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
         await self.validate_upload_args()
@@ -839,6 +894,7 @@ class KSVideo(KSBaseUploader):
                 )
 
             upload_success = True
+            await self._verify_live_cover(page)   # 页面已在作品管理列表: 结果级封面核验
         finally:
             if upload_success:
                 await context.storage_state(path=self.account_file)

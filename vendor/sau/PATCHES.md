@@ -17,6 +17,8 @@
 | `uploader/tencent_uploader/main.py` | `set_thumbnail` 拆成守卫包装 + `_set_thumbnail_once()->bool`; `set_single_thumbnail` 返回 bool; 3:4 竖版为必须项, 4:3 横版设不上只打 `[SAU_COVER] partial ... missing=4:3横版`; 已设上的槽位重试不重复设; 确认后等弹窗收起(超时仅告警) | 历史日志里 4:3 横版弹窗从未打开过(入口选择器疑似随页面改版失效, 待有头模式对照真实 DOM 修), 设为硬性要求会让视频号腿必败 |
 | `uploader/xiaohongshu_uploader/main.py` | `set_thumbnail` 拆成守卫包装 + `_set_thumbnail_once()->bool`; 去掉整段 `try/except` 吞异常(函数体整体左移一级缩进), 弹窗没关返回 False | 原实现任何一步失败都 warning 后继续发布(首帧封面); 历史日志 6/6 次都卡在点 `div.upload-cover` 超时——入口选择器疑似已失效, 待对照真实 DOM 修 |
 | `uploader/ks_uploader/main.py` | 新增 `_wait_verify_modal_gone`: 检测到「扫码验证」风控弹窗就等用户扫码(上限15min); 填描述循环和上传等待循环两处调用; 填描述改为最多3次重试且打完回读 `document.activeElement.innerText` 校验非空, 仍空抛错中止发布 | 实测风控弹窗挡住页面时上传停 0%、desc/话题打字全落空——稿子以"无标题"发出; 原实现打完字不校验, 弹窗也不识别 |
+| `uploader/ks_uploader/main.py` | 发布成功后新增 `_verify_live_cover`+`_first_work_thumbnail`: 页面已跳作品管理列表, 取最新稿缩略图带会话下载算亮度, 与预期封面文件亮度对比; 亮度<20且预期≥40判 `suspect`; 结论打 `[SAU_COVER_LIVE] ok|suspect|unknown` | 实测「封面应用成功」toast 成功但稿件仍挂首帧黑图——UI 信号不可信, 需要结果级核验; suspect 不判腿失败(稿已发出, 判失败会重复发帖) |
+| `utils/cover_guard.py` | 新增共享 `file_luminance`/`remote_luminance`(带会话远程图下载算亮度) | 结果级封面核验的共用件, 其他平台上传器接入 `[SAU_COVER_LIVE]` 协议时直接复用(douyin/tencent/xhs 发布后落点非作品列表, 待对照真实页面再接) |
 
 ## 本地集成约定（非补丁，是依赖关系）
 

@@ -181,6 +181,14 @@ def open_creator(cfg: dict, platform: str, target: str = "home") -> tuple[bool, 
 
 
 _COVER_MARK = re.compile(r"^\[SAU_COVER\] (ok|failed|partial)\b(.*)$", re.M)
+_COVER_LIVE_MARK = re.compile(r"^\[SAU_COVER_LIVE\] (ok|suspect|unknown)\b", re.M)
+
+
+def live_cover_result(output: str) -> str | None:
+    """从 sau 输出解析发布后结果级核验标记 → ok|suspect|unknown|None(未核验)。
+    由上传器在发布成功后于作品管理列表读最新稿缩略图得出(不信 UI toast)。"""
+    m = _COVER_LIVE_MARK.search(output or "")
+    return m.group(1) if m else None
 
 
 def cover_result(output: str) -> tuple[bool | None, str]:
@@ -298,6 +306,13 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
             res["cover"] = cover
             if ok and why:
                 res["cover_msg"] = why
+        live = live_cover_result(full)
+        if live:
+            res["cover_live"] = live
+            # suspect 不判腿失败: 稿已发出, 判失败会触发重发=重复发帖, 只记嫌疑
+            if ok and live == "suspect":
+                res["cover_msg"] = \
+                    "发布成功但作品列表缩略图异常(疑似仍是首帧), 请到创作中心核对封面"
         return res
     except Exception as e:
         log.warning("multipub %s failed: %s", platform, e)

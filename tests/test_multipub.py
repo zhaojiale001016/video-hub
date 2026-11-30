@@ -259,6 +259,24 @@ def test_cover_result_parsing():
     assert multipub.cover_result("x [SAU_COVER] ok 行中出现不算") == (None, "")
 
 
+def test_live_cover_result_parsing():
+    assert multipub.live_cover_result(
+        "x\n[SAU_COVER_LIVE] ok platform=kuaishou live_lum=88 exp_lum=90 shot=/a.png\n") == "ok"
+    assert multipub.live_cover_result(
+        "[SAU_COVER_LIVE] suspect platform=kuaishou live_lum=8 exp_lum=90 shot=/a.png") == "suspect"
+    assert multipub.live_cover_result(
+        "[SAU_COVER_LIVE] unknown platform=kuaishou reason=缩略图未找到") == "unknown"
+    assert multipub.live_cover_result("没有标记") is None
+
+
+def test_publish_records_cover_live_suspect():
+    res, _ = _run_with(
+        "[SAU_COVER] ok platform=kuaishou\n"
+        "[SAU_COVER_LIVE] suspect platform=kuaishou live_lum=8 exp_lum=90\n发布成功")
+    # 稿已发出: suspect 只记嫌疑不判腿失败, 防重试重复发帖
+    assert res["ok"] and res["cover_live"] == "suspect" and "核对封面" in res["cover_msg"]
+
+
 def test_publish_records_cover_ok():
     res, env = _run_with("...\n[SAU_COVER] ok platform=kuaishou attempt=1 shot=\n发布成功")
     assert res["ok"] and res["cover"] is True and "cover_msg" not in res

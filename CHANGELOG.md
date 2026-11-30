@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.5.6 (2025-11) — 发布后封面结果级核验(不信 toast)
+
+- **feat(快手/核验)**: 「封面应用成功」toast 实测会撒谎(确认后稿件仍挂首帧黑图)。发布成功后页面已跳作品管理列表, 新增 `_verify_live_cover`: 取最新稿缩略图带会话下载, 与预期封面文件比亮度——列表图接近纯黑(≈首帧)而预期封面亮时判 `suspect`, 打 `[SAU_COVER_LIVE] ok|suspect|unknown` 标记
+- **feat(记账)**: multipub 解析标记写入 `extra_pub.<pid>.cover_live`; suspect **不判腿失败**(稿已发出, 判失败会重发=重复发帖), 记 `cover_msg` 提示人工核对
+- **共享件**: `file_luminance`/`remote_luminance` 入 cover_guard, douyin/tencent/xhs 接核验协议时直接复用(其发布落点非作品列表, 待对照真实页面再接)
+
+## v2.5.5 (2025-11) — 封面落账等待
+
+- **feat(cover)**: 封面确认→点发布之间加 `SAU_COVER_SETTLE_S`(默认3s)落账等待, 四平台统一; 弹窗关只代表 UI 受理, 后端处理封面图还要时间, 太快发可能发出无封面稿。新设置 `cover_settle_s` 三处同步
+
 ## v2.5.4 (2025-11) — 快手风控弹窗防御(无标题稿事故)
 
 - **fix(快手/扫码验证)**: 风控「扫码验证」弹窗挡住发布页时, 上传停在 0% 空转超时、desc/话题键盘输入全落空——稿子以"无标题"发出。新增 `_wait_verify_modal_gone`: 检测到弹窗即等用户扫码(上限15min), 填描述循环和上传等待循环两处检查
