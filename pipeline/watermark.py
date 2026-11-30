@@ -96,13 +96,19 @@ def detect_marks(video_path: str, n: int = 10) -> list[dict]:
             (H - zh, 0, H, zw), (H - zh, W - zw, H, W)):
         zone = persist[ys:y2, xs:x2]
         cnt = int(zone.sum())
-        if cnt < 30 or cnt < global_density * 3 * zw * zh:
+        if cnt < 30:
             continue
         ys_, xs_ = np.where(zone)
         x1, x2_ = xs_.min(), xs_.max() + 1
         y1, y2_ = ys_.min(), ys_.max() + 1
-        if (x2_ - x1) > zw * 0.9 or (y2_ - y1) > zh * 0.9:
+        bw, bh = x2_ - x1, y2_ - y1
+        if bw > zw * 0.9 or bh > zh * 0.9:
             continue                              # 铺满检测区=场景持久边, 不是标
+        # 两条合格线: 密度富集(大标) | 小而紧的簇(细字标边少但抱团)
+        enriched = cnt >= global_density * 3 * zw * zh
+        compact = cnt / max(1, bw * bh) >= 0.10 and bw * bh <= zw * zh * 0.5
+        if not (enriched or compact):
+            continue
         if float(stdmap[ys:y2, xs:x2][zone].mean()) < 3.0:
             continue                              # 边缘不动且像素值也冻死=静止场景
         pad = 4
