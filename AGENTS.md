@@ -12,7 +12,7 @@
 | `web/app.py` | FastAPI 管理台, 全部 API + 后台任务 + 启动调和 |
 | `web/static/` | 前端(index.html 外壳 + app.js 逻辑 + style.css, vanilla JS + daisyUI) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
-| `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(20 个 hub_* 工具进 dsh 工具系统) |
+| `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(23 个 hub_* 工具进 dsh 工具系统) |
 | `vendor/sau/` | social-auto-upload vendored 副本(见 PATCHES.md 本地补丁清单) |
 | `config/` | sources.yaml(私有)+example+overrides.json(私有,UI写入) |
 
@@ -28,7 +28,7 @@
 ## 环境命令
 
 ```bash
-.venv/bin/python -m pytest tests/ -q          # 单测+集成测试(108例, 含 dsh 插件包/TestClient)
+.venv/bin/python -m pytest tests/ -q          # 单测+集成测试(129例, 含 dsh 插件包/TestClient)
 .venv/bin/python -m compileall pipeline web cli.py mcp_server.py
 .venv/bin/python3 cli.py doctor                # 体检(登录态/队列/额度)
 .venv/bin/python3 cli.py mcp                   # MCP stdio server(给 AI 工具接)
@@ -46,4 +46,4 @@ curl -s http://127.0.0.1:8600/api/stats        # 服务在跑时
 
 - **sau 上传器异构**: 每平台浏览器自动化特征各异, 风控改版即碎——以"投递结果记账+补投"兜底而非预判全部风控
 - **Docker 场景受限**: 容器内跑不了有头浏览器(扫码登录需宿主机先 login-extra 生成 cookie 再挂载); B站 QR 登录走 API 不受限
-- **前端无框架**: `web/static/` 已拆 index.html(标记)/app.js/logic/style.css; 原生 JS 无构建链, 加视图直接改对应文件
+- **前端无框架**: `web/static/` 已拆 index.html(标记)/app.js(逻辑)/style.css(样式); 原生 JS 无构建链, 加视图直接改对应文件

@@ -123,7 +123,7 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 | `vendor/sau/` | social-auto-upload(sau 13平台投递引擎,独立venv) |
 | `web/` | FastAPI 管理台 |
 | `Dockerfile` / `docker-compose.yml` | 全栈容器化部署(可选) |
-| `tests/` | 单测+FastAPI 集成测试(108例) |
+| `tests/` | 单测+FastAPI 集成测试(129例) |
 | `data/` | sqlite 队列 + 下载文件 + cookies + server.log |
 
 ## 多平台发布（平台平等 + 可扩展）
