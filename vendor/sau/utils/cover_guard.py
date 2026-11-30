@@ -32,6 +32,16 @@ def _strict() -> bool:
     return os.environ.get("SAU_COVER_STRICT", "").lower() in ("1", "true", "yes", "on")
 
 
+def _settle_s() -> float:
+    """封面确认后到点「发布」之间的落账等待(s)。
+    弹窗关闭只代表 UI 受理, 平台后端裁剪/转码封面图还要几秒——太快点发布
+    可能赶在封面落账前, 发出无封面稿。SAU_COVER_SETTLE_S 可调, 默认 3s。"""
+    try:
+        return max(0.0, float(os.environ.get("SAU_COVER_SETTLE_S", "3")))
+    except ValueError:
+        return 3.0
+
+
 async def evidence(page, name: str) -> str:
     """整页视口截图落 SAU_DEBUG_DIR(缺省 vendor/sau/logs), 返回路径; 失败返回""。"""
     try:
@@ -49,14 +59,21 @@ async def ensure_cover(page, attempt, logger, platform: str) -> bool:
     """跑 attempt()(返回 True=确认设上; False/抛错=没设上)直到成功或用完次数。"""
     total, reason = _retries(), ""
     for i in range(1, total + 1):
+        ok = False
         try:
-            if await attempt():
-                shot = await evidence(page, f"{platform}_cover_ok")
-                print(f"{MARK} ok platform={platform} attempt={i} shot={shot}", flush=True)
-                return True
-            reason = "未确认生效"
+            ok = bool(await attempt())
+            if not ok:
+                reason = "未确认生效"
         except Exception as exc:
             reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:160]
+        if ok:
+            settle = _settle_s()
+            if settle > 0:
+                logger.info(f"🖼️ 封面已受理, 等 {settle:g}s 落账再发布")
+                await page.wait_for_timeout(int(settle * 1000))
+            shot = await evidence(page, f"{platform}_cover_ok")
+            print(f"{MARK} ok platform={platform} attempt={i} shot={shot}", flush=True)
+            return True
         logger.warning(f"🖼️ 封面第{i}/{total}次没设上: {reason}")
         if i < total:
             try:

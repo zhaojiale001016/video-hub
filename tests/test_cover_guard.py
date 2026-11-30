@@ -23,9 +23,10 @@ class _Page:
     def __init__(self):
         self.keyboard = _Keyboard()
         self.shots = []
+        self.timeouts = []
 
     async def wait_for_timeout(self, ms):
-        pass
+        self.timeouts.append(ms)
 
     async def screenshot(self, path):
         self.shots.append(path)
@@ -35,9 +36,13 @@ class _Page:
 class _Log:
     def __init__(self):
         self.warnings = []
+        self.infos = []
 
     def warning(self, msg):
         self.warnings.append(msg)
+
+    def info(self, msg):
+        self.infos.append(msg)
 
 
 def _attempts(*outcomes):
@@ -59,6 +64,7 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("SAU_DEBUG_DIR", str(tmp_path))
     monkeypatch.delenv("SAU_COVER_STRICT", raising=False)
     monkeypatch.delenv("SAU_COVER_RETRIES", raising=False)
+    monkeypatch.delenv("SAU_COVER_SETTLE_S", raising=False)
 
 
 def test_first_try_ok(capsys, tmp_path):
@@ -69,6 +75,17 @@ def test_first_try_ok(capsys, tmp_path):
     assert out.startswith("[SAU_COVER] ok platform=kuaishou attempt=1")
     assert len(calls) == 1 and not page.keyboard.keys and not log.warnings
     assert len(list(tmp_path.glob("kuaishou_cover_ok_*.png"))) == 1   # 留证截图
+    assert page.timeouts == [3000]                # 封面确认后落账等待(默认3s)再返回
+
+
+def test_settle_env_override(monkeypatch):
+    monkeypatch.setenv("SAU_COVER_SETTLE_S", "0")
+    page, log = _Page(), _Log()
+    assert asyncio.run(guard.ensure_cover(page, _attempts(True)[0], log, "douyin")) is True
+    assert not page.timeouts                      # 0=不落账等待
+    monkeypatch.setenv("SAU_COVER_SETTLE_S", "5")
+    assert asyncio.run(guard.ensure_cover(page, _attempts(True)[0], log, "douyin")) is True
+    assert page.timeouts == [5000]
 
 
 def test_retries_then_ok(capsys):

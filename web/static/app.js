@@ -533,6 +533,7 @@ const SGROUPS = [
   ["settings.cover_hook_text","封面钩子字","bool","默认开: 给源封面压中文钩子标题(横版压底部/竖版压顶栏); 抽帧兜底封面恒压字"],
   ["settings.cover_line_policy","内容线封面策略","dict","JSON: 线名 → auto(默认:取图+压钩子字) | plain(取图不压字) | manual(不自动抽帧, 无封面时等人工上传, 发布前会拦)。例 {\"local\":\"manual\"}"],
   ["settings.cover_strict","封面必须设上","bool","默认开: 多平台设封面重试3次仍失败则发布前中止该腿(可重投); 关=照发并标记封面未设上"],
+  ["settings.cover_settle_s","封面落账等待秒","float","默认3: 封面确认后到点「发布」的等待, 给平台后端处理封面图留时间; 太快发可能赶在封面落账前发出无封面稿"],
  ]],
  ["💬 字幕", [
   ["subtitles.enabled","启用中文字幕","bool"],

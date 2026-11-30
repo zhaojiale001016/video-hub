@@ -265,6 +265,12 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
     # 时仍失败则在点「发布」前中止该腿——宁可这条腿失败可重投, 不带平台首帧发出去
     env["SAU_COVER_STRICT"] = \
         "1" if C.get_setting(cfg, "cover_strict", True) is not False else "0"
+    # 封面确认→点发布之间的落账等待(秒): 平台后端处理封面图要时间
+    try:
+        env["SAU_COVER_SETTLE_S"] = \
+            str(float(C.get_setting(cfg, "cover_settle_s", 3) or 0))
+    except (TypeError, ValueError):
+        env["SAU_COVER_SETTLE_S"] = "3"
     if platform == "tencent":
         # 视频号「视频标注」: 搬运内容默认不勾AI标注; 设置 tencent_content_label 可指定文案
         env["SAU_TENCENT_CONTENT_LABEL"] = C.get_setting(
