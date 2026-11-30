@@ -68,9 +68,9 @@ def check_daily_limit(db: DB, cfg: dict):
 
 
 def effective_copyright(item: dict, cfg: dict) -> int:
-    """条目值 > 全局默认 > 2。1=自制(可参加活动) 2=转载(需source,禁活动)。"""
+    """条目值 > 全局默认 > 1。1=自制(可参加活动) 2=转载(需source,禁活动)。"""
     return int(item.get("copyright")
-               or C.get_setting(cfg, "default_copyright", 2) or 2)
+               or C.get_setting(cfg, "default_copyright", 1) or 1)
 
 
 def build_upload_cmd(item: dict, cfg: dict) -> list[str]:

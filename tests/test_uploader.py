@@ -84,7 +84,7 @@ def test_copyright_item_overrides_default(cfg):
     cfg["settings"]["default_copyright"] = 1
     assert uploader.effective_copyright(_item(copyright=2), cfg) == 2
     assert uploader.effective_copyright(_item(copyright=0), cfg) == 1
-    assert uploader.effective_copyright(_item(copyright=0), {"settings": {}}) == 2
+    assert uploader.effective_copyright(_item(copyright=0), {"settings": {}}) == 1
 
 
 # ---------- 命令构造 ----------

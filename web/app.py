@@ -415,7 +415,7 @@ def api_progress():
 
 def _decorate(r: dict) -> dict:
     """库行 → API 条目: 解 JSON 字段、补生效版权、补可预览 URL。"""
-    default_cr = int(C.get_setting(cfg, "default_copyright", 2) or 2)
+    default_cr = int(C.get_setting(cfg, "default_copyright", 1) or 1)
     try:
         r["tags"] = json.loads(r.get("tags") or "[]")
     except Exception:
