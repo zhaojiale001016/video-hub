@@ -23,6 +23,10 @@
 - **测试**：+14 例（AI封面×8、钩子字/质量门×3、小红书发布重试×3）→ 129/129；vendor xhs 测试 13/13，顺带修复既有 fill_meta 超时断言漂移
 - **插件**：dsh-video-hub 0.3.3(烧录+封面) / 0.3.4(小红书补丁)
 
+## v2.2.2 (2025-11) — 文档勘误
+
+- AGENTS.md/README 计数勘误: hub_* 23 工具、测试 129 例、前端文件描述修正。与 v2.2.1 无代码差异
+
 ## v2.2.1 (2025-11) — 控制台对账修复 + 默认调参
 
 - **fix**: doVerifyCode api() 参数序写反致验证码按钮失效；publish() 对 published 条目读表单崩溃(补投按钮失效)；PUT settings 白名单吞掉 extra_platforms 的 cover/offset_min/headed/declaration → 平台页封面下拉假生效，白名单扩全+非法值 400
