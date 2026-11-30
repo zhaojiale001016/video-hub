@@ -110,3 +110,86 @@ def test_interleave_missing_line_key():
     items = [{"id": 1}, {"id": 2, "line": "x"}]
     got = downloader._interleave_by_line(items)
     assert len(got) == 2                          # 无线名归 default, 不丢
+
+
+# ---------- AI 封面兜底: 抽帧 + LLM文案压字 ----------
+
+def test_cover_text_llm_disabled(monkeypatch):
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: False)
+    assert downloader._cover_text({"orig_title": "x"}, {}) is None
+
+
+def test_cover_text_ok(monkeypatch):
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(llm, "gen_json",
+                        lambda *a, **k: {"main": "超解压修蹄", "sub": "全程舒适"})
+    t = downloader._cover_text({"orig_title": "hoof"}, {})
+    assert t == {"main": "超解压修蹄", "sub": "全程舒适"}
+
+
+def test_cover_text_empty_main(monkeypatch):
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(llm, "gen_json", lambda *a, **k: {"main": "  "})
+    assert downloader._cover_text({"orig_title": "x"}, {}) is None
+    monkeypatch.setattr(llm, "gen_json", lambda *a, **k: None)
+    assert downloader._cover_text({"orig_title": "x"}, {}) is None
+
+
+def test_cover_text_truncates(monkeypatch):
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(llm, "gen_json", lambda *a, **k:
+                        {"main": "一二三四五六七八九十一二", "sub": "s" * 30})
+    t = downloader._cover_text({"orig_title": "x"}, {})
+    assert len(t["main"]) == 10 and len(t["sub"]) == 16
+
+
+def test_overlay_cover_text(tmp_path):
+    import pytest
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("PIL not installed")
+    p = tmp_path / "c.jpg"
+    Image.new("RGB", (320, 180), (30, 80, 160)).save(p)
+    assert downloader._overlay_cover_text(p, {"main": "测试标题", "sub": "副题"})
+    im = Image.open(p); assert im.size == (320, 180)
+
+
+def test_overlay_cover_text_long_main(tmp_path):
+    import pytest
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("PIL not installed")
+    p = tmp_path / "c.jpg"
+    Image.new("RGB", (320, 180), (200, 200, 200)).save(p)
+    assert downloader._overlay_cover_text(p, {"main": "超长的主标题一二三四五六七八", "sub": ""})
+
+
+def test_ai_cover_falls_back_to_bare_frame(tmp_path, monkeypatch):
+    """LLM 不可用时仍返回裸抽帧(不阻断封面生成)。"""
+    import pytest, shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: False)
+    v = tmp_path / "v.mp4"
+    _make_video(v, body_secs=1.0)
+    out = downloader._ai_cover(str(v), {"orig_title": "t"}, {}, tmp_path)
+    assert out and Path(out).exists()
+
+
+def test_ai_cover_with_text(tmp_path, monkeypatch):
+    import pytest, shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    monkeypatch.setattr(downloader, "_cover_text",
+                        lambda item, cfg: {"main": "AI标题", "sub": "副"})
+    v = tmp_path / "v.mp4"
+    _make_video(v, body_secs=1.0)
+    out = downloader._ai_cover(str(v), {"orig_title": "t"}, {}, tmp_path)
+    assert out and str(out).endswith("video.jpg")

@@ -670,9 +670,9 @@ async function renderPlatPage() {
              onclick="document.getElementById('pcfg-${p.id}').classList.toggle('hidden')">⚙</button>` +
           (p.cover !== undefined
             ? `<select class="select select-xs select-ghost text-[11px] ml-auto"
-                 title="auto=用平台自带推荐封面(抖音推荐帧/快手自动封面等); file=上传本机智能抽帧封面"
+                 title="auto=用平台自带推荐封面(抖音推荐帧/快手自动封面等); file=上传本机封面(源缩略图优先,缺图AI文案压字兜底)"
                  onchange="platCover('${p.id}',this.value)">
-                 <option value="file" ${p.cover!=="auto"?"selected":""}>封面: 自抽</option>
+                 <option value="file" ${p.cover!=="auto"?"selected":""}>封面: 本地</option>
                  <option value="auto" ${p.cover==="auto"?"selected":""}>封面: 平台推荐</option></select>` : "") +
           `<label class="flex items-center gap-1 text-[11px] cursor-pointer ${p.cover===undefined?"ml-auto":""}" title="启用后进入投递矩阵">
              <input type="checkbox" class="toggle toggle-xs toggle-primary" ${p.enabled?"checked":""}
@@ -727,7 +727,7 @@ async function platToggle(pid, on) {
   } catch(e){ toast(e.message,"err"); }
 }
 async function platCover(pid, mode) {
-  await platSet(pid, "cover", mode, `封面策略 → ${mode==="auto"?"平台推荐":"自抽"}`);
+  await platSet(pid, "cover", mode, `封面策略 → ${mode==="auto"?"平台推荐":"本地"}`);
 }
 async function platSet(pid, key, val, msg) {
   try {

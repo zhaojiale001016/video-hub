@@ -161,7 +161,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     if not cp or not Path(cp).exists() \
             or _dl._frame_luminance(Path(cp)) < 20:
         item_dir = Path(item["file_path"]).parent
-        alt = _dl._smart_cover(item["file_path"], item_dir / "video.jpg")
+        alt = _dl._ai_cover(item["file_path"], item, cfg, item_dir)
         if alt:
             upd = {"cover_path": alt}
             if pc := _dl._make_portrait_cover(alt, item_dir):

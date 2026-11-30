@@ -274,6 +274,8 @@ def _run_ffmpeg_progress(cmd: list[str], total_sec: float, item_id: int,
 
 def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -> str | None:
     """中文字幕烧进画面：Pillow 渲染 PNG → ffmpeg overlay(本机ffmpeg无libass)。
+    单遍烧录: cue 图写成 image2 序列单输入 + split/select 分支 overlay,
+    避免每 cue 一个 -i 输入——~180+输入时 ffmpeg 解码线程耗尽(rc=221)。
     字号按分辨率自适应，位置/样式可配置。"""
     sc = cfg.get("subtitles", {})
     if srt_path.endswith(".vtt"):          # vtt 时间戳格式不同，先转 srt
@@ -283,6 +285,7 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -
             srt_path = conv
     blocks = _parse_blocks(Path(srt_path).read_text(encoding="utf-8", errors="ignore"))
     if not blocks:
+        log.warning("burn skipped: no cues parsed from %s", srt_path)
         return None
     vw, vh = _video_size(video_path)
     # 字幕组惯例: 字高≈画面1/18, 距底≈7.5%高度, 粗描边; 1080p≈60px/margin≈81
@@ -294,46 +297,59 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -
     tmp.mkdir(exist_ok=True)
     out = str(Path(video_path).with_name("video_sub.mp4"))
     total_sec = _video_duration(video_path)
-    # 软 fd 上限拉高后单批可放更多 overlay，减少重编码次数(每过一批=整片重编一次)
-    try:
-        import resource
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        if soft < 4096:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
+    try:  # 烧录要整片重编码, 峰值磁盘≈1.5倍片源; 余量不足预警留证
+        import shutil
+        free = shutil.disk_usage(str(Path(video_path).parent)).free
+        est = Path(video_path).stat().st_size * 1.5
+        if free < est:
+            log.warning("burn disk low: free %.1fGB < est %.1fGB",
+                        free / 2 ** 30, est / 2 ** 30)
     except Exception:
         pass
-    chunks = [blocks[i:i + 300] for i in range(0, len(blocks), 300)]
     try:
-        cur = video_path
-        for pi, chunk in enumerate(chunks):
-            inputs, graph, last = [], [], "0:v"
-            for j, (st, en, text) in enumerate(chunk):
-                img = _render_cue_png(text, vw, font, font_size, stroke)
-                if img is None:
-                    continue
-                png = tmp / f"p{pi}_{j:04d}.png"
-                img.save(png)
-                inputs += ["-i", str(png)]
-                out_l = f"v{j}"
-                graph.append(
-                    f"[{last}][{len(inputs)//2}:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:"
-                    f"enable='between(t,{_ts_sec(st)},{_ts_sec(en)})'[{out_l}]")
-                last = out_l
-            if not inputs:
+        pngs: list[tuple[str, str]] = []
+        n_render_fail = 0
+        for st, en, text in blocks:
+            img = _render_cue_png(text, vw, font, font_size, stroke)
+            if img is None:
+                n_render_fail += 1
                 continue
-            dst = out if pi == len(chunks) - 1 else str(tmp / f"pass{pi}.mp4")
-            r = _run_ffmpeg_progress(
-                ["ffmpeg", "-y", "-i", cur, *inputs,
-                 "-filter_complex", ";\n".join(graph),
-                 "-map", f"[{last}]", "-map", "0:a?",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                 "-c:a", "copy", dst],
-                total_sec, item_id, pi / len(chunks), 1 / len(chunks))
-            if r.returncode != 0:
-                log.warning("burn pass%d ffmpeg rc=%s: %s", pi, r.returncode, r.stderr[-300:])
-                return None
-            cur = dst
-        return out if Path(out).exists() else None
+            img.save(tmp / f"cue_{len(pngs):04d}.png")
+            pngs.append((st, en))
+        if n_render_fail:
+            log.warning("burn: %d/%d cues failed to render",
+                        n_render_fail, len(blocks))
+        if not pngs:
+            log.warning("burn skipped: no overlay images rendered")
+            return None
+        n = len(pngs)
+        # 单序列输入 + 每 cue 一个 select/tpad-free 分支;
+        # overlay eof_action=repeat: 次要流一帧后 EOF, 最后一帧持续可用
+        graph = [f"[1:v]split={n}" + "".join(f"[s{j}]" for j in range(n))]
+        last = "0:v"
+        for j, (st, en) in enumerate(pngs):
+            graph.append(
+                f"[s{j}]select='eq(n,{j})',setpts=PTS-STARTPTS[p{j}]")
+            graph.append(
+                f"[{last}][p{j}]overlay=x=(W-w)/2:y=H-h-{margin_v}:"
+                f"enable='between(t,{_ts_sec(st)},{_ts_sec(en)})'"
+                f":eof_action=repeat[v{j}]")
+            last = f"v{j}"
+        r = _run_ffmpeg_progress(
+            ["ffmpeg", "-y", "-i", video_path,
+             "-framerate", "1", "-i", str(tmp / "cue_%04d.png"),
+             "-filter_complex", ";\n".join(graph),
+             "-map", f"[{last}]", "-map", "0:a?",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+             "-c:a", "copy", out],
+            total_sec, item_id, 0, 1)
+        if r.returncode != 0:
+            log.warning("burn ffmpeg rc=%s: %s", r.returncode, r.stderr[-400:])
+            return None
+        if not Path(out).exists():
+            log.warning("burn produced no output: %s missing", out)
+            return None
+        return out
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
@@ -411,4 +427,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
                 Path(video).unlink()
             except OSError:
                 pass
+        else:
+            log.warning("item %s: subtitle ready but burn failed, "
+                        "发布文件不含烧录字幕", iid)
     return out

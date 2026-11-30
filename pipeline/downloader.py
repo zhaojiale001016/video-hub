@@ -206,7 +206,7 @@ def download_item(item: dict, cfg: dict) -> dict:
             log.info("源缩略图过暗(%s), 改用视频智能抽帧", files["cover_path"])
             files["cover_path"] = ""
         if not files["cover_path"]:
-            alt = _smart_cover(files["file_path"], item_dir / "video.jpg")
+            alt = _ai_cover(files["file_path"], item, cfg, item_dir)
             if alt:
                 files["cover_path"] = alt
     if files["cover_path"]:
@@ -302,6 +302,98 @@ def _smart_cover(video_path: str, dst: Path) -> str:
     log.info("smart cover: ts=%.2fs score=%.0f -> %s", best_ts,
              max(best_score, 0), dst if ok else "FAILED")
     return str(dst) if ok else ""
+
+
+_COVER_SCHEMA = {"type": "object",
+                 "properties": {"main": {"type": "string"},
+                                "sub": {"type": "string"}},
+                 "required": ["main"], "additionalProperties": False}
+_COVER_SYS = ("你是短视频封面文案师。根据视频原标题写中文封面文字。"
+              "main=主标题(≤8字,口语化有冲击力); sub=副标题(≤14字,补充信息可空)。"
+              "不要标点堆砌,不要英文。")
+
+
+def _cover_text(item: dict, cfg: dict) -> dict | None:
+    """LLM 写封面文案 {main, sub}; LLM 不可用/失败返回 None。"""
+    from . import llm
+    if not llm.is_enabled(cfg):
+        return None
+    data = llm.gen_json(cfg, _COVER_SYS, item.get("orig_title") or "",
+                        schema=_COVER_SCHEMA)
+    if not data:
+        return None
+    main = str(data.get("main") or "").strip()
+    if not main:
+        return None
+    return {"main": main[:10], "sub": str(data.get("sub") or "").strip()[:16]}
+
+
+def _fit_font(text: str, start: int, max_w: int):
+    """从 start 递减字号直到文本宽度<=max_w。"""
+    from PIL import Image, ImageDraw
+    from .subtitle import _font
+    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    size = start
+    while size > 14:
+        f = _font(size)
+        if probe.textlength(text, font=f) <= max_w:
+            return f, size
+        size = int(size * 0.88)
+    return _font(14), 14
+
+
+def _overlay_cover_text(img_path: Path, txt: dict) -> bool:
+    """底部渐变遮罩+黄主标题/白副题压字(热门封面风格)。成功改写原图返回True。"""
+    try:
+        from PIL import Image, ImageDraw
+        from .subtitle import _font
+        im = Image.open(img_path).convert("RGBA")
+        w, h = im.size
+        bar_h = int(h * 0.34)
+        mask = Image.new("RGBA", (w, bar_h), (0, 0, 0, 0))
+        md = ImageDraw.Draw(mask)
+        for y in range(bar_h):          # 底部渐深遮罩保证文字可读
+            md.line([(0, y), (w, y)],
+                    fill=(0, 0, 0, int(175 * (y / bar_h) ** 1.5)))
+        im.alpha_composite(mask, (0, h - bar_h))
+        max_tw = int(w * 0.92)
+        f_main, ms = _fit_font(txt["main"], int(w * 0.085), max_tw)
+        sub = txt.get("sub") or ""
+        if sub:
+            f_sub, ss = _fit_font(sub, int(ms * 0.55), max_tw)
+        else:
+            f_sub, ss = _font(int(ms * 0.5)), int(ms * 0.5)
+        d = ImageDraw.Draw(im)
+        block_h = int(ms * 1.15) + (int(ss * 1.3) if sub else 0)
+        y = h - bar_h + max(0, (bar_h - block_h) // 2) + int(ms * 0.08)
+        mw = d.textlength(txt["main"], font=f_main)
+        d.text(((w - mw) / 2, y), txt["main"], font=f_main,
+               fill=(255, 213, 0, 255), stroke_width=max(2, ms // 9),
+               stroke_fill=(0, 0, 0, 255))
+        if sub:
+            y += int(ms * 1.15)
+            sw = d.textlength(sub, font=f_sub)
+            d.text(((w - sw) / 2, y), sub, font=f_sub,
+                   fill=(255, 255, 255, 255), stroke_width=max(2, ss // 9),
+                   stroke_fill=(0, 0, 0, 230))
+        im.convert("RGB").save(img_path, "JPEG", quality=92)
+        return True
+    except Exception as e:
+        log.warning("cover text overlay failed: %s", e)
+        return False
+
+
+def _ai_cover(video_path: str, item: dict, cfg: dict, item_dir: Path) -> str:
+    """无源缩略图时的封面兜底: 智能抽帧 + LLM文案压字(AI封面)。
+    LLM不可用/压字失败仍返回裸抽帧; 抽帧也失败返回""。"""
+    dst = item_dir / "video.jpg"
+    frame = _smart_cover(video_path, dst)
+    if not frame:
+        return ""
+    txt = _cover_text(item, cfg)
+    if txt and _overlay_cover_text(Path(frame), txt):
+        log.info("ai cover overlay: %s", txt)
+    return frame
 
 
 def _make_portrait_cover(cover_path: str, item_dir: Path) -> str:
@@ -505,10 +597,10 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
     files = {"file_path": str(dst), "copyright": 1}   # 本地文件无出处→默认自制, 可抽屉改
     if C.get_setting(cfg, "trim_black_intro", True) is not False:
         trim_leading_black(str(dst))            # 片头纯黑→平台首帧兜底全黑, 先剪掉
-    cover = item_dir / "video.jpg"
-    if _smart_cover(str(dst), cover):
-        files["cover_path"] = str(cover)
-        pc = _make_portrait_cover(str(cover), item_dir)
+    cover = _ai_cover(str(dst), {"orig_title": title or p.stem}, cfg, item_dir)
+    if cover:
+        files["cover_path"] = cover
+        pc = _make_portrait_cover(cover, item_dir)
         if pc:
             files["cover_portrait_path"] = pc
     db.update(item_id, **files)
