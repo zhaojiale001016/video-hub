@@ -21,7 +21,7 @@ def test_luminance_bright_frame(tmp_path):
 
 
 def test_luminance_missing_file(tmp_path):
-    assert downloader._frame_luminance(tmp_path / "nope.png") == 0.0
+    assert downloader._frame_luminance(tmp_path / "nope.png") == -1.0
 
 
 def _make_video(dst: Path, black_secs: float = 0.0, body_secs: float = 1.0):

@@ -26,13 +26,15 @@ SAU_DIR = "vendor/sau"
 SAU_PLATFORMS = [
     "kuaishou", "tencent", "douyin", "xiaohongshu", "baijiahao",
     "weibo", "youtube", "facebook-page", "instagram",
-    "alipay", "hupu", "dayu", "zhihu",
+    "alipay", "hupu",
+    # zhihu/dayu 移出注册表: 其 sau 命令有 multipub 未传的必填参数
+    # (zhihu --originality; dayu --category/--source/--thumbnail), 注册即必败。
+    # 要支持得先按 sau_commands/*.py 补齐必填参数注入。
 ]
 PLATFORMS = {"kuaishou": "快手", "tencent": "视频号", "douyin": "抖音",
              "xiaohongshu": "小红书", "baijiahao": "百家号", "weibo": "微博",
              "youtube": "YouTube", "facebook-page": "Facebook主页",
-             "instagram": "Instagram", "alipay": "支付宝", "hupu": "虎扑",
-             "dayu": "大鱼号", "zhihu": "知乎"}
+             "instagram": "Instagram", "alipay": "支付宝", "hupu": "虎扑"}
 _RESERVED = {"bilibili", "article"}   # 不允许进 extra_platforms
 _PLATFORM_ID_RE = __import__("re").compile(r"[a-z][a-z0-9_-]{0,19}")
 
@@ -47,8 +49,8 @@ def valid_platform_id(pid: str) -> str | None:
     return None
 
 # sau 各平台 upload-video 可选参数支持矩阵(见 vendor/sau/sau_commands/*.py):
-_NO_THUMB = {"zhihu", "facebook-page"}   # 不支持 --thumbnail
-_NO_TAGS = {"zhihu"}                     # 不支持 --tags
+_NO_THUMB = {"facebook-page"}            # 不支持 --thumbnail
+_NO_TAGS = set()                         # 不支持 --tags(当前注册平台都支持)
 _LAND_THUMB = {"tencent", "douyin"}      # 支持 --thumbnail-landscape 横版位 + --thumbnail-portrait 竖版位
 _PORTRAIT_THUMB = {"kuaishou", "xiaohongshu"}  # 竖版信息流: 有 3:4 竖封时优先喂竖封
 _NO_SCHEDULE = {"weibo", "instagram", "hupu",
@@ -94,12 +96,6 @@ PLATFORM_META = {
     "hupu":         {"icon": "🏀", "home": "https://www.hupu.com/",
                      "manage": "https://www.hupu.com/",
                      "publish": "https://bbs.hupu.com/newpost"},
-    "dayu":         {"icon": "🐟", "home": "https://mp.dayu.com/",
-                     "manage": "https://mp.dayu.com/",
-                     "publish": "https://mp.dayu.com/"},
-    "zhihu":        {"icon": "💭", "home": "https://www.zhihu.com/creator",
-                     "manage": "https://www.zhihu.com/creator/manage/creation/all",
-                     "publish": "https://www.zhihu.com/creator"},
 }
 
 # 各平台字段上限(超了被截/失败); 未列出的走默认
@@ -207,10 +203,11 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         cmd += ["--headed"]
     if platform not in _NO_TAGS:
         cmd += ["--tags", ",".join(tags[:lim["tags"]])]
-    # 自主声明(抖音等): extra_platforms.<p>.declaration="内容由AI生成" 显式才标,
-    # 默认不标——误标会误导平台且损害真实视频分发
+    # 自主声明(仅抖音 sau 命令支持): extra_platforms.douyin.declaration="内容由AI生成"
+    # 显式才标, 默认不标——误标会误导平台且损害真实视频分发;
+    # 配到其他平台会 rc=2 恒败, 故做能力白名单
     decl = ((cfg.get("extra_platforms") or {}).get(platform) or {}).get("declaration")
-    if decl:
+    if decl and platform == "douyin":
         cmd += ["--declaration", str(decl)]
     p_cfg = (cfg.get("extra_platforms") or {}).get(platform) or {}
     # cover="auto": 不传封面文件, 平台自带推荐封面系统接管

@@ -5,6 +5,7 @@ import json
 import logging
 import subprocess
 import sys
+from pathlib import Path
 
 from pipeline import config as C
 from pipeline import downloader, uploader

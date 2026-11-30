@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.3.1 (2025-11) — 全局审查修复
+
+- **security**: `/media` 静态挂载从整个 `data/` 收敛到 `data/downloads/`——原挂载把 `cookies.json`(B站会话)/`pipeline.db`/playwright storage state 暴露在本地 HTTP
+- **fix(uploader)**: `dry_run` 覆盖 sau-only 分支(原 `--dry` 对多平台稿件会真实投递+删文件); 条目级拦截(标题查重/日限额/撞稿预检)移到 sau-only 分支之前(原 sau-only 绕过全部拦截); 勾选平台全未启用且无成功腿时拒绝标 published(原会误标+删文件); biliup 读循环改 select 轮询——静默挂死时 3600s 上限真正生效
+- **fix(web)**: run_job 同族冲突改显式 409(原静默折叠丢请求——单条 publish/download 撞上批量任务被吞); `download_one`/`delete_files` 补 `_item_busy` 守卫(防并发下载/在途发布时删文件); `put_settings` 列表元素归一化(非字符串元素会让 poll 崩); `cli.py` 补顶层 `Path` import(doctor 必 NameError); 前端 `orphans` 键名对齐 API
+- **fix(平台注册表)**: zhihu/dayu 移出——其 sau 命令必填参数(`--originality`/`--category`/`--source`)未注入, 注册即 rc=2 必败; `--declaration` 限定 douyin(其他平台传参即败); 平台数 13→11
+- **fix(统计)**: `platform_pub_counts` 跳过 `ok=None` "未勾选"哨兵(原计为 B站失败, 统计失真); `mark_published` 清空 `fail_reason`
+- **fix(封面)**: `_frame_luminance` 解码失败返回 -1(不可评估≠黑帧, PIL 缺失宿主不再误杀全部源封面); 发布前封面自愈补 <480px 宽度检查
+- **fix(precheck)**: 探测词去重(单词不搜两遍)
+- **配置**: `min_free_gb` 10→15(4K 源瞬态磁盘余量)
+
 ## v2.3.0 (2025-11) — 烧录崩溃修复 + AI封面兜底 + 小红书补丁
 
 - **fix(字幕)**: `burn_subtitle` 重写为单 image2 序列输入 + split/select/eof_action=repeat 单遍烧录——原"每 cue 一个 -i 输入"在 ~280+ 输入时触发 ffmpeg `pthread_create EAGAIN`(rc=221)，长解说片烧录静默失败发出无中字稿件(#3664 56min/#3881 44min)；烧录全链路静默路径补日志

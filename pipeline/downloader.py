@@ -204,7 +204,7 @@ def download_item(item: dict, cfg: dict) -> dict:
         if files["cover_path"]:
             lum = _frame_luminance(Path(files["cover_path"]))
             w = _cover_width(Path(files["cover_path"]))
-            if lum < 20 or (0 < w < 480):
+            if 0 <= lum < 20 or (0 < w < 480):
                 log.info("源缩略图不合格(lum=%.0f w=%d), 改用 AI 封面兜底: %s",
                          lum, w, files["cover_path"])
                 files["cover_path"] = ""
@@ -273,13 +273,14 @@ def trim_leading_black(video_path: str) -> float:
 
 
 def _frame_luminance(img_path: Path) -> float:
-    """灰度均值 0~255; <25 基本可视为黑屏/暗场帧。"""
+    """灰度均值 0~255; <25 基本可视为黑屏/暗场帧。读不了返回 -1
+    (不可评估≠黑帧: PIL 缺失的宿主不该把每张源封面都判死走 AI 兜底)。"""
     try:
         from PIL import Image, ImageStat
         with Image.open(img_path) as im:
             return ImageStat.Stat(im.convert("L").resize((32, 18))).mean[0]
     except Exception:
-        return 0.0
+        return -1.0
 
 
 def _smart_cover(video_path: str, dst: Path) -> str:

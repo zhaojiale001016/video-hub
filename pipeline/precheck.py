@@ -134,7 +134,7 @@ def check_collision(cfg: dict, item: dict, topk: int = 8,
     queries = [q for q in (item.get("title"), item.get("orig_title")) if q]
     if not queries:
         return None
-    queries = [queries[0], queries[-1]]      # 生成标题+原标题两个探测词
+    queries = list(dict.fromkeys([queries[0], queries[-1]]))  # 标题+原标题两词去重(同词不搜两遍)
     if targets is None:
         from . import multipub
         targets = {"bilibili"} | set(multipub.enabled_platforms(cfg))

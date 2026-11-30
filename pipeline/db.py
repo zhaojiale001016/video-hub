@@ -143,7 +143,7 @@ class DB:
 
     def mark_published(self, item_id: int, bvid: str, log: str = ""):
         self.update(item_id, status="published", bvid=bvid,
-                    pub_log=log, published_at=_now())
+                    pub_log=log, published_at=_now(), fail_reason="")
 
     def counts(self) -> dict:
         rows = self.conn.execute(
@@ -169,6 +169,8 @@ class DB:
                     continue
                 if p == "bilibili" and r["bvid"]:
                     continue            # bvid 已计成功, extra_pub 同腿不重复计
+                if v.get("ok") is None:
+                    continue            # "未勾选"哨兵不计成败
                 slot = out.setdefault(p, [0, 0])
                 slot[0 if v.get("ok") else 1] += 1
         return out

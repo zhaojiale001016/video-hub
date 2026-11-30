@@ -391,7 +391,7 @@ async function doVerify() {
 async function doReconcile() {
   try {
     const r = await api("/api/reconcile","POST");
-    toast(`调和完成: 清残留${(r.orphans_cleaned||[]).length} · 中途态${(r.stuck_downloaded||[]).length}`,"ok");
+    toast(`调和完成: 清残留${(r.orphans||[]).length} · 中途态${(r.stuck_downloaded||[]).length}`,"ok");
     loadAll();
   } catch(e){ toast(e.message,"err"); }
 }

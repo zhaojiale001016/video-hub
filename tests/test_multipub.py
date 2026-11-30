@@ -76,10 +76,12 @@ def test_valid_platform_id(pid, ok):
 
 # ---------- 命令构造(能力矩阵) ----------
 
-def test_zhihu_no_tags_no_thumb(cfg):
-    cmd = _cmd_for("zhihu", cfg=cfg)
-    assert "--tags" not in cmd and "--thumbnail" not in cmd
-    assert "--thumbnail-landscape" not in cmd
+def test_unsupported_platforms_not_registered():
+    """zhihu/dayu 的 sau 命令有必填参数(--originality/--category/--source)
+    multipub 未注入——注册即必败, 故不收录。"""
+    for p in ("zhihu", "dayu"):
+        assert p not in multipub.SAU_PLATFORMS
+        assert p not in multipub.PLATFORMS
 
 
 def test_tencent_landscape_thumb(cfg):

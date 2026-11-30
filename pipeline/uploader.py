@@ -159,7 +159,8 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     from . import downloader as _dl
     cp = item.get("cover_path") or ""
     if not cp or not Path(cp).exists() \
-            or _dl._frame_luminance(Path(cp)) < 20:
+            or 0 <= _dl._frame_luminance(Path(cp)) < 20 \
+            or 0 < _dl._cover_width(Path(cp)) < 480:
         item_dir = Path(item["file_path"]).parent
         alt = _dl._ai_cover(item["file_path"], item, cfg, item_dir)
         if alt:
@@ -187,35 +188,15 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     multi_wanted = {p for p in base if p in enabled_multi and p not in done}
 
     if not want_bili and not multi_wanted:
-        # 勾选平台全部已成功过 → 只补状态不重投
+        # 勾选平台全部已成功过 → 只补状态不重投;
+        # 但 done 为空说明勾的是未启用/未知平台(零腿成功) → 拒绝, 防误标 published 丢文件
+        if not done:
+            raise PublishError("勾选的平台均未启用或未知，无成功投递腿")
         db.mark_published(item_id, item.get("bvid") or "", "全部平台已投递(去重)")
         if C.get_setting(cfg, "delete_after_publish", False):
             _delete_files(item)
         return item.get("bvid") or ""
 
-    if not want_bili:
-        extra = multipub.publish_all(item, cfg, allow=multi_wanted)
-        if not extra:
-            raise PublishError("未启用任何已勾选的发布平台")
-        merged = dict(prev)
-        merged.setdefault("bilibili", {"ok": None, "name": "B站", "msg": "未勾选"})
-        merged.update(json.loads(_extra_results(item, extra)))
-        db.update(item_id, extra_pub=json.dumps(merged, ensure_ascii=False))
-        for r in extra:
-            log.info("item %s → %s: %s", item_id, r["name"],
-                     "OK" if r["ok"] else r["msg"][-120:])
-        from . import progress as _prog
-        _prog.clear(item_id)
-        if any(r["ok"] for r in extra):
-            db.mark_published(item_id, item.get("bvid") or "", "仅多平台投递")
-            if C.get_setting(cfg, "delete_after_publish", False) \
-                    and all_selected_done(item, cfg, merged):
-                _delete_files(item)
-            return item.get("bvid") or ""
-        db.set_status(item_id, "failed", fail_reason="多平台投递全部失败")
-        raise PublishError("多平台投递全部失败")
-    cr = effective_copyright(item, cfg)
-    results = dict(prev)
     # —— 条目级拦截(全平台腿生效, 不只B站; 已有成功腿=内容已审过, 补投不重检) ——
     if item.get("title") and not done:
         from . import precheck as _pc
@@ -242,6 +223,32 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                 _delete_files(item)
                 raise PublishError(f"{msg} —— 已自动跳过+删除文件")
             raise PublishError(f"{msg} —— 全平台拦截, 确认非重复后「强制发」")
+
+    if not want_bili:
+        if dry_run:
+            return "DRY: sau-only " + ",".join(sorted(multi_wanted))
+        extra = multipub.publish_all(item, cfg, allow=multi_wanted)
+        if not extra:
+            raise PublishError("未启用任何已勾选的发布平台")
+        merged = dict(prev)
+        merged.setdefault("bilibili", {"ok": None, "name": "B站", "msg": "未勾选"})
+        merged.update(json.loads(_extra_results(item, extra)))
+        db.update(item_id, extra_pub=json.dumps(merged, ensure_ascii=False))
+        for r in extra:
+            log.info("item %s → %s: %s", item_id, r["name"],
+                     "OK" if r["ok"] else r["msg"][-120:])
+        from . import progress as _prog
+        _prog.clear(item_id)
+        if any(r["ok"] for r in extra):
+            db.mark_published(item_id, item.get("bvid") or "", "仅多平台投递")
+            if C.get_setting(cfg, "delete_after_publish", False) \
+                    and all_selected_done(item, cfg, merged):
+                _delete_files(item)
+            return item.get("bvid") or ""
+        db.set_status(item_id, "failed", fail_reason="多平台投递全部失败")
+        raise PublishError("多平台投递全部失败")
+    cr = effective_copyright(item, cfg)
+    results = dict(prev)
     # B站域前置校验: 阻断只记B站失败, 不拦截其他勾选平台
     bili_block = None
     if cr == 2 and not item.get("source_url"):
@@ -279,13 +286,24 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="ignore")
         parts, last, t0 = [], "", _t.time()
         try:
+            import codecs as _cd
+            import os as _os
+            import select as _sel
+            fd = proc.stdout.fileno()
+            dec = _cd.getincrementaldecoder("utf-8")("replace")
             while True:
                 if _t.time() - t0 > 3600:
                     proc.kill()
                     break
-                ch = proc.stdout.read(1)
-                if not ch:
+                # select 轮询: biliup 静默挂死时 read(1) 会永久阻塞,
+                # 这里每分钟醒一次让 3600s 上限真正生效
+                r, _, _ = _sel.select([fd], [], [], 60)
+                if not r:
+                    continue
+                b = _os.read(fd, 1)
+                if not b:
                     break
+                ch = dec.decode(b)
                 last += ch
                 if ch in "\r\n":
                     parts.append(last)

@@ -32,7 +32,10 @@ app = FastAPI(title="Video Hub · 视频搬运中台")
 
 DATA_DIR = Path(C.abs_path(cfg, "data"))
 DATA_DIR.mkdir(exist_ok=True)
-app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
+# /media 只挂 download_dir——data/ 顶层有 cookies.json/pipeline.db 等敏感文件不能暴露
+DL_DIR = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
+DL_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(DL_DIR)), name="media")
 app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
 
 # ---------------- 后台任务 ----------------
@@ -61,16 +64,26 @@ def _prune_jobs():
             JOBS.pop(k, None)
 
 
+class JobBusy(Exception):
+    """同族任务在跑但不同名——请求未被覆盖，不能静默折叠。"""
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.name = name
+
+
 def run_job(name: str, fn, *args, **kwargs) -> str:
-    """同名任务在跑时直接复用其 job_id，防止重复并发。
+    """同名任务在跑时复用其 job_id(双击幂等); 同族不同名抛 JobBusy。
     check+insert 同锁原子, 快速双击不会产生双任务。"""
     fam = name.split(":")[0].split("-")[0]
     jid = uuid.uuid4().hex[:8]
     with JOBS_LOCK:
-        for j in JOBS.values():
-            if (j["status"] == "running"
-                    and j["name"].split(":")[0].split("-")[0] == fam):
-                return next(k for k, v in JOBS.items() if v is j)
+        for k, j in JOBS.items():
+            if j["status"] != "running":
+                continue
+            if j["name"] == name:
+                return k
+            if j["name"].split(":")[0].split("-")[0] == fam:
+                raise JobBusy(j["name"])
         JOBS[jid] = {"name": name, "status": "running", "log": [], "ts": time.time()}
     _prune_jobs()
 
@@ -91,6 +104,14 @@ def run_job(name: str, fn, *args, **kwargs) -> str:
 
     threading.Thread(target=worker, daemon=True).start()
     return jid
+
+
+def _run_or_409(name: str, fn, *args, **kwargs) -> str:
+    """HTTP 层入口: 同族冲突转成 409 而非静默返回别人的 job_id。"""
+    try:
+        return run_job(name, fn, *args, **kwargs)
+    except JobBusy as e:
+        raise HTTPException(409, f"任务 {e.name} 进行中，等它结束再试")
 
 
 def _notify(title: str, msg: str):
@@ -324,7 +345,7 @@ def items(status: str | None = None, line: str | None = None,
             url = ""
             if p:
                 try:
-                    url = "/media/" + Path(p).relative_to(DATA_DIR).as_posix()
+                    url = "/media/" + Path(p).relative_to(DL_DIR).as_posix()
                 except ValueError:
                     url = f"/api/items/{r['id']}/file?kind={kind}"
             r[k + "_url"] = url
@@ -482,6 +503,8 @@ def delete_files(item_id: int):
         raise HTTPException(404)
     if item["status"] != "published":
         raise HTTPException(400, "仅已发布稿件可清理文件")
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目有任务在跑，等结束再清理")
     uploader._delete_files(item)
     db.update(item_id, file_path="", cover_path="", subtitle_path="")
     return {"ok": True}
@@ -491,7 +514,7 @@ def delete_files(item_id: int):
 def publish(item_id: int, force: bool = False, dtime: int = 0):
     if dtime:
         db.update(item_id, dtime=dtime)
-    jid = run_job(f"publish:{item_id}",
+    jid = _run_or_409(f"publish:{item_id}",
                   lambda: {"bvid": uploader.publish(item_id, cfg, db, force=force)})
     return {"job_id": jid}
 
@@ -513,7 +536,7 @@ def _poll_and_record() -> list[dict]:
 
 @app.post("/api/poll")
 def poll():
-    jid = run_job("poll", _poll_and_record)
+    jid = _run_or_409("poll", _poll_and_record)
     return {"job_id": jid}
 
 
@@ -528,7 +551,7 @@ def _job_log(job_name: str, msg: str):
 @app.post("/api/download")
 def download(limit: int = 0):
     """批量下载，受 daily_download_limit 每日额度限制。"""
-    jid = run_job("download",
+    jid = _run_or_409("download",
                   lambda: downloader.process_new_items(
                       cfg, db, limit=limit or None,
                       progress=lambda m: _job_log("download", m)))
@@ -543,7 +566,9 @@ def download_one(item_id: int):
         raise HTTPException(404, "not found")
     if item["status"] not in ("new", "downloaded"):
         raise HTTPException(400, f"status={item['status']} 不可下载")
-    jid = run_job(f"download:{item_id}",
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目正在处理中")
+    jid = _run_or_409(f"download:{item_id}",
                   lambda: downloader.process_new_items(
                       cfg, db, item_ids=[item_id], ignore_cap=True,
                       progress=lambda m: _job_log(f"download:{item_id}", m)))
@@ -569,7 +594,7 @@ def import_local(body: dict = Body(...)):
         raise HTTPException(400, r.get("error") or "导入失败")
     if not body.get("process", True):
         return r
-    jid = run_job(f"import:{r['id']}",
+    jid = _run_or_409(f"import:{r['id']}",
                   lambda: downloader.process_new_items(
                       cfg, db, item_ids=[r["id"]], ignore_cap=True,
                       progress=lambda m: _job_log(f"import:{r['id']}", m)))
@@ -616,7 +641,7 @@ def verify_code(payload: dict):
 def publish_all(schedule: bool = False):
     """按每日限额把 ready 队列发完，自动匹配活动。
     schedule=true 时按 publish_slots 错峰定时发布。"""
-    jid = run_job("publish-all", lambda: _publish_all_job(schedule))
+    jid = _run_or_409("publish-all", lambda: _publish_all_job(schedule))
     return {"job_id": jid}
 
 
@@ -842,8 +867,10 @@ def put_settings(body: dict = Body(...)):
                     v = float(v)
                     if v < 0 or v > 1:
                         raise ValueError("须在 0~1 之间")
-                elif typ is list and not isinstance(v, list):
-                    v = [x for x in str(v).split(",") if x.strip()]
+                elif typ is list:
+                    if not isinstance(v, list):
+                        v = [x for x in str(v).split(",") if x.strip()]
+                    v = [str(x).strip() for x in v if str(x).strip()]
                 elif typ is dict:
                     if not isinstance(v, dict):
                         raise ValueError("not a dict")
@@ -949,10 +976,13 @@ def _scheduler():
                 if d.get("alive") is False:
                     _notify("稿件下架", f"#{d['id']} {d['bvid']} 审核未通过/已下架")
             if bool(C.get_setting(cfg, "auto_download_after_poll", False)):
-                run_job("download",
-                        lambda: downloader.process_new_items(
-                            cfg, db,
-                            progress=lambda m: _job_log("download", m)))
+                try:
+                    run_job("download",
+                            lambda: downloader.process_new_items(
+                                cfg, db,
+                                progress=lambda m: _job_log("download", m)))
+                except JobBusy:
+                    pass            # 已有下载类任务在跑, 本轮跳过
         except Exception:
             log.exception("scheduler tick failed")
 
