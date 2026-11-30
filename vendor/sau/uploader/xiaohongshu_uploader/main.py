@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +29,52 @@ XHS_LOGIN_BOX_SELECTOR = "div[class*='login-box']"
 XHS_LOGIN_SWITCH_SELECTOR = "img.css-wemwzq"
 XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
+
+# 无界等待上限(秒): 上传受理/发布跳转各自兜底, 防风控/弹窗挡住时死循环挂死整腿
+XHS_UPLOAD_WAIT_TIMEOUT_S = int(os.getenv("SAU_XHS_UPLOAD_WAIT_TIMEOUT_S", "1800"))
+XHS_PUBLISH_WAIT_TIMEOUT_S = int(os.getenv("SAU_XHS_PUBLISH_WAIT_TIMEOUT_S", "300"))
+
+
+def _xhs_url_is_publish_success(url: str) -> bool:
+    return "publish/success" in (url or "")
+
+
+async def _click_publish_until_success(page: Page, scheduled: bool,
+                                       kind: str = "视频",
+                                       debug: bool = False) -> None:
+    """点「发布/定时发布」直到跳转成功页; 限时重试, 超时截图后抛错。
+    每轮先查 URL——上一次点击可能已发出但 wait_for_url 漏检, 再点会重复发帖。"""
+    deadline = time.monotonic() + XHS_PUBLISH_WAIT_TIMEOUT_S
+    while True:
+        if _xhs_url_is_publish_success(page.url):
+            xiaohongshu_logger.success(_msg("🥳", f"{kind}发布成功，小人开心收工"))
+            return
+        if time.monotonic() > deadline:
+            try:
+                shot = Path("logs") / f"xhs_publish_timeout_{int(time.time())}.png"
+                await page.screenshot(path=str(shot), full_page=True)
+                xiaohongshu_logger.warning(_msg("📸", f"超时现场截图: {shot}"))
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"发布超时({XHS_PUBLISH_WAIT_TIMEOUT_S}s未跳转成功页), "
+                "可能弹窗/风控拦截——请人工核实是否实际已发出")
+        try:
+            if scheduled:
+                await page.locator('button:has-text("定时发布")').click()
+            else:
+                await page.locator('button:has-text("发布")').click()
+            await page.wait_for_url(
+                XHS_PUBLISH_SUCCESS_URL_PATTERN,
+                timeout=3000
+            )
+            xiaohongshu_logger.success(_msg("🥳", f"{kind}发布成功，小人开心收工"))
+            return
+        except Exception:
+            xiaohongshu_logger.info(_msg("🏃", f"小人正在冲刺发布{kind}"))
+            if debug:
+                await page.screenshot(full_page=True)
+            await asyncio.sleep(0.5)
 
 
 def _build_xhs_creator_url(path: str) -> str:
@@ -642,7 +689,11 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         await page.wait_for_url(publish_url)
         await page.locator("div[class^='upload-content'] input[class='upload-input']").set_input_files(self.file_path)
 
+        upload_deadline = time.monotonic() + XHS_UPLOAD_WAIT_TIMEOUT_S
         while True:
+            if time.monotonic() > upload_deadline:
+                raise RuntimeError(
+                    f"视频上传受理超时({XHS_UPLOAD_WAIT_TIMEOUT_S}s未出现成功标识)")
             try:
                 upload_input = await page.wait_for_selector('input.upload-input', timeout=3000)
                 preview_new = await upload_input.query_selector(
@@ -692,23 +743,10 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)
 
-        while True:
-            try:
-                if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED:
-                    await page.locator('button:has-text("定时发布")').click()
-                else:
-                    await page.locator('button:has-text("发布")').click()
-                await page.wait_for_url(
-                    XHS_PUBLISH_SUCCESS_URL_PATTERN,
-                    timeout=3000
-                )
-                xiaohongshu_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
-                break
-            except Exception:
-                xiaohongshu_logger.info(_msg("🏃", "小人正在冲刺发布视频"))
-                if self.debug:
-                    await page.screenshot(full_page=True)
-                await asyncio.sleep(0.5)
+        await _click_publish_until_success(
+            page,
+            self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED,
+            "视频", self.debug)
 
     async def upload(self, playwright: Playwright) -> None:
         xiaohongshu_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
@@ -797,7 +835,11 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         xiaohongshu_logger.info(_msg("📤", "小人正在上传图片"))
         await upload_input.set_input_files(self.image_paths)
 
+        upload_deadline = time.monotonic() + XHS_UPLOAD_WAIT_TIMEOUT_S
         while True:
+            if time.monotonic() > upload_deadline:
+                raise RuntimeError(
+                    f"图文上传受理超时({XHS_UPLOAD_WAIT_TIMEOUT_S}s未出现标题框)")
             try:
                 title_container = page.locator('input[placeholder*="填写标题"]').first
                 await title_container.wait_for(state="visible", timeout=3000)
@@ -815,23 +857,10 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)
 
-        while True:
-            try:
-                if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED:
-                    await page.locator('button:has-text("定时发布")').click()
-                else:
-                    await page.locator('button:has-text("发布")').click()
-                await page.wait_for_url(
-                    XHS_PUBLISH_SUCCESS_URL_PATTERN,
-                    timeout=3000
-                )
-                xiaohongshu_logger.success(_msg("🥳", "图文发布成功，小人开心收工"))
-                break
-            except Exception:
-                xiaohongshu_logger.info(_msg("🏃", "小人正在冲刺发布图文"))
-                if self.debug:
-                    await page.screenshot(full_page=True)
-                await asyncio.sleep(0.5)
+        await _click_publish_until_success(
+            page,
+            self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED,
+            "图文", self.debug)
 
     async def upload(self, playwright: Playwright) -> None:
         xiaohongshu_logger.info(_msg("🧍", "小人先检查 cookie、图片和发布时间"))

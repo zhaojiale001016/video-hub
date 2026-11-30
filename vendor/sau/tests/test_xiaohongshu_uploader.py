@@ -89,7 +89,59 @@ class RecordingPage:
         return self.locators[selector]
 
 
+class FakePublishPage:
+    """发布重试循环的最小假页面: url 可控, wait_for_url 可成败。"""
+
+    def __init__(self, url="https://creator.xiaohongshu.com/publish/publish",
+                 url_succeeds=False):
+        self.url = url
+        self._url_succeeds = url_succeeds
+        self.clicks = 0
+        self.screenshots = 0
+
+    def locator(self, selector):
+        return FakePublishLocator(self)
+
+    async def wait_for_url(self, pattern, timeout=0):
+        if self._url_succeeds:
+            self.url = "https://creator.xiaohongshu.com/publish/success?x=1"
+            return
+        raise TimeoutError("url wait timeout")
+
+    async def screenshot(self, **kwargs):
+        self.screenshots += 1
+
+
+class FakePublishLocator:
+    def __init__(self, page):
+        self._page = page
+
+    async def click(self):
+        self._page.clicks += 1
+
+
 class XiaohongshuUploaderTests(unittest.TestCase):
+    def test_publish_retry_returns_when_url_already_success(self):
+        page = FakePublishPage(
+            url="https://creator.xiaohongshu.com/publish/success?x=1")
+        asyncio.run(
+            xhs_main._click_publish_until_success(page, scheduled=False))
+        self.assertEqual(page.clicks, 0)     # 已成功就不再点 → 防重复发帖
+
+    def test_publish_retry_raises_on_deadline(self):
+        page = FakePublishPage(url_succeeds=False)
+        with patch.object(xhs_main, "XHS_PUBLISH_WAIT_TIMEOUT_S", -1):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(
+                    xhs_main._click_publish_until_success(page, scheduled=False))
+        self.assertEqual(page.clicks, 0)     # 超时即抛错, 不再无限点发布
+
+    def test_publish_retry_succeeds_after_click(self):
+        page = FakePublishPage(url_succeeds=True)
+        asyncio.run(
+            xhs_main._click_publish_until_success(page, scheduled=False))
+        self.assertEqual(page.clicks, 1)
+
     def test_creator_urls_keep_xiaohongshu_domain_by_default(self):
         with patch.dict(os.environ, {"SAU_XHS_CREATOR_BASE_URL": ""}):
             self.assertEqual(
@@ -243,7 +295,7 @@ class XiaohongshuUploaderTests(unittest.TestCase):
         self.assertIn(("type", "#话题1", 30), page.keyboard.actions)
         self.assertEqual(
             page.locators['#creator-editor-topic-container .item'].actions,
-            [("wait_for", {"state": "visible", "timeout": 2000}), ("click",)],
+            [("wait_for", {"state": "visible", "timeout": 4000}), ("click",)],
         )
 
     def test_video_fill_meta_can_fill_first_tag_without_desc(self):
