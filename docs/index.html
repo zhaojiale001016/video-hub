@@ -293,7 +293,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
 <header class="hero">
   <div class="hero-bg"><span class="beam b1"></span><span class="beam b2"></span><span class="beam b3"></span></div>
   <div class="wrap">
-    <div class="eyebrow rv in"><i></i>LOCAL-FIRST · OPEN SOURCE · v2.5.8</div>
+    <div class="eyebrow rv in"><i></i>LOCAL-FIRST · OPEN SOURCE · v2.5.9</div>
     <h1 class="rv in" style="--d:.06s">订阅源进。<br><span class="dim">各平台的稿件出。</span></h1>
     <p class="sub rv in" style="--d:.12s">video-hub 把你选的外网订阅源，跑成一条显式流水线：下载、字幕、中文元数据、审核、逐平台投递。<em>每一步可观察、可干预、可补投</em>——全部跑在你自己的机器上。</p>
     <div class="ctas rv in" style="--d:.18s">
@@ -338,7 +338,7 @@ footer{border-top:1px solid var(--line);background:var(--bg2)}
         <p>下载前按目标平台逐平台搜相似稿：B站（登录态在时中文最大语料代理探测）+ YouTube 免登录搜索；无公开搜索的平台靠本地防线兜底。相似度 <b>≥0.72</b> 拦全平台腿，<b>≥0.85</b> 直接跳过并清文件。</p></div>
       <div class="step rv"><div class="no">03</div>
         <h3>下载入库<code>yt-dlp + archive</code></h3>
-        <p>清晰度上限、代理、每日额度 <code>daily_download_limit</code>、磁盘水位 <code>min_free_gb</code> 都是守卫。顺手做片头纯黑段修剪；源可配 <code>watermark</code> 显式矩形列表或 <code>auto</code> 四角自动检测抹原片水印——跨帧边缘持久性+角区密度+像素方差三重判别，静止画面不误报，delogo 在剪黑段后、抽封面前执行，封面拿到干净画面。封面源缩略图优先(缺失走 <b>AI 封面</b>: 抽亮帧+LLM文案压字)、<b>3:4 竖封</b>整图居中+模糊底不裁主体；封面策略可按内容线 <code>cover_line_policy</code>(auto/plain/manual) 细调。archive 记录保证重下永不重复拉流。</p></div>
+        <p>清晰度上限、代理、每日额度 <code>daily_download_limit</code>、磁盘水位 <code>min_free_gb</code> 都是守卫。顺手做片头纯黑段修剪；源可配 <code>watermark</code> 显式矩形列表或 <code>auto</code> 四角自动检测抹原片水印——跨帧边缘持久性+角区密度+像素方差三重判别，静止画面不误报，delogo 在剪黑段后、抽封面前执行，封面拿到干净画面；<code>watermark_enabled</code> 总开关默认关，不开不动原片。封面源缩略图优先(缺失走 <b>AI 封面</b>: 抽亮帧+LLM文案压字)、<b>3:4 竖封</b>整图居中+模糊底不裁主体；封面策略可按内容线 <code>cover_line_policy</code>(auto/plain/manual) 细调。archive 记录保证重下永不重复拉流。</p></div>
       <div class="step rv"><div class="no">04</div>
         <h3>字幕：生肉 → 熟肉<code>whisper</code></h3>
         <p>按内容线配策略：<code>always / auto / subs_only / never</code>。auto 模式先试转前 3 分钟、VAD 过滤幻觉、≥60字/分钟才判定有解说。字号随分辨率自适应，烧录或外挂可选。</p></div>

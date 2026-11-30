@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.5.9 (2025-11) — 去水印总开关(默认关)
+
+- **feat(settings)**: 新增 `watermark_enabled` 总开关(设置页「去水印总开关」, **默认关**)——关掉时源上配了 `watermark:` 也跳过、原视频一字节不动; 开=按源配置执行。两层门控: 全局开关 × 源级配置
+- **fix(watermark/detect)**: auto 检测补「小而紧簇」路径——细文字标边缘少达不到密度富集阈值, 但抱团成簇(bbox 密度≥10% 且不铺满检测区)同样可判; 实测右下 JUNGLE SURVIVAL 细字标检出
+
 ## v2.5.8 (2025-11) — 源级水印抹除(delogo)
 
 - **feat(pipeline/watermark)**: 新模块——按源配置 `watermark` 抹原视频水印: 显式矩形列表(四角预设/比例/绝对坐标, 多段串一条 delogo 链) 或 `watermark: auto` 四角自动检测。处理时机: 剪片头黑段后、抽封面帧前, 封面拿到的是干净画面
