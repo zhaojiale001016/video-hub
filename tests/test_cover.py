@@ -170,8 +170,8 @@ def test_overlay_cover_text_long_main(tmp_path):
     assert downloader._overlay_cover_text(p, {"main": "超长的主标题一二三四五六七八", "sub": ""})
 
 
-def test_ai_cover_falls_back_to_bare_frame(tmp_path, monkeypatch):
-    """LLM 不可用时仍返回裸抽帧(不阻断封面生成)。"""
+def test_build_covers_frame_fallback_no_llm(tmp_path, monkeypatch):
+    """无源缩略图+LLM 不可用: 仍产出裸抽帧横版+竖版(不阻断封面生成)。"""
     import pytest, shutil
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg not installed")
@@ -179,20 +179,28 @@ def test_ai_cover_falls_back_to_bare_frame(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "is_enabled", lambda cfg: False)
     v = tmp_path / "v.mp4"
     _make_video(v, body_secs=1.0)
-    out = downloader._ai_cover(str(v), {"orig_title": "t"}, {}, tmp_path)
-    assert out and Path(out).exists()
+    out = downloader.build_covers(str(v), {"orig_title": "t"}, {}, tmp_path)
+    assert out["cover_path"].endswith("video.jpg") and Path(out["cover_path"]).exists()
+    assert Path(out["cover_portrait_path"]).exists()
+    assert not (tmp_path / "cover_src.jpg").exists()   # 没压字就不留底图副本
 
 
-def test_ai_cover_with_text(tmp_path, monkeypatch):
+def test_build_covers_frame_always_gets_text(tmp_path, monkeypatch):
+    """抽帧底图必压字, 即便 cover_hook_text 关。"""
     import pytest, shutil
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg not installed")
     monkeypatch.setattr(downloader, "_cover_text",
                         lambda item, cfg: {"main": "AI标题", "sub": "副"})
+    calls = []
+    real = downloader._overlay_cover_text
+    monkeypatch.setattr(downloader, "_overlay_cover_text",
+                        lambda p, t, band=None: calls.append((Path(p).name, band)) or real(p, t, band=band))
     v = tmp_path / "v.mp4"
     _make_video(v, body_secs=1.0)
-    out = downloader._ai_cover(str(v), {"orig_title": "t"}, {}, tmp_path)
-    assert out and str(out).endswith("video.jpg")
+    out = downloader.build_covers(str(v), {"orig_title": "t"},
+                                  {"settings": {"cover_hook_text": False}}, tmp_path)
+    assert out["cover_path"] and [c[0] for c in calls] == ["video.jpg", "cover_portrait.jpg"]
 
 
 def test_cover_width(tmp_path):
@@ -207,31 +215,101 @@ def test_cover_width(tmp_path):
     assert downloader._cover_width(tmp_path / "none.jpg") == 0
 
 
-def test_apply_hook_text_off_no_overlay(tmp_path, monkeypatch):
-    """默认不开: 不打 LLM, 原封面不动。"""
-    import pytest
+def _src_cover(tmp_path, size=(1280, 720), color=(200, 200, 200)):
+    import pytest, shutil
     try:
         from PIL import Image
     except ImportError:
         pytest.skip("PIL not installed")
-    p = tmp_path / "c.jpg"
-    Image.new("RGB", (640, 360), (200, 200, 200)).save(p)
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    p = tmp_path / "video.jpg"
+    Image.new("RGB", size, color).save(p)
+    return p
+
+
+def test_portrait_keeps_whole_image_not_center_crop(tmp_path):
+    """回归: 主体偏置的横封面(左红右蓝)做竖版, 两侧都必须还在——
+    旧的中心裁只留中间 42%, 人脸/物体被切掉。"""
+    from PIL import Image
+    p = _src_cover(tmp_path)
+    im = Image.new("RGB", (1280, 720), (128, 128, 128))
+    im.paste((255, 0, 0), (0, 0, 200, 720))
+    im.paste((0, 0, 255), (1080, 0, 1280, 720))
+    im.save(p, quality=95)
+    pc = downloader._make_portrait_cover(str(p), tmp_path)
+    out = Image.open(pc).convert("RGB")
+    assert out.size == (1080, 1440)
+    l, r = out.getpixel((40, 720)), out.getpixel((1040, 720))
+    assert l[0] > 200 and l[2] < 60, l       # 左缘红块完整保留
+    assert r[2] > 200 and r[0] < 60, r       # 右缘蓝块完整保留
+
+
+def test_portrait_from_tall_source(tmp_path):
+    """源图比 3:4 更竖: 仍恒出 1080x1440, 无留白带。"""
+    from PIL import Image
+    p = _src_cover(tmp_path, size=(720, 1280))
+    pc = downloader._make_portrait_cover(str(p), tmp_path)
+    assert Image.open(pc).size == (1080, 1440)
+    assert downloader._portrait_band(str(p)) is None
+
+
+def test_portrait_band_for_landscape(tmp_path):
+    p = _src_cover(tmp_path)
+    assert downloader._portrait_band(str(p)) == (0, 416)   # (1440-608)//2
+    assert downloader._portrait_band(str(tmp_path / "none.jpg")) is None
+
+
+def test_overlay_band_text_stays_in_band(tmp_path):
+    """竖版压字只动顶部留白带, 中间画面一个像素都不碰。"""
+    from PIL import Image, ImageChops
+    p = _src_cover(tmp_path, size=(1080, 1440), color=(40, 40, 40))
+    before = Image.open(p).convert("RGB").copy()
+    assert downloader._overlay_cover_text(p, {"main": "八个字的主标题啊", "sub": "副标题补充信息"},
+                                          band=(0, 416))
+    diff = ImageChops.difference(before, Image.open(p).convert("RGB"))
+    assert diff.crop((0, 0, 1080, 416)).getbbox() is not None      # 带内有字
+    assert max(diff.crop((0, 440, 1080, 1440)).convert("L").getextrema()) < 30  # 带外仅 JPEG 噪声
+
+
+def test_build_covers_source_hook_default_on(tmp_path, monkeypatch):
+    """源缩略图默认压钩子字: 横版压底部, 竖版压顶栏; 无字底图留 cover_src.jpg。"""
+    p = _src_cover(tmp_path)
+    monkeypatch.setattr(downloader, "_cover_text",
+                        lambda item, cfg: {"main": "钩子标题", "sub": "副"})
+    calls = []
+    real = downloader._overlay_cover_text
+    monkeypatch.setattr(downloader, "_overlay_cover_text",
+                        lambda q, t, band=None: calls.append((Path(q).name, band)) or real(q, t, band=band))
+    out = downloader.build_covers("nope.mp4", {"orig_title": "t"}, {}, tmp_path,
+                                  src_cover=str(p))
+    assert out == {"cover_path": str(p),
+                   "cover_portrait_path": str(tmp_path / "cover_portrait.jpg")}
+    assert calls == [("video.jpg", None), ("cover_portrait.jpg", (0, 416))]
+    assert (tmp_path / "cover_src.jpg").exists()
+
+
+def test_build_covers_source_hook_off(tmp_path, monkeypatch):
+    """cover_hook_text 关: 不打 LLM, 源封面原样, 竖版照出。"""
+    p = _src_cover(tmp_path)
+    raw = p.read_bytes()
     called = []
     monkeypatch.setattr(downloader, "_cover_text",
                         lambda *a, **k: called.append(1) or {"main": "x", "sub": ""})
-    downloader._apply_hook_text(str(p), {"orig_title": "t"}, {})
-    assert called  # _apply_hook_text 本身总会试; 开关判断在调用侧 download_item
+    out = downloader.build_covers("nope.mp4", {"orig_title": "t"},
+                                  {"settings": {"cover_hook_text": False}}, tmp_path,
+                                  src_cover=str(p))
+    assert not called and p.read_bytes() == raw
+    assert Path(out["cover_portrait_path"]).exists()
 
 
-def test_apply_hook_text_on(tmp_path, monkeypatch):
-    import pytest
-    try:
-        from PIL import Image
-    except ImportError:
-        pytest.skip("PIL not installed")
-    p = tmp_path / "c.jpg"
-    Image.new("RGB", (640, 360), (200, 200, 200)).save(p)
-    monkeypatch.setattr(downloader, "_cover_text",
-                        lambda item, cfg: {"main": "钩子标题", "sub": "副"})
-    out = downloader._apply_hook_text(str(p), {"orig_title": "t"}, {})
-    assert out == str(p) and p.exists()
+def test_build_covers_rejects_dark_source(tmp_path, monkeypatch):
+    """过暗源缩略图弃用 → 走抽帧; 视频也抽不出则返回空(不带坏封面)。"""
+    p = _src_cover(tmp_path, color=(0, 0, 0))
+    monkeypatch.setattr(downloader, "_cover_text", lambda item, cfg: None)
+    seen = []
+    monkeypatch.setattr(downloader, "_smart_cover",
+                        lambda v, dst: seen.append(v) or "")
+    assert downloader.build_covers("v.mp4", {"orig_title": "t"}, {}, tmp_path,
+                                   src_cover=str(p)) == {}
+    assert seen == ["v.mp4"]

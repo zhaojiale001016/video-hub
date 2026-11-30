@@ -8,6 +8,7 @@ extra_platforms 里 enabled 的平台都会被投递; 支持 sau 全平台
 """
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -179,6 +180,25 @@ def open_creator(cfg: dict, platform: str, target: str = "home") -> tuple[bool, 
     return True, url
 
 
+_COVER_MARK = re.compile(r"^\[SAU_COVER\] (ok|failed|partial)\b(.*)$", re.M)
+
+
+def cover_result(output: str) -> tuple[bool | None, str]:
+    """从 sau 输出解析封面守卫标记 → (设上没, 说明)。
+    True=确认设上(说明非空=部分槽位缺失); False=没设上(说明=原因);
+    None=该平台上传器未接入守卫或本次没传封面(未知)。"""
+    state, why = None, ""
+    for kind, rest in _COVER_MARK.findall(output or ""):
+        if kind == "partial":
+            m = re.search(r"missing=(\S+)", rest)
+            why = f"{m.group(1) if m else '部分'}封面位未设上"
+        else:
+            state = kind == "ok"
+            m = re.search(r"reason=(.*?)(?: shot=\S*)?$", rest)
+            why = m.group(1).strip() if (m and not state) else ""
+    return state, why
+
+
 def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dict:
     """发布一条到指定平台，返回 {platform,name,ok,msg}。失败不抛异常。"""
     import time as _t
@@ -241,6 +261,10 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
     env = dict(os.environ)
     # 封面设置等关键步骤的证据截图落这里(item目录发布成功后会被清理)
     env["SAU_DEBUG_DIR"] = str(C.abs_path(cfg, "data/debug"))
+    # 封面守卫(vendor/sau/utils/cover_guard.py): 设封面失败先重试; cover_strict(默认开)
+    # 时仍失败则在点「发布」前中止该腿——宁可这条腿失败可重投, 不带平台首帧发出去
+    env["SAU_COVER_STRICT"] = \
+        "1" if C.get_setting(cfg, "cover_strict", True) is not False else "0"
     if platform == "tencent":
         # 视频号「视频标注」: 搬运内容默认不勾AI标注; 设置 tencent_content_label 可指定文案
         env["SAU_TENCENT_CONTENT_LABEL"] = C.get_setting(
@@ -250,12 +274,25 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
                            cwd=str(sau), timeout=timeout, env=env)
-        out = ((r.stdout or "") + "\n" + (r.stderr or ""))[-2000:]
+        full = (r.stdout or "") + "\n" + (r.stderr or "")
+        out = full[-2000:]
         ok = r.returncode == 0
-        log.info("multipub %s rc=%s: %s", platform, r.returncode, out[-400:])
+        cover, why = cover_result(full)
+        log.info("multipub %s rc=%s cover=%s: %s", platform, r.returncode,
+                 cover, out[-400:])
         # UI/记账只给归类后的单行原因, 原始输出留在日志里排查
-        msg = "ok" if ok else errfmt.summarize(out)
-        return {"platform": platform, "name": name, "ok": ok, "msg": msg}
+        if ok:
+            msg = "ok"
+        elif cover is False:
+            msg = f"封面未设上, 已在发布前中止(未发出, 可重投): {why}"[:200]
+        else:
+            msg = errfmt.summarize(out)
+        res = {"platform": platform, "name": name, "ok": ok, "msg": msg}
+        if cover is not None:
+            res["cover"] = cover
+            if ok and why:
+                res["cover_msg"] = why
+        return res
     except Exception as e:
         log.warning("multipub %s failed: %s", platform, e)
         return {"platform": platform, "name": name, "ok": False,
@@ -264,9 +301,19 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         progress.set_stage(iid, "收尾中")
 
 
-def publish_all(item: dict, cfg: dict, allow: set | None = None) -> list[dict]:
+def publish_all(item: dict, cfg: dict, allow: set | None = None,
+                on_result=None) -> list[dict]:
     """对启用平台逐一投递; 条目级 pub_platforms 可圈定子集(""=全部, "[]"=只发B站)。
-    allow=显式白名单(重试去重: 调用方剔除已成功平台后传入)。"""
+    allow=显式白名单(重试去重: 调用方剔除已成功平台后传入)。
+    on_result(r): 每条腿一出结果就回调——调用方借此立即落盘, 进程中途被杀时
+    已成功的平台不丢账(否则重试会重复发稿)。"""
+    def _emit(r):
+        results.append(r)
+        if on_result:
+            try:
+                on_result(r)
+            except Exception:
+                log.exception("multipub on_result failed")
     if allow is None:
         sel = (item.get("pub_platforms") or "").strip()
         if sel:
@@ -279,10 +326,10 @@ def publish_all(item: dict, cfg: dict, allow: set | None = None) -> list[dict]:
         if allow is not None and p not in allow:
             continue
         if not logged_in(cfg, p):
-            results.append({"platform": p, "name": PLATFORMS.get(p, p), "ok": False,
-                            "msg": f"未登录, 跑 cli.py login-extra {p}"})
+            _emit({"platform": p, "name": PLATFORMS.get(p, p), "ok": False,
+                   "msg": f"未登录, 跑 cli.py login-extra {p}"})
             continue
-        results.append(publish_to(p, item, cfg))
+        _emit(publish_to(p, item, cfg))
     return results
 
 

@@ -32,7 +32,11 @@ settings:
   auto_download_after_poll: true # 轮询完自动下载+生成标题
   delete_after_publish: true     # 投稿成功后删除本地文件
   trim_black_intro: true         # 剪掉片头纯黑段(0.4s~8s): 防平台回落到黑首帧当封面
-  # cover_hook_text: false        # 开启后给源封面也压中文钩子字(AI兜底封面本就有字,不受影响)
+  # cover_hook_text: true         # 默认开: 给源封面压中文钩子字(横版压底部/竖版压顶部留白带; 抽帧兜底封面恒压字)。false=源封面原样
+  # cover_line_policy:            # 按内容线定封面策略, 未列出的线=auto
+  #   local: manual               #   auto=源缩略图/抽帧 + 压钩子字 | plain=取图但不压字
+  #   music: plain                #   manual=不自动抽帧不压字, 没封面就留空等人工上传(发布前会拦下)
+  # cover_strict: true            # 默认开: 多平台设封面重试3次仍失败→发布前中止该腿(未发出,可重投)。false=照发, 投递结果标记"封面未设上"
   publish_slots: ["12:00", "18:00", "19:30", "21:00", "22:30"]  # 错峰定时档
   per_source_poll_cap: 15        # 每源每轮发现上限(防单一搜索源刷爆队列)
   min_free_gb: 10                # 磁盘剩余低于此值暂停下载

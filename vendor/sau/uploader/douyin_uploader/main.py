@@ -814,9 +814,14 @@ class DouYinVideo(DouYinBaseUploader):
         return False
 
     async def set_thumbnail(self, page: Page):
+        # [video-hub patch] 重试+结果标记+严格模式, 见 utils/cover_guard.py
         if not self.thumbnail_landscape_path and not self.thumbnail_portrait_path:
             return
+        from utils.cover_guard import ensure_cover
+        await ensure_cover(page, lambda: self._set_thumbnail_once(page),
+                           douyin_logger, "douyin")
 
+    async def _set_thumbnail_once(self, page: Page) -> bool:
         douyin_logger.info(_msg("🏃", "小人正在设置视频封面"))
         # 先清掉 shepherd 新手引导浮层，否则它会拦截封面点击导致弹窗打不开
         await page.evaluate(
@@ -831,14 +836,14 @@ class DouYinVideo(DouYinBaseUploader):
         # 统一用 _native_click 派发完整原生事件序列；点后校验弹窗是否出现，没出现就重试。
         cover_locator_str = 'div.dy-creator-content-modal'
         cover_locator = page.locator(cover_locator_str).first
-        opened = False
+        opened = await cover_locator.count() > 0   # 上一轮残留的弹窗直接复用
         # 刚上传完页面还在过渡，先等封面区渲染稳定，去掉"页面没稳就点空"这个诱因
         try:
             await cover_area.wait_for(state="visible", timeout=8000)
         except Exception:
             pass
         await page.wait_for_timeout(1500)
-        for attempt in range(5):
+        for attempt in range(0 if opened else 5):
             # hover 若干次，等「编辑封面/选择封面」入口真正浮现，避免回退到封面区中心点空
             trigger = None
             trigger_txt = "封面区域"
@@ -867,8 +872,8 @@ class DouYinVideo(DouYinBaseUploader):
             except Exception:
                 continue
         if not opened:
-            douyin_logger.warning(_msg("⚠️", "封面弹窗打不开，跳过自定义封面继续发布（交给推荐封面兜底）"))
-            return
+            douyin_logger.warning(_msg("⚠️", "封面弹窗打不开"))
+            return False
 
         await page.wait_for_timeout(1500)
 
@@ -955,21 +960,16 @@ class DouYinVideo(DouYinBaseUploader):
             await page.keyboard.press("Escape")
             await page.wait_for_timeout(1000)
             if await cover_locator.count() == 0:
-                closed = True
-                break
+                # [video-hub patch] Esc 关掉的弹窗=放弃修改, 不算设上(原先记成功→假成功)
+                douyin_logger.warning(_msg("⚠️", "封面弹窗是被 Esc 关掉的, 封面没保存"))
+                return False
 
         if closed:
+            # 留证截图由 cover_guard 统一落 SAU_DEBUG_DIR
             douyin_logger.info(_msg("🥳", "视频封面设置完成，弹窗已关闭"))
-            # [video-hub patch] 封面设置结果留证截图, 事后可核验封面是否真生效(对齐 ks_uploader 的留证惯例)
-            try:
-                dbg_dir = Path("dy_debug")
-                dbg_dir.mkdir(parents=True, exist_ok=True)
-                await page.screenshot(
-                    path=str(dbg_dir / f"cover_set_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"))
-            except Exception:
-                pass
         else:
             douyin_logger.warning(_msg("⚠️", "封面弹窗未能关闭，可能挡住自主声明/发布"))
+        return closed
 
 
     async def upload(self, playwright: Playwright) -> None:

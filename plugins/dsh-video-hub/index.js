@@ -172,10 +172,11 @@ const TOOLS = [
       line: S('内容线 slug, 默认 local'),
       title: S('原标题(可空取文件名)'),
       process: B('是否立即处理, 默认 true'),
+      cover: S('封面图绝对路径(可空: 自动用视频同目录同名图片, 再没有按内容线封面策略)'),
     }, ['path']),
     execute: (a) => call('POST', '/api/import', {
       body: { path: a.path, line: a.line || 'local', title: a.title || '',
-              process: a.process !== false }, timeout: 15000 }),
+              process: a.process !== false, cover: a.cover || '' }, timeout: 15000 }),
   },
   {
     name: 'hub_skip',

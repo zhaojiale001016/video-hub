@@ -48,6 +48,20 @@ CREATE INDEX IF NOT EXISTS idx_status ON items(status);
 CREATE INDEX IF NOT EXISTS idx_line   ON items(line);
 """
 
+# 版本化迁移: 下标+1 = 版本号, 按 PRAGMA user_version 只补跑没跑过的。
+# 只追加不改旧条目; 版本 1 之前的列靠 __init__ 里的幂等补列(历史包袱)。
+MIGRATIONS = [
+    # v1: 下载临时性失败重试计数 + B站播放数据回流
+    """ALTER TABLE items ADD COLUMN retries INTEGER DEFAULT 0;
+       ALTER TABLE items ADD COLUMN stats TEXT DEFAULT '';""",
+    # v2: 投递尝试历史(每平台每次一行; extra_pub 只存最新结论)
+    """CREATE TABLE IF NOT EXISTS pub_attempts (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         item_id INTEGER NOT NULL, platform TEXT NOT NULL,
+         ok INTEGER, msg TEXT DEFAULT '', cover INTEGER, ts INTEGER);
+       CREATE INDEX IF NOT EXISTS idx_attempt_item ON pub_attempts(item_id);""",
+]
+
 
 def _now() -> int:
     return int(time.time())
@@ -74,6 +88,12 @@ class DB:
                 if col not in cols:
                     self.conn.execute(ddl)
             self.conn.commit()
+            ver = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            for n, script in enumerate(MIGRATIONS, 1):
+                if n > ver:
+                    self.conn.executescript(script)
+                    self.conn.execute(f"PRAGMA user_version={n}")
+                    self.conn.commit()
 
     def insert_item(self, item: dict) -> int | None:
         """插入新条目，已存在(同 platform+source_id)返回 None。"""
@@ -101,23 +121,69 @@ class DB:
         return dict(row) if row else None
 
     def list_items(self, status: str | None = None, line: str | None = None,
-                   limit: int = 200, offset: int = 0) -> list[dict]:
-        q, args = "SELECT * FROM items WHERE 1=1", []
+                   limit: int = 200, offset: int = 0, q: str | None = None) -> list[dict]:
+        """q: 标题/原标题/UP主/bvid 子串搜索(全库, 不受分页已加载范围限制)。"""
+        sql, args = self._filter(status, line, q)
+        sql = "SELECT * FROM items" + sql + " ORDER BY id DESC LIMIT ? OFFSET ?"
+        return [dict(r) for r in self.conn.execute(sql, [*args, limit, offset]).fetchall()]
+
+    def count_items(self, status: str | None = None, line: str | None = None,
+                    q: str | None = None) -> int:
+        sql, args = self._filter(status, line, q)
+        return self.conn.execute("SELECT COUNT(*) c FROM items" + sql, args).fetchone()["c"]
+
+    @staticmethod
+    def _filter(status, line, q) -> tuple[str, list]:
+        sql, args = " WHERE 1=1", []
         if status:                              # 支持 "a,b" 多状态合并查询
             sts = status.split(",")
-            q += f" AND status IN ({','.join('?' * len(sts))})"
+            sql += f" AND status IN ({','.join('?' * len(sts))})"
             args += sts
         if line:
-            q += " AND line=?"; args.append(line)
-        q += " ORDER BY id DESC LIMIT ? OFFSET ?"
-        args += [limit, offset]
-        return [dict(r) for r in self.conn.execute(q, args).fetchall()]
+            sql += " AND line=?"
+            args.append(line)
+        kw = (q or "").strip()
+        if kw:
+            like = "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql += (" AND (title LIKE ? ESCAPE '\\' OR orig_title LIKE ? ESCAPE '\\'"
+                    " OR uploader LIKE ? ESCAPE '\\' OR bvid LIKE ? ESCAPE '\\')")
+            args += [like] * 4
+        return sql, args
+
+    def add_attempt(self, item_id: int, platform: str, ok, msg: str = "", cover=None):
+        """记一次平台投递尝试(成功/失败都记), 供事后追溯与统计。"""
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO pub_attempts (item_id, platform, ok, msg, cover, ts) VALUES (?,?,?,?,?,?)",
+                (item_id, platform, None if ok is None else int(bool(ok)), (msg or "")[:300],
+                 None if cover is None else int(bool(cover)), _now()))
+            self.conn.commit()
+
+    def attempts(self, item_id: int, limit: int = 50) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT platform, ok, msg, cover, ts FROM pub_attempts WHERE item_id=? "
+            "ORDER BY id DESC LIMIT ?", (item_id, limit)).fetchall()]
+
+    def backup(self, dst: str):
+        """在线一致性快照(sqlite backup API)——直接拷文件可能拷到写了一半的页。"""
+        with self._lock:
+            out = sqlite3.connect(dst)
+            try:
+                self.conn.backup(out)
+            finally:
+                out.close()
 
     def update(self, item_id: int, **fields):
         fields["updated_at"] = _now()
         cols = ", ".join(f"{k}=?" for k in fields)
         with self._lock:
             self.conn.execute(f"UPDATE items SET {cols} WHERE id=?", (*fields.values(), item_id))
+            self.conn.commit()
+
+    def delete(self, item_id: int):
+        """删条目(仅用于入库后立刻失败的回滚; 正常流转走 skipped 保留去重记录)。"""
+        with self._lock:
+            self.conn.execute("DELETE FROM items WHERE id=?", (item_id,))
             self.conn.commit()
 
     def set_status(self, item_id: int, status: str, fail_reason: str = ""):

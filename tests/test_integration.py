@@ -177,3 +177,189 @@ def test_unskip_requires_skipped(app_client):
     c, db = app_client
     iid = _ins(db)
     assert c.post(f"/api/items/{iid}/unskip").status_code == 400
+
+
+# ---------- 请求来源守卫 ----------
+
+def test_cross_site_post_rejected(app_client):
+    """回归: 任意网页都能向 127.0.0.1 发 POST 触发 skip(删文件)/publish-all。"""
+    c, db = app_client
+    iid = _ins(db)
+    evil = {"Origin": "https://evil.example"}
+    assert c.post(f"/api/items/{iid}/skip", headers=evil).status_code == 403
+    assert c.post("/api/publish-all", headers=evil).status_code == 403
+    assert c.post(f"/api/items/{iid}/skip", headers={"Origin": "null"}).status_code == 403
+    assert c.post(f"/api/items/{iid}/skip",
+                  headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert db.get(iid)["status"] == "new"                       # 没被动到
+
+
+def test_same_origin_and_non_browser_allowed(app_client):
+    c, db = app_client
+    a, b = _ins(db), _ins(db)
+    assert c.post(f"/api/items/{a}/skip",
+                  headers={"Origin": "http://testserver"}).status_code == 200
+    assert c.post(f"/api/items/{b}/skip").status_code == 200    # CLI/MCP 不带 Origin
+    # 经本机反向代理/IDE 预览: Host 是上游 8600, Origin 是代理端口——仍是本机页面, 放行
+    via_proxy = {"Host": "127.0.0.1:8600", "Origin": "http://127.0.0.1:60261"}
+    assert c.post("/api/items/bulk", json={"action": "retry", "ids": []},
+                  headers=via_proxy).status_code == 200
+    assert c.post("/api/items/bulk", json={"action": "retry", "ids": []},
+                  headers={"Host": "127.0.0.1:8600", "Origin": "http://localhost:3000"}).status_code == 200
+    # 伪装成回环的域名不算回环
+    assert c.post("/api/poll", headers={"Origin": "http://127.0.0.1.evil.example"}).status_code == 403
+    assert c.post("/api/poll", headers={"Origin": "http://localhost.evil.example:8600"}).status_code == 403
+    assert c.get("/api/stats", headers={"Origin": "https://evil.example"}).status_code == 200
+
+
+def test_dns_rebinding_host_rejected(app_client, monkeypatch):
+    c, _ = app_client
+    assert c.get("/api/stats", headers={"Host": "evil.example:8600"}).status_code == 403
+    assert c.get("/api/stats", headers={"Host": "127.0.0.1:8600"}).status_code == 200
+    assert c.get("/api/stats", headers={"Host": "[::1]:8600"}).status_code == 200
+    monkeypatch.setenv("VIDEOHUB_ALLOW_REMOTE", "1")            # 显式放开远程才认其他 Host
+    assert c.get("/api/stats", headers={"Host": "nas.lan:8600"}).status_code == 200
+    assert c.post("/api/poll", headers={"Host": "nas.lan:8600",
+                                        "Origin": "https://evil.example"}).status_code == 403
+
+
+# ---------- 搜索 / 批量 ----------
+
+def test_items_search_and_total(app_client):
+    c, db = app_client
+    ids = [_ins(db) for _ in range(3)]
+    db.update(ids[0], title="巨型金枪鱼")
+    d = c.get("/api/items", params={"q": "金枪鱼"}).json()
+    assert [i["id"] for i in d["items"]] == [ids[0]] and d["total"] == 1
+    assert c.get("/api/items").json()["total"] == 3
+
+
+def test_bulk_retry_by_filter(app_client):
+    c, db = app_client
+    f1, f2, n1 = _ins(db, line="a"), _ins(db, line="b"), _ins(db, line="a")
+    for i in (f1, f2):
+        db.update(i, status="failed", fail_reason="x", retries=2)
+    r = c.post("/api/items/bulk", json={"action": "retry", "filter": {"line": "a"}}).json()
+    assert r["done"] == 1 and r["ids"] == [f1]
+    assert db.get(f1)["status"] == "new" and db.get(f1)["retries"] == 0 \
+        and db.get(f1)["fail_reason"] == ""
+    assert db.get(f2)["status"] == "failed" and db.get(n1)["status"] == "new"
+    r = c.post("/api/items/bulk", json={"action": "retry", "filter": {}}).json()
+    assert r["done"] == 1 and db.get(f2)["status"] == "new"
+
+
+def test_bulk_guards(app_client):
+    c, db = app_client
+    a, pub = _ins(db), _ins(db)
+    db.update(pub, status="published")
+    assert c.post("/api/items/bulk", json={"action": "nuke", "ids": [a]}).status_code == 400
+    assert c.post("/api/items/bulk", json={"action": "retry"}).status_code == 400
+    # skip 会删文件: 不许用 filter 一把梭
+    assert c.post("/api/items/bulk", json={"action": "skip", "filter": {}}).status_code == 400
+    assert c.post("/api/items/bulk", json={"action": "skip", "ids": ["1"]}).status_code == 400
+    r = c.post("/api/items/bulk", json={"action": "skip", "ids": [a, pub, 99999]}).json()
+    assert r["done"] == 1 and r["skipped"] == 1                 # published 不可跳过
+    assert db.get(a)["status"] == "skipped" and db.get(pub)["status"] == "published"
+    r = c.post("/api/items/bulk", json={"action": "unskip", "ids": [a]}).json()
+    assert r["done"] == 1 and db.get(a)["status"] == "new"
+
+
+# ---------- 改封面 ----------
+
+@pytest.fixture()
+def cover_item(app_client, tmp_path):
+    import shutil
+    from PIL import Image
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    c, db = app_client
+    iid = _ins(db)
+    d = tmp_path / str(iid); d.mkdir()
+    (d / "video.mp4").write_bytes(b"x")
+    Image.new("RGB", (1280, 720), (90, 140, 200)).save(d / "video.jpg", quality=95)
+    db.update(iid, status="ready", file_path=str(d / "video.mp4"),
+              cover_path=str(d / "video.jpg"))
+    return c, db, iid, d
+
+
+def test_cover_text_then_retext_does_not_stack(cover_item):
+    """改两次字: 第二次必须从无字底图重压, 不能叠在第一次的字上。"""
+    from PIL import Image, ImageChops
+    c, db, iid, d = cover_item
+    clean = Image.open(d / "video.jpg").convert("RGB").copy()
+    r = c.post(f"/api/items/{iid}/cover", params={"mode": "text", "main": "第一版标题", "sub": "副"})
+    assert r.status_code == 200 and r.json()["text"] == {"main": "第一版标题", "sub": "副"}
+    it = db.get(iid)
+    assert Path(it["cover_portrait_path"]).exists()
+    assert Image.open(it["cover_portrait_path"]).size == (1080, 1440)
+    first = Image.open(d / "video.jpg").convert("RGB").copy()
+    assert ImageChops.difference(clean, first).getbbox() is not None      # 真压上了字
+    assert c.post(f"/api/items/{iid}/cover", params={"mode": "plain"}).status_code == 200
+    back = Image.open(d / "video.jpg").convert("RGB")
+    assert max(ImageChops.difference(clean, back).convert("L").getextrema()) < 12   # 回到无字
+    c.post(f"/api/items/{iid}/cover", params={"mode": "text", "main": "第一版标题", "sub": "副"})
+    again = Image.open(d / "video.jpg").convert("RGB")
+    assert max(ImageChops.difference(first, again).convert("L").getextrema()) < 12  # 幂等不叠字
+
+
+def test_cover_upload_and_validation(cover_item):
+    import io
+    from PIL import Image
+    c, db, iid, d = cover_item
+    buf = io.BytesIO(); Image.new("RGB", (1600, 900), (250, 10, 10)).save(buf, "PNG")
+    r = c.post(f"/api/items/{iid}/cover", params={"mode": "upload"}, content=buf.getvalue())
+    assert r.status_code == 200
+    px = Image.open(d / "video.jpg").convert("RGB").getpixel((800, 450))
+    assert px[0] > 230 and px[1] < 40                           # 用的是上传那张
+    assert c.post(f"/api/items/{iid}/cover", params={"mode": "upload"},
+                  content=b"not an image").status_code == 400
+    small = io.BytesIO(); Image.new("RGB", (200, 100)).save(small, "PNG")
+    assert c.post(f"/api/items/{iid}/cover", params={"mode": "upload"},
+                  content=small.getvalue()).status_code == 400
+    assert c.post(f"/api/items/{iid}/cover", params={"mode": "text", "main": " "}).status_code == 400
+    assert c.post(f"/api/items/{iid}/cover", params={"mode": "bogus"}).status_code == 400
+    assert c.post("/api/items/99999/cover").status_code == 404
+
+
+def test_items_expose_portrait_url_with_cache_buster(cover_item):
+    c, db, iid, d = cover_item
+    c.post(f"/api/items/{iid}/cover", params={"mode": "plain"})
+    it = c.get("/api/items", params={"status": "ready"}).json()["items"][0]
+    assert "kind=portrait" in it["cover_portrait_path_url"] and "v=" in it["cover_portrait_path_url"]
+    assert c.get(it["cover_portrait_path_url"]).status_code == 200
+    assert "v=" in it["cover_path_url"] and "v=" not in it["file_path_url"]
+
+
+# ---------- 任务中断留痕 / 投递历史 ----------
+
+def test_interrupted_jobs_reported_once(app_client, tmp_path, monkeypatch):
+    import web.app as webapp
+    monkeypatch.setattr(webapp, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(webapp, "_notify", lambda *a: None)
+    (tmp_path / "jobs_running.json").write_text(
+        json.dumps([{"name": "publish:7", "ts": 1}, {"name": "download", "ts": 2}]))
+    assert webapp._report_interrupted() == ["publish:7", "download"]
+    rows = [json.loads(l) for l in (tmp_path / "jobs.log").read_text().splitlines()]
+    assert [(r["job"], r["status"]) for r in rows] == [("publish:7", "interrupted"),
+                                                       ("download", "interrupted")]
+    assert webapp._report_interrupted() == []                   # 报过即清, 不重复报
+
+
+def test_attempts_endpoint(app_client):
+    c, db = app_client
+    iid = _ins(db)
+    db.add_attempt(iid, "douyin", False, "封面未设上", cover=False)
+    a = c.get(f"/api/items/{iid}/attempts").json()["attempts"]
+    assert a[0]["platform"] == "douyin" and a[0]["ok"] == 0 and a[0]["cover"] == 0
+
+
+def test_settings_cover_line_policy_validated(app_client, monkeypatch):
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda fn: {})
+    monkeypatch.setitem(webapp.cfg, "settings", dict(webapp.cfg.get("settings") or {}))
+    c, _ = app_client
+    r = c.put("/api/settings", json={"settings": {"cover_line_policy": {"local": "manual"}}})
+    assert r.status_code == 200
+    assert webapp.downloader.cover_policy(webapp.cfg, "local") == "manual"
+    assert c.put("/api/settings", json={
+        "settings": {"cover_line_policy": {"local": "whatever"}}}).status_code == 400

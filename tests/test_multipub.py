@@ -229,3 +229,76 @@ def test_cover_file_default_keeps_thumbnails(cfg):
     c["extra_platforms"] = {"douyin": {"enabled": True, "cover": "file"}}
     cmd = _cmd_for("douyin", cfg=c)
     assert "--thumbnail-landscape" in cmd
+
+
+# ---------- 封面守卫: 结果解析/记账/严格模式注入 ----------
+
+def _run_with(stdout, rc=0, cfg=None):
+    seen = {}
+    def fake_run(cmd, **kw):
+        seen["env"] = kw.get("env") or {}
+        class R:
+            returncode = rc
+            stderr = ""
+        R.stdout = stdout
+        return R()
+    with patch.object(multipub.subprocess, "run", fake_run):
+        res = multipub.publish_to("kuaishou", _item(), cfg or {"settings": {}})
+    return res, seen["env"]
+
+
+def test_cover_result_parsing():
+    assert multipub.cover_result("log\n[SAU_COVER] ok platform=kuaishou attempt=2 shot=/x.png\n") == (True, "")
+    assert multipub.cover_result(
+        "[SAU_COVER] failed platform=douyin reason=封面弹窗打不开 shot=/d/x.png") == (False, "封面弹窗打不开")
+    assert multipub.cover_result("[SAU_COVER] failed platform=douyin reason=超时 a b shot=") == (False, "超时 a b")
+    assert multipub.cover_result(
+        "[SAU_COVER] ok platform=tencent attempt=1 shot=\n"
+        "[SAU_COVER] partial platform=tencent missing=4:3横版\n") == (True, "4:3横版封面位未设上")
+    assert multipub.cover_result("no marker here") == (None, "")
+    assert multipub.cover_result("x [SAU_COVER] ok 行中出现不算") == (None, "")
+
+
+def test_publish_records_cover_ok():
+    res, env = _run_with("...\n[SAU_COVER] ok platform=kuaishou attempt=1 shot=\n发布成功")
+    assert res["ok"] and res["cover"] is True and "cover_msg" not in res
+    assert env["SAU_COVER_STRICT"] == "1"          # 默认严格
+
+
+def test_publish_cover_marker_survives_long_output():
+    """标记在输出很靠前的位置(后面跟着上万字上传进度)也要解析到。"""
+    res, _ = _run_with("[SAU_COVER] ok platform=kuaishou attempt=1 shot=\n" + "上传中\n" * 3000)
+    assert res["cover"] is True
+
+
+def test_publish_strict_cover_failure_message():
+    res, _ = _run_with("[SAU_COVER] failed platform=kuaishou reason=裁剪画布未出现 shot=/a.png\n"
+                       "kuaishou upload-video failed: 封面设置失败", rc=1)
+    assert res["ok"] is False and res["cover"] is False
+    assert res["msg"].startswith("封面未设上") and "裁剪画布未出现" in res["msg"]
+
+
+def test_publish_lenient_cover_failure_still_ok():
+    res, env = _run_with("[SAU_COVER] failed platform=kuaishou reason=弹窗没关 shot=\n发布成功",
+                         cfg={"settings": {"cover_strict": False}})
+    assert env["SAU_COVER_STRICT"] == "0"
+    assert res["ok"] is True and res["cover"] is False and res["cover_msg"] == "弹窗没关"
+
+
+def test_publish_no_marker_cover_unknown():
+    res, _ = _run_with("发布成功")
+    assert "cover" not in res
+
+
+def test_extra_results_keeps_cover_flags():
+    from pipeline import uploader
+    out = json.loads(uploader._extra_results({}, [
+        {"platform": "kuaishou", "name": "快手", "ok": True, "msg": "ok", "cover": True},
+        {"platform": "tencent", "name": "视频号", "ok": True, "msg": "ok",
+         "cover": True, "cover_msg": "4:3横版封面位未设上"},
+        {"platform": "douyin", "name": "抖音", "ok": False, "msg": "封面未设上", "cover": False},
+        {"platform": "weibo", "name": "微博", "ok": True, "msg": "ok"}]))
+    assert out["kuaishou"] == {"ok": True, "name": "快手", "cover": True}
+    assert out["tencent"]["cover_msg"] == "4:3横版封面位未设上"
+    assert out["douyin"] == {"ok": False, "name": "抖音", "msg": "封面未设上", "cover": False}
+    assert "cover" not in out["weibo"]

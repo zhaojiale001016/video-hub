@@ -587,16 +587,28 @@ class KSVideo(KSBaseUploader):
         await page.locator('div.progress-div [class^="upload-btn-input"]').set_input_files(self.file_path)
 
     async def set_thumbnail(self, page: Page):
+        # [video-hub patch] 重试+结果标记+严格模式, 见 utils/cover_guard.py
         if not self.thumbnail_path:
             return
+        from utils.cover_guard import ensure_cover
+        await ensure_cover(page, lambda: self._set_thumbnail_once(page),
+                           kuaishou_logger, "kuaishou")
 
+    async def _set_thumbnail_once(self, page: Page) -> bool:
         kuaishou_logger.info(_msg("🖼️", "小人准备设置封面"))
+
+        modal = page.locator('div[role="document"].ant-modal')
+        # 上一轮残留的封面弹窗会挡住入口点击, 先关掉
+        if await modal.count() and await modal.first.is_visible():
+            close_btn = page.locator(".ant-modal-close").first
+            if await close_btn.count():
+                await close_btn.click(timeout=3000)
+            await modal.wait_for(state="hidden", timeout=5000)
 
         cover_label = page.locator("span").filter(has_text="封面设置")
         await cover_label.wait_for(state="visible", timeout=30000)
         await cover_label.locator("xpath=../following-sibling::div[1]").locator('div').nth(0).click()
 
-        modal = page.locator('div[role="document"].ant-modal')
         await modal.wait_for(state="visible", timeout=30000)
 
         upload_cover_tab = modal.get_by_text("上传封面", exact=True)
@@ -611,21 +623,17 @@ class KSVideo(KSBaseUploader):
         # 清空上传按钮出现 = 图已加载), 不是 antd upload-list 结构。
         # 原先固定 sleep(1) 有竞态——大图还在传就点确认, 封面被静默丢弃,
         # 发布后平台回落到视频首帧(黑屏开场→黑封面)
-        crop_ui = modal.locator('text=裁剪比例, text=清空上传').first
-        uploading = modal.locator('[class*="uploading"], [class*="loading"], [class*="spinning"], [class*="progress"]')
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 25
-        ready = False
-        while loop.time() < deadline:
-            if await crop_ui.count() > 0 and await uploading.count() == 0:
-                ready = True
-                break
-            await asyncio.sleep(0.5)
-        if ready:
-            kuaishou_logger.info(_msg("🖼️", "封面裁剪面板出来了, 小人确认"))
-        else:
-            kuaishou_logger.warning(_msg("😐", "封面裁剪面板没等到, 可能还在传, 小人再等一会"))
-            await asyncio.sleep(4)
+        # [video-hub patch] 原选择器 'text=裁剪比例, text=清空上传' 被 text 引擎当成一整串
+        # 字面量, 永不命中(实测面板明明出来了也白等 29s 报"没等到")。「清空上传」只在
+        # 图片已载入裁剪画布后才出现, 以它为受理信号; 等不到=图没传上, 判失败交给重试
+        # (此时点确认弹窗照关但封面是空的, 属假成功)
+        accepted = modal.get_by_text("清空上传").first
+        try:
+            await accepted.wait_for(state="visible", timeout=30000)
+        except Exception:
+            raise RuntimeError("封面图上传后裁剪画布未出现(图片未被受理)")
+        kuaishou_logger.info(_msg("🖼️", "封面裁剪面板出来了, 小人确认"))
+        await asyncio.sleep(0.5)
 
         # 确认前给弹窗内部留一张: 上传槽到底受理没(空槽/转圈/预览)一看便知
         try:
@@ -651,24 +659,12 @@ class KSVideo(KSBaseUploader):
 
         try:
             await modal.wait_for(state="hidden", timeout=30000)
-            kuaishou_logger.success(_msg("🥳", "封面已经设置完成"))
         except Exception:
-            kuaishou_logger.warning(_msg("🖼️", "封面弹窗没关上, 可能没设上, 平台回落首帧"))
-
-        # 留证据: 封面预览图截图存 SAU_DEBUG_DIR/日志旁(item目录发布会后会被清理)
-        try:
-            import os as _os
-            from pathlib import Path as _P
-            dbg_dir = _P(_os.environ.get("SAU_DEBUG_DIR",
-                        _P(__file__).parent.parent.parent / "logs"))
-            dbg_dir.mkdir(parents=True, exist_ok=True)
-            dbg = dbg_dir / f"ks_cover_{int(__import__('time').time())}.png"
-            cover_img = page.locator('[class*="cover"] img').first
-            target = cover_img if await cover_img.count() else cover_label.locator("xpath=..")
-            await target.screenshot(path=str(dbg))
-            kuaishou_logger.info(_msg("📸", f"封面区截图: {dbg}"))
-        except Exception as exc:
-            kuaishou_logger.warning(_msg("😐", f"封面截图没截上(不影响发布): {exc}"))
+            kuaishou_logger.warning(_msg("🖼️", "封面弹窗没关上, 没设上"))
+            return False
+        kuaishou_logger.success(_msg("🥳", "封面已经设置完成"))
+        # 留证截图由 cover_guard 统一截整页(原先截 [class*=cover] img 首个命中是 14px 小图标, 没法核验)
+        return True
 
     async def upload(self, playwright: Playwright) -> None:
         kuaishou_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))

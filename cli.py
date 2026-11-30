@@ -87,6 +87,7 @@ def main():
     p.add_argument("path", help="视频文件绝对路径(mp4/mkv/webm/mov/flv/avi/ts/m4v)")
     p.add_argument("--line", default="local", help="内容线 slug(默认 local)")
     p.add_argument("--title", default="", help="原标题(默认取文件名)")
+    p.add_argument("--cover", default="", help="封面图路径(默认找视频同目录同名图片; 都没有按内容线封面策略)")
     p.add_argument("--no-process", action="store_true", help="只入库不处理(停 new)")
     p = sub.add_parser("release-plugin", help="DSH插件发版: 同步 package.json 版本+dsh-index.json 条目")
     p.add_argument("version", help="插件新版本号, 如 0.2.0")
@@ -106,7 +107,7 @@ def main():
     if args.cmd == "import":
         try:
             r = downloader.import_local_file(args.path, cfg, db, line=args.line,
-                                             title=args.title)
+                                             title=args.title, cover=args.cover)
         except ValueError as e:
             sys.exit(f"导入失败: {e}")
         if not r.get("ok"):

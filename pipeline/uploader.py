@@ -137,11 +137,28 @@ def all_selected_done(item: dict, cfg: dict, res: dict | None = None) -> bool:
     return bool(req) and req <= done
 
 
+def _leg_record(r: dict) -> dict:
+    """一条平台腿的结果 → extra_pub 里存的精简记录。"""
+    return {"ok": r["ok"], "name": r["name"],
+            **({"msg": r["msg"][-200:]} if not r["ok"] else {}),
+            # 封面守卫结论: true=确认设上 false=没设上; 缺键=未知
+            **{k: r[k] for k in ("cover", "cover_msg") if k in r}}
+
+
 def _extra_results(item: dict, extra: list[dict]) -> str:
-    return json.dumps(
-        {r["platform"]: {"ok": r["ok"], "name": r["name"],
-                         **({"msg": r["msg"][-200:]} if not r["ok"] else {})}
-         for r in extra}, ensure_ascii=False)
+    return json.dumps({r["platform"]: _leg_record(r) for r in extra},
+                      ensure_ascii=False)
+
+
+def _leg_saver(item_id: int, db: DB, results: dict):
+    """返回 on_result 回调: 每条腿出结果立即写 extra_pub + 记一行尝试历史。
+    全部投完再统一写的话, 进程死在中途 = 前面已成功的平台没账 → 重试重复发稿。"""
+    def save(r: dict):
+        results[r["platform"]] = _leg_record(r)
+        db.update(item_id, extra_pub=json.dumps(results, ensure_ascii=False))
+        db.add_attempt(item_id, r["platform"], r["ok"],
+                       "" if r["ok"] else r.get("msg", ""), r.get("cover"))
+    return save
 
 
 def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
@@ -158,15 +175,16 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     # 存量黑封面补救: 封面缺失/过暗(视频首帧黑屏类) → 发布前智能抽帧重生成(横+竖)
     from . import downloader as _dl
     cp = item.get("cover_path") or ""
-    if not cp or not Path(cp).exists() \
+    if _dl.cover_policy(cfg, item.get("line")) == "manual":
+        # 手动封面线: 不替用户抽帧。没封面就拦下, 有封面(哪怕偏暗)尊重用户选择
+        if not cp or not Path(cp).exists():
+            raise PublishError("该内容线封面策略为「手动」, 请先在封面面板上传或选一帧再发布")
+    elif not cp or not Path(cp).exists() \
             or 0 <= _dl._frame_luminance(Path(cp)) < 20 \
             or 0 < _dl._cover_width(Path(cp)) < 480:
         item_dir = Path(item["file_path"]).parent
-        alt = _dl._ai_cover(item["file_path"], item, cfg, item_dir)
-        if alt:
-            upd = {"cover_path": alt}
-            if pc := _dl._make_portrait_cover(alt, item_dir):
-                upd["cover_portrait_path"] = pc
+        upd = _dl.build_covers(item["file_path"], item, cfg, item_dir)
+        if upd:
             db.update(item_id, **upd)
             item.update(upd)
             log.info("#%s 封面过暗/缺失, 发布前已智能抽帧重生成", item_id)
@@ -227,12 +245,12 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     if not want_bili:
         if dry_run:
             return "DRY: sau-only " + ",".join(sorted(multi_wanted))
-        extra = multipub.publish_all(item, cfg, allow=multi_wanted)
-        if not extra:
-            raise PublishError("未启用任何已勾选的发布平台")
         merged = dict(prev)
         merged.setdefault("bilibili", {"ok": None, "name": "B站", "msg": "未勾选"})
-        merged.update(json.loads(_extra_results(item, extra)))
+        extra = multipub.publish_all(item, cfg, allow=multi_wanted,
+                                     on_result=_leg_saver(item_id, db, merged))
+        if not extra:
+            raise PublishError("未启用任何已勾选的发布平台")
         db.update(item_id, extra_pub=json.dumps(merged, ensure_ascii=False))
         for r in extra:
             log.info("item %s → %s: %s", item_id, r["name"],
@@ -335,14 +353,20 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         else:
             results["bilibili"] = {"ok": False, "name": "B站",
                                    "msg": errfmt.summarize(out[-1500:])}
+        # B站腿结果立即落盘(含 bvid): 后面多平台腿还要跑很久, 进程死在其间
+        # 不能丢 B站已成功的账——否则重试会再投一遍 B站
+        db.update(item_id, extra_pub=json.dumps(results, ensure_ascii=False),
+                  **({"bvid": bvid} if bvid else {}))
+        db.add_attempt(item_id, "bilibili", bool(bvid),
+                       "" if bvid else results["bilibili"]["msg"])
 
     # 多平台投递: 无论B站成败, 剩余勾选平台照常执行
     extra = []
     if multi_wanted:
         try:
-            extra = multipub.publish_all(item, cfg, allow=multi_wanted)
+            extra = multipub.publish_all(item, cfg, allow=multi_wanted,
+                                         on_result=_leg_saver(item_id, db, results))
             if extra:
-                results.update(json.loads(_extra_results(item, extra)))
                 for r in extra:
                     log.info("item %s → %s: %s", item_id, r["name"],
                              "OK" if r["ok"] else r["msg"][-120:])
@@ -381,13 +405,21 @@ def verify_published(cfg: dict, db: DB, max_age: int = 86400) -> list[dict]:
         try:
             r = httpx.get("https://api.bilibili.com/x/web-interface/view",
                           params={"bvid": bvid}, headers=headers, timeout=15)
-            code = r.json().get("code")
+            body = r.json()
+            code = body.get("code")
         except Exception as e:
             log.warning("verify %s failed: %s", bvid, e)
             continue
         if code == 0:
             db.mark_verified(it["id"])
-            out.append({"id": it["id"], "bvid": bvid, "alive": True})
+            # 数据回流: 同一接口顺带返回播放/点赞等, 存下来看哪类标题封面有效
+            st = (body.get("data") or {}).get("stat") or {}
+            stats = {k: int(st[k]) for k in ("view", "like", "coin", "favorite",
+                                             "reply", "danmaku", "share")
+                     if isinstance(st.get(k), (int, float))}
+            if stats:
+                db.update(it["id"], stats=json.dumps({**stats, "t": int(time.time())}))
+            out.append({"id": it["id"], "bvid": bvid, "alive": True, **stats})
         elif code in (-404, 62002, 62004):
             db.mark_verified(it["id"],
                              fail_reason="稿件已下架/审核未通过，本地文件可能已清理")

@@ -15,10 +15,13 @@ const STNAME = {new:"待下载",downloaded:"处理中",ready:"待发布",publish
 const STCOLOR = {new:"#00a1d6",downloaded:"#00a1d6",ready:"#22c55e",published:"#a78bfa",failed:"#f43f5e",skipped:"#94a3b8"};
 let cur = "ready", curLine = "", tids = {}, counts = {};
 let curItems = [], hasMore = false, dwItem = null, dwDirty = false;
+let curTotal = 0, _qTimer = null, _loadSeq = 0;
 
 async function api(path, method="GET", body) {
-  const r = await fetch(path, {method, headers:{"Content-Type":"application/json"},
-    body: body ? JSON.stringify(body) : undefined});
+  // Blob/File 原样发(封面上传); 其余按 JSON
+  const raw = body instanceof Blob;
+  const r = await fetch(path, {method, headers: raw ? {} : {"Content-Type":"application/json"},
+    body: raw ? body : body ? JSON.stringify(body) : undefined});
   if (!r.ok) { const t = await r.text(); let d; try { d = JSON.parse(t).detail; } catch {} throw new Error(d || t); }
   return r.json();
 }
@@ -31,7 +34,11 @@ function toast(msg, kind) {
 }
 function busy(btn, on) { btn.classList.toggle("busy", on); btn.disabled = on; }
 function fmtDur(s) { s = Math.round(s||0); return Math.floor(s/60) + ":" + String(s%60).padStart(2,"0"); }
-function esc(s){ return (s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;"); }
+// HTML 转义: 文本节点与单/双引号属性值里都安全(标题/UP主名是站外输入)
+function esc(s){ return String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// 内容没变就不重写 DOM: 4s 一次的轮询不再打断滚动/选中/悬停
+function setHtml(el, html){ if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
+function fmtNum(n){ return n >= 1e4 ? (n/1e4).toFixed(n >= 1e5 ? 0 : 1) + "万" : String(n||0); }
 function fmtDtime(t) { return new Date(t*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
 
 async function loadStats() {
@@ -96,13 +103,40 @@ function renderNav() {
 function switchTab(k) { cur = k; renderNav(); closeDrawer(); loadItems(); }
 function setLine(v) { curLine = v; renderNav(); loadItems(); }
 
+function curQuery() { return (document.getElementById("q")?.value || "").trim(); }
+// 搜索走后端全库查询(原先只在已加载的 100 条里筛); 输入防抖 250ms
+function onSearch() { clearTimeout(_qTimer); _qTimer = setTimeout(() => loadItems(), 250); }
+
 async function loadItems(append) {
   const offset = append ? curItems.length : 0;
-  const {items} = await api(`/api/items?status=${TABQ[cur]||cur}&limit=100&offset=${offset}${curLine?"&line="+curLine:""}`);
+  const seq = ++_loadSeq, q = curQuery();
+  const {items, total} = await api(`/api/items?status=${TABQ[cur]||cur}&limit=100&offset=${offset}` +
+    (curLine ? "&line=" + encodeURIComponent(curLine) : "") + (q ? "&q=" + encodeURIComponent(q) : ""));
+  if (seq !== _loadSeq) return;           // 慢请求晚到: 丢弃, 不覆盖更新的结果
   curItems = append ? curItems.concat(items) : items;
+  curTotal = total ?? curItems.length;
   items.forEach(i => i.line && linesSeen.add(i.line));
-  hasMore = items.length === 100;
+  hasMore = curItems.length < curTotal;
   renderList();
+}
+
+// 批量: 作用于当前标签页+当前线+当前搜索词命中的全部条目(不止已加载的)
+async function bulkAct(action, label) {
+  const q = curQuery();
+  const scope = [curLine ? `「${lineName(curLine)}」线` : "", q ? `搜索"${q}"` : ""].filter(Boolean).join(" + ");
+  if (!confirm(`${label} ${curTotal} 条${scope ? `（${scope}）` : ""}？`)) return;
+  try {
+    const r = await api("/api/items/bulk", "POST",
+      {action, filter: {line: curLine || undefined, q: q || undefined}});
+    toast(`${label}: ${r.done} 条${r.skipped ? `，跳过 ${r.skipped} 条(处理中)` : ""}`, "ok");
+    loadAll();
+  } catch(e) { toast(e.message, "err"); }
+}
+
+// 封面守卫结论 → 提示文案(""=封面确认设上或未知, 不提示)
+function coverNote(r) {
+  if (r.cover === false) return "封面未设上" + (r.cover_msg ? `(${r.cover_msg})` : "");
+  return r.cover_msg || "";
 }
 
 function extraBadges(it) {
@@ -111,9 +145,16 @@ function extraBadges(it) {
       const ok = r.ok === true ? ["badge-success text-white","✓", r.bvid||""]
              : r.ok === false ? ["badge-error text-white","✗", r.msg||"失败"]
              : ["badge-ghost","−", r.msg||"未投递"];
-      return `<span class="badge badge-xs ${ok[0]}" title="${esc(ok[2])}">${ok[1]} ${esc(r.name||p)}</span>`;
+      const cv = coverNote(r);
+      return `<span class="badge badge-xs ${cv&&r.ok===true?"badge-warning":ok[0]}" title="${esc([ok[2],cv].filter(Boolean).join(" · "))}">${ok[1]} ${esc(r.name||p)}${cv&&r.ok===true?" 🖼":""}</span>`;
     }).join("");
   } catch(e) { return ""; }
+}
+// B站数据回流(每日巡检时顺带抓): 播放/点赞/收藏
+function statsLine(it) {
+  const s = it.stats || {};
+  if (s.view == null) return "";
+  return `<div class="text-[11px] text-base-content/55 mt-1.5" title="B站数据 · ${s.t ? fmtDtime(s.t) : ""} 更新">▶ ${fmtNum(s.view)} · 👍 ${fmtNum(s.like)} · ⭐ ${fmtNum(s.favorite)} · 💬 ${fmtNum(s.reply)}</div>`;
 }
 function subBadge(it) {
   if ((it.file_path||"").includes("_sub")) return `<span class="badge badge-xs badge-success text-white">烧录中字</span>`;
@@ -123,10 +164,14 @@ function subBadge(it) {
 }
 
 function renderList() {
-  const q = (document.getElementById("q")?.value || "").trim().toLowerCase();
-  const shown = q ? curItems.filter(it =>
-    ((it.title||"")+(it.orig_title||"")+(it.uploader||"")).toLowerCase().includes(q)) : curItems;
-  document.getElementById("cnt").textContent = `${shown.length} 条`;
+  const q = curQuery();
+  const shown = curItems;
+  document.getElementById("cnt").textContent =
+    curTotal > shown.length ? `已加载 ${shown.length} / 共 ${curTotal} 条` : `${shown.length} 条`;
+  const BULK = {failed: ["retry", "↻ 全部重试"], skipped: ["unskip", "↩ 全部恢复"]}[cur];
+  setHtml(document.getElementById("bulkbar"), BULK && curTotal
+    ? `<button class="btn btn-xs btn-outline" onclick="bulkAct('${BULK[0]}','${BULK[1].slice(2)}')"
+         title="作用于当前筛选命中的全部 ${curTotal} 条">${BULK[1]}（${curTotal}）</button>` : "");
   const el = document.getElementById("list");
   const wrap = document.getElementById("gridwrap"), sy = wrap.scrollTop;
   if (!shown.length) {
@@ -138,7 +183,7 @@ function renderList() {
     <div class="gcard st-${it.status} card bg-base-100 border border-base-300 cursor-pointer
       hover:shadow-lg hover:-translate-y-0.5 transition-all" id="card-${it.id}" onclick="openDrawer(${it.id})">
       <figure class="relative aspect-video overflow-hidden rounded-t-xl">
-        ${it.cover_path_url ? `<img src="${it.cover_path_url}" loading="lazy" class="w-full h-full object-cover">`
+        ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" id="cimg-${it.id}" loading="lazy" class="w-full h-full object-cover">`
           : `<div class="no-cover w-full h-full"><span style="font-size:26px;opacity:.5">📺</span><span>${STNAME[it.status]||it.status} · 无封面</span></div>`}
         <span class="absolute right-1.5 bottom-1.5 bg-black/75 text-white text-[10px] px-1.5 py-0.5 rounded">${fmtDur(it.duration)}</span>
       </figure>
@@ -146,15 +191,16 @@ function renderList() {
         <div class="line-clamp-2 text-[13px] font-semibold leading-snug min-h-[37px]">${esc(it.title||it.orig_title||"未命名")}</div>
         <div class="text-[11px] text-base-content/45 mt-1 truncate">📺 ${esc(it.uploader||"")}${it.bvid?` · ${esc(it.bvid)}`:""}</div>
         <div class="flex gap-1 mt-2 flex-wrap">
-          <span class="badge badge-xs" style="${lineBadge(it.line)}">${lineName(it.line)}</span>
+          <span class="badge badge-xs" style="${lineBadge(it.line)}">${esc(lineName(it.line))}</span>
           ${subBadge(it)}${extraBadges(it)}
           ${it.dtime?`<span class="badge badge-xs b-dtime">⏰${fmtDtime(it.dtime)}</span>`:""}
         </div>
+        ${statsLine(it)}
         <div class="text-[11px] text-info mt-2 hidden" id="prog-${it.id}"></div>
         <progress class="progress progress-primary w-full h-1 mt-1.5 hidden" id="pb-${it.id}" value="0" max="100"></progress>
       </div>
     </div>`).join("") +
-    (hasMore ? `<div class="col-span-full text-center pb-6"><button class="btn btn-sm btn-outline" onclick="loadItems(true)">加载更多（${shown.length}/${curItems.length}）</button></div>` : "");
+    (hasMore ? `<div class="col-span-full text-center pb-6"><button class="btn btn-sm btn-outline" onclick="loadItems(true)">加载更多（${shown.length}/${curTotal}）</button></div>` : "");
   wrap.scrollTop = sy;
 }
 
@@ -182,17 +228,19 @@ async function openDrawer(id) {
     </div>
     <div class="flex-1 overflow-y-auto p-4">
       ${it.cover_path_url ? `
-        <figure class="relative aspect-video bg-black rounded-xl overflow-hidden cursor-pointer group" onclick="openLb('${it.file_path_url||""}')">
-          <img src="${it.cover_path_url}" class="w-full h-full object-cover">
+        <figure class="relative aspect-video bg-black rounded-xl overflow-hidden cursor-pointer group" onclick="openLb('${esc(it.file_path_url||"")}')">
+          <img src="${esc(it.cover_path_url)}" id="dwCover" class="w-full h-full object-cover">
           ${it.file_path_url?`<span class="absolute inset-0 flex items-center justify-center text-white text-4xl bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity">▶</span>`:""}
         </figure>` :
         `<div class="no-cover aspect-video rounded-xl"><span style="font-size:26px;opacity:.5">📺</span><span>${STNAME[it.status]||it.status} · 无封面</span></div>`}
+      ${coverBox(it)}
       <div class="text-[11.5px] text-base-content/50 mt-2.5 leading-relaxed break-all">
         <a href="${esc(it.source_url||"#")}" target="_blank" class="link link-primary">${esc(it.orig_title||"")}</a><br>
         ${esc(it.uploader||"")} · ${fmtDur(it.duration)}
-        ${it.bvid ? ` · <a href="https://bilibili.com/video/${it.bvid}" target="_blank" class="link link-primary">${it.bvid}</a>` : ""}
+        ${it.bvid ? ` · <a href="https://bilibili.com/video/${esc(it.bvid)}" target="_blank" class="link link-primary">${esc(it.bvid)}</a>` : ""}
+        ${statsLine(it)}
         <div class="flex gap-1 mt-1.5 flex-wrap">
-          <span class="badge badge-xs" style="${lineBadge(it.line)}">${lineName(it.line)}</span>
+          <span class="badge badge-xs" style="${lineBadge(it.line)}">${esc(lineName(it.line))}</span>
           ${subBadge(it)}${extraBadges(it)}
           ${it.dtime?`<span class="badge badge-xs b-dtime">⏰ ${fmtDtime(it.dtime)}</span>`:""}
         </div>
@@ -265,8 +313,9 @@ async function openDrawer(id) {
       ${(()=>{ let pr={}; try{pr=JSON.parse(it.extra_pub||"{}")}catch(e){};
         const chips=Object.entries(pr).map(([p,r])=>{
           const icon=r.ok===true?"✅":r.ok===false?"❌":"➖";
-          const tip=r.ok===false?(r.msg||"失败"):(r.bvid||r.msg||"");
-          return `<span class="badge badge-xs ${r.ok===true?"badge-success":r.ok===false?"badge-error":"badge-ghost"} gap-1" title="${esc(tip)}">${icon}${r.name||p}</span>`;
+          const cv=r.ok===true?coverNote(r):"";
+          const tip=[r.ok===false?(r.msg||"失败"):(r.bvid||r.msg||""),cv].filter(Boolean).join(" · ");
+          return `<span class="badge badge-xs ${cv?"badge-warning":r.ok===true?"badge-success":r.ok===false?"badge-error":"badge-ghost"} gap-1" title="${esc(tip)}">${icon}${esc(r.name||p)}${cv?" 🖼":""}</span>`;
         }).join("");
         return chips?`<div class="flex flex-wrap gap-1.5 mt-3"><span class="text-[11px] text-base-content/40">投递:</span>${chips}</div>`:"";})()}
       ${it.fail_reason ? `<div class="alert ${/撞稿|相似/.test(it.fail_reason)?"alert-warning":"alert-error"} text-xs mt-3 py-2.5" title="${esc(it.fail_reason)}">⚠ ${esc(it.fail_reason)}</div>` : ""}
@@ -293,7 +342,59 @@ async function openDrawer(id) {
   dw.classList.add("open");
   dwDirty = false;
   // 抽屉内任何输入都标脏: 任务结束时的自动刷新不得覆盖未保存编辑
-  dw.oninput = dw.onchange = () => { dwDirty = true; };
+  // (封面区的输入不算: 它不进「保存」表单, 改完即时生效)
+  dw.oninput = dw.onchange = e => { if (!e.target.closest?.("#coverBox")) dwDirty = true; };
+}
+
+/* ═══ 封面面板: 横/竖版预览 + 改字/AI重写/换帧/去字/上传 ═══ */
+function coverBox(it) {
+  if (!it.file_path && !it.cover_path) return "";     // 文件已清理的条目没法改
+  const b = (mode, label, tip) =>
+    `<button class="btn btn-xs btn-outline" title="${tip}" onclick="setCover(${it.id},'${mode}',this)">${label}</button>`;
+  return `
+    <div id="coverBox" class="mt-2.5 rounded-lg border border-base-300/60 bg-base-200/40 p-2.5 flex gap-2.5">
+      ${it.cover_portrait_path_url
+        ? `<img src="${esc(it.cover_portrait_path_url)}" id="dwPortrait" class="w-[78px] h-[104px] rounded object-cover border border-base-300 cursor-zoom-in"
+             title="3:4 竖版封面(快手/抖音/视频号竖封位) · 点击看大图" onclick="window.open(this.src,'_blank')">`
+        : `<div id="dwPortraitNone" class="w-[78px] h-[104px] rounded border border-dashed border-base-300 text-[10px] text-base-content/40 flex items-center justify-center text-center">无竖版</div>`}
+      <div class="flex-1 min-w-0 space-y-1.5">
+        <div class="text-[10px] font-bold text-base-content/45">🖼 封面 <span class="font-normal">（改完横版+竖版一起重出，立即生效）</span></div>
+        <input type="text" id="cvMain" maxlength="10" class="input input-xs input-bordered w-full" placeholder="主标题（≤8字最佳）">
+        <input type="text" id="cvSub" maxlength="16" class="input input-xs input-bordered w-full" placeholder="副标题（可空）">
+        <div class="flex gap-1 flex-wrap">
+          ${b("text","压字","用上面两行文字重压钩子字")}
+          ${b("llm","✨ AI写","LLM 重写钩子字并压上")}
+          ${b("frame","换一帧","从视频里重新抽一帧当底图")}
+          ${b("plain","去字","恢复无字封面")}
+          <label class="btn btn-xs btn-outline" title="上传自己的封面图(宽≥480px), 原样使用不压字">上传
+            <input type="file" accept="image/*" class="hidden" onchange="setCover(${it.id},'upload',this.parentElement,this.files[0]); this.value=''"></label>
+        </div>
+      </div>
+    </div>`;
+}
+async function setCover(id, mode, btn, file) {
+  const g = n => document.getElementById(n);
+  const qs = new URLSearchParams({mode});
+  if (mode === "text") {
+    if (!g("cvMain").value.trim()) { toast("先填主标题", "err"); return; }
+    qs.set("main", g("cvMain").value.trim()); qs.set("sub", g("cvSub").value.trim());
+  }
+  if (mode === "upload" && !file) return;
+  btn.classList.add("busy"); toast(mode === "llm" || mode === "frame" ? "生成中…" : "处理中…");
+  try {
+    const r = await api(`/api/items/${id}/cover?${qs}`, "POST", file);
+    const it = curItems.find(x => x.id === id);
+    if (it) Object.assign(it, {cover_path_url: r.cover_path_url,
+      cover_portrait_path_url: r.cover_portrait_path_url, updated_at: r.updated_at});
+    for (const [el, url] of [["dwCover", r.cover_path_url], [`cimg-${id}`, r.cover_path_url],
+                             ["dwPortrait", r.cover_portrait_path_url]])
+      if (g(el) && url) g(el).src = url;
+    if (dwItem && dwItem.id === id && !g("dwPortrait") && r.cover_portrait_path_url && !dwDirty)
+      openDrawer(id);                      // 之前没有竖版: 重画抽屉把预览补出来
+    if (r.text && g("cvMain")) { g("cvMain").value = r.text.main || ""; g("cvSub").value = r.text.sub || ""; }
+    toast("封面已更新", "ok");
+  } catch(e) { toast(e.message, "err"); }
+  btn.classList.remove("busy");
 }
 function closeDrawer() { document.getElementById("drawer").classList.remove("open"); dwItem = null; dwDirty = false; dwSel = null; }
 function toggleBiliOpts(on) {
@@ -427,7 +528,9 @@ const SGROUPS = [
  ["📤 投稿", [
   ["settings.submit_api","B站投稿接口","sel:app|web","默认 app; web接口已被B站废弃(会WARN降级)"],
   ["settings.tencent_content_label","视频号标注","","none=不勾任何标注; 可填如 含AI生成内容"],
-  ["settings.cover_hook_text","封面钩子字","bool","开启后给源封面压中文标题(AI封面本就有字)"],
+  ["settings.cover_hook_text","封面钩子字","bool","默认开: 给源封面压中文钩子标题(横版压底部/竖版压顶栏); 抽帧兜底封面恒压字"],
+  ["settings.cover_line_policy","内容线封面策略","dict","JSON: 线名 → auto(默认:取图+压钩子字) | plain(取图不压字) | manual(不自动抽帧, 无封面时等人工上传, 发布前会拦)。例 {\"local\":\"manual\"}"],
+  ["settings.cover_strict","封面必须设上","bool","默认开: 多平台设封面重试3次仍失败则发布前中止该腿(可重投); 关=照发并标记封面未设上"],
  ]],
  ["💬 字幕", [
   ["subtitles.enabled","启用中文字幕","bool"],
@@ -770,9 +873,11 @@ async function doImport(btn) {
     const r = await api("/api/import", "POST", {
       path, line: document.getElementById("impLine").value.trim() || "local",
       title: document.getElementById("impTitle").value.trim(),
+      cover: document.getElementById("impCover").value.trim(),
       process: document.getElementById("impProc").checked });
     document.getElementById("impModal").close();
-    toast(r.job_id ? `已导入 #${r.id}, 处理中…` : `已导入 #${r.id}`, "ok");
+    const cv = {own: "用自带封面", auto: "自动封面", none: "暂无封面, 请在封面面板上传"}[r.cover] || "";
+    toast((r.job_id ? `已导入 #${r.id}, 处理中…` : `已导入 #${r.id}`) + (cv ? ` · ${cv}` : ""), "ok");
     loadAll();
   } catch(e) { toast(e.message, "err"); }
   busy(btn, false);
@@ -860,21 +965,21 @@ async function pollJobs() {
     const histHtml = _hist.length ?
       `<div class="px-3 py-1.5 font-bold text-base-content/40 border-b border-base-300 bg-base-200/60">📋 历史任务</div>` +
       _hist.map(h =>
-        `<div class="px-3 py-1 opacity-45 flex items-center gap-1.5"><span class="${h.status==="done"?"text-success":"text-error"}">●</span>` +
+        `<div class="px-3 py-1 opacity-45 flex items-center gap-1.5"><span class="${h.status==="done"?"text-success":h.status==="interrupted"?"text-warning":"text-error"}" title="${esc(h.status)}">●</span>` +
         `<span>${esc(h.job)}</span><span class="text-base-content/40 truncate flex-1">${esc(h.brief||"")}</span>` +
         `<span class="text-base-content/35 whitespace-nowrap">${new Date(h.t*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</span></div>`).join("") : "";
     if (active || recent.length) {
-      box.innerHTML = `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · ${running.length + Object.keys(progress).length} 在跑</div>` +
+      setHtml(box, `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · ${running.length + Object.keys(progress).length} 在跑</div>` +
         Object.entries(progress).map(([id, p]) =>
-          `<div class="px-3 py-2 border-b border-base-300">⏳ <b>#${id}</b> ${p.stage}` +
+          `<div class="px-3 py-2 border-b border-base-300">⏳ <b>#${id}</b> ${esc(p.stage)}` +
           (p.pct != null ? ` <b class="text-primary">${Math.round(p.pct * 100)}%</b>` : "") +
           ` <span class="text-base-content/45 text-[11px] block mt-0.5">${esc(p.detail || "")}</span></div>`).join("") +
         running.map(j =>
-          `<div class="px-3 py-2 border-b border-base-300"><span class="text-info">●</span> ${j.name}` +
+          `<div class="px-3 py-2 border-b border-base-300"><span class="text-info">●</span> ${esc(j.name)}` +
           (j.log || []).slice(-4).map(l => `<div class="text-base-content/45 text-[11px] mt-0.5">${esc(l)}</div>`).join("") + `</div>`).join("") +
         recent.map(j =>
-          `<div class="px-3 py-2 opacity-55"><span class="${j.status==="done"?"text-success":"text-error"}">●</span> ${j.name} — ${j.status}` +
-          (j.result ? `<div class="text-base-content/45 text-[11px] mt-0.5">${esc(JSON.stringify(j.result).slice(0,120))}</div>` : "") + `</div>`).join("") + histHtml;
+          `<div class="px-3 py-2 opacity-55"><span class="${j.status==="done"?"text-success":"text-error"}">●</span> ${esc(j.name)} — ${esc(j.status)}` +
+          (j.result ? `<div class="text-base-content/45 text-[11px] mt-0.5">${esc(JSON.stringify(j.result).slice(0,120))}</div>` : "") + `</div>`).join("") + histHtml);
       document.querySelectorAll("[id^=prog-],[id^=dprog-]").forEach(e => { e.textContent = ""; e.classList.add("hidden"); });
       document.querySelectorAll("[id^=pb-],[id^=dpb-]").forEach(e => e.classList.add("hidden"));
       for (const [id, p] of Object.entries(progress)) {
@@ -887,7 +992,7 @@ async function pollJobs() {
     } else {
       box.classList.add("hidden");
       if (_hist.length)
-        box.innerHTML = `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · 空闲</div>` + histHtml;
+        setHtml(box, `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · 空闲</div>` + histHtml);
       if (wasActive) { loadAll(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
     }
     wasActive = active;

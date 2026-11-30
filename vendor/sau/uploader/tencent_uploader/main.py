@@ -1051,6 +1051,12 @@ class TencentVideo(TencentBaseUploader):
         ).first
         await confirm_button.wait_for(state="visible", timeout=10000)
         await confirm_button.click()
+        # [video-hub patch] 等弹窗收起再继续(下一个槽位/发布按钮不被残留弹窗挡);
+        # 未在线上核实过"确认后必关", 所以超时只告警不判失败
+        try:
+            await cover_dialog.wait_for(state="hidden", timeout=15000)
+        except Exception:
+            tencent_logger.warning(_msg("😐", "封面弹窗点确认后 15s 未收起, 请对照留证截图核对"))
 
     async def set_single_thumbnail(
         self,
@@ -1059,23 +1065,37 @@ class TencentVideo(TencentBaseUploader):
         selectors: list[str],
         dialog_titles: list[str],
         label: str,
-    ) -> None:
+    ) -> bool:
         cover_dialog = await self.open_thumbnail_dialog(page, selectors, dialog_titles)
         if not cover_dialog:
             tencent_logger.info(_msg("🧍", f"当前页面没有出现{label}封面编辑弹窗，小人先跳过"))
-            return
+            return False
 
         try:
             await self.upload_thumbnail_in_dialog(page, cover_dialog, thumbnail_path)
             tencent_logger.success(_msg("🥳", f"{label}封面已经设置完成"))
+            return True
         except Exception as exc:
             tencent_logger.warning(_msg("😵", f"{label}封面设置失败，这次先跳过: {exc}"))
+            return False
 
     async def set_thumbnail(self, page: Page) -> None:
+        # [video-hub patch] 重试+结果标记+严格模式, 见 utils/cover_guard.py
         if not self.thumbnail_landscape_path and not self.thumbnail_portrait_path:
             return
+        from utils.cover_guard import ensure_cover
+        self._cover_slots_done: set[str] = set()
+        ok = await ensure_cover(page, lambda: self._set_thumbnail_once(page),
+                                tencent_logger, "tencent")
+        if ok and self.thumbnail_landscape_path and "landscape" not in self._cover_slots_done:
+            # 4:3 横版位入口随页面版本时有时无(历史日志里一直打不开), 不作硬性要求, 但要留痕
+            print("[SAU_COVER] partial platform=tencent missing=4:3横版", flush=True)
 
+    async def _set_thumbnail_once(self, page: Page) -> bool:
+        """3:4 竖版(个人主页卡片)是必须项; 4:3 横版位设上最好, 设不上不判失败。
+        已设上的槽位重试时不重复设。"""
         tencent_logger.info(_msg("🖼️", "小人准备设置封面"))
+        done = self._cover_slots_done
 
         landscape_selectors = [
             'div.horizontal-cover-wrap:has-text("4:3")',
@@ -1089,22 +1109,26 @@ class TencentVideo(TencentBaseUploader):
             'div.vertical-cover-wrap:has-text("个人主页卡片")',
         ]
 
-        if self.thumbnail_landscape_path:
-            await self.set_single_thumbnail(
+        if self.thumbnail_landscape_path and "landscape" not in done:
+            if await self.set_single_thumbnail(
                 page,
                 self.thumbnail_landscape_path,
                 landscape_selectors,
                 ["编辑视频号动态封面", "编辑动态封面", "编辑封面"],
                 "4:3 横版",
-            )
-        if self.thumbnail_portrait_path:
-            await self.set_single_thumbnail(
+            ):
+                done.add("landscape")
+        if self.thumbnail_portrait_path and "portrait" not in done:
+            if await self.set_single_thumbnail(
                 page,
                 self.thumbnail_portrait_path,
                 portrait_selectors,
                 ["编辑个人主页卡片", "编辑封面"],
                 "3:4 竖版",
-            )
+            ):
+                done.add("portrait")
+        # 只给了横版(无竖版文件)时, 横版设上才算数
+        return "portrait" in done if self.thumbnail_portrait_path else "landscape" in done
 
     async def prepare_video_for_publish(self, page: Page) -> None:
         await self.wait_for_realtime_verification(page)

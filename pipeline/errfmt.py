@@ -35,3 +35,20 @@ def summarize(raw, limit: int = 200) -> str:
              if l.strip() and not _NOISE.match(l)]
     tail = lines[-1] if lines else text.replace("\n", " ")[:limit]
     return tail[:limit]
+
+
+_TRANSIENT = re.compile(
+    r"(?i)(nodename nor servname|name or service not known|temporary failure in name resolution"
+    r"|getaddrinfo|network is unreachable|no route to host|connection (reset|refused|aborted|timed out)"
+    r"|timed? ?out|transporterror|remote ?disconnected|incompleteread|ssl(error|:)| eof occurred"
+    r"|http error 5\d\d|proxyerror|unable to connect to proxy)")
+_PERMANENT = re.compile(
+    r"(?i)(sign in to confirm|premieres in|private video|video unavailable|members-only"
+    r"|removed by|copyright|http error 4\d\d|时长(超限|不足))")
+
+
+def is_transient(raw) -> bool:
+    """网络抖动/断网/DNS/超时类错误——换个时间重试大概率能过, 不该把条目判死。
+    登录墙/下架/4xx 等确定性失败不算(重试也没用)。"""
+    text = _ANSI.sub("", str(raw or ""))
+    return bool(_TRANSIENT.search(text)) and not _PERMANENT.search(text)

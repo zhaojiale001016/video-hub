@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.5.0 (2025-11) — 健壮性/安全/可操作性一轮补齐
+
+- **fix(下载/熔断)**: 一次断网曾把 391 条待下载全判成 failed(失败不占日额度, 批量任务一路扫完整队)。现在网络类错误(`errfmt.is_transient`: DNS/超时/连接重置/5xx)不改状态留队待重试, 连续 3 条即熔断本轮; 单条累计 3 次才判 failed(新列 `retries`)。登录墙/下架/4xx 仍立即判失败
+- **fix(投递/逐腿落盘)**: `multipub.publish_all(on_result=)` 每条平台腿出结果立即写 `extra_pub`, B站腿成功立即落 `bvid`——原先全部投完才写一次, 进程死在中途会丢已成功平台的账, 重试重复发稿。新表 `pub_attempts` 记每次尝试(`GET /api/items/{id}/attempts`)
+- **security(来源守卫)**: 新增 HTTP 中间件——非本机 `Host` 一律 403(防 DNS 重绑定); 写请求 `Origin` 不同源或 `Sec-Fetch-Site: cross-site` 一律 403(防任意网页向 127.0.0.1 发 POST 触发 publish-all / skip 删文件)。CLI/MCP/dsh 插件不带 Origin 不受影响; `VIDEOHUB_ALLOW_REMOTE=1` 只放开 Host, Origin 校验保留
+- **feat(批量)**: `POST /api/items/bulk` — `retry`/`unskip` 可按 `filter{line,q}` 作用于全部命中条目, `skip`(删文件)只接受显式 `ids`; 管理台失败/已跳过页出「全部重试/全部恢复」
+- **feat(搜索)**: `/api/items?q=` 全库搜标题/原标题/UP主/BV号并回 `total`(原先只在已加载的 100 条里前端过滤)
+- **feat(封面面板)**: `POST /api/items/{id}/cover?mode=text|llm|plain|frame|upload` + 抽屉封面区(竖版预览/改钩子字/AI重写/换一帧/去字/上传自定义图); 恒从无字底图重压不叠字; 封面 URL 带 `?v=updated_at` 防缓存
+- **feat(本地导入封面)**: `import` 支持自带封面——`cover=` 显式指定(API/CLI `--cover`/MCP/dsh 插件/导入弹窗), 否则自动用视频同目录同名图片(`abc.mp4`↔`abc.jpg/png/webp`), 原样使用不压字; 显式封面有问题则整条回滚不留半截条目
+- **feat(内容线封面策略)**: `settings.cover_line_policy = {线: auto|plain|manual}` — `plain` 取图不压字; `manual` 不自动抽帧, 无封面留空等人工上传, 发布前拦下(不再悄悄抽一帧顶上)
+- **feat(数据回流)**: B站每日巡检顺带存播放/点赞/收藏/评论到新列 `stats`, 卡片与抽屉展示(快手/视频号/抖音无稳定接口, 未做)
+- **fix(db)**: 版本化迁移(`PRAGMA user_version` + `MIGRATIONS`); 每日备份改 sqlite 在线 backup API(原先直接拷正在写的文件)
+- **fix(任务)**: 在跑任务清单落盘 `data/jobs_running.json`, 重启后把被中断的任务记进任务历史(`interrupted`)并通知
+- **fix(前端)**: `esc()` 补 `'`/`>` 转义并补齐漏转义字段; 轮询内容不变不重写 DOM; 搜索防抖+乱序响应丢弃
+- **ci**: JS 检查改查 `web/static/app.js`(原正则还在抠 index.html 内联脚本, 拆分后恒败); 测试依赖补全 fastapi/pillow/yt-dlp + ffmpeg/CJK 字体; 新增前端冒烟(node vm + 假 DOM)
+- **插件**: dsh-video-hub 0.3.7(`hub_import` 增 `cover` 参数)
+- **测试**: +42 例 → 188/188; vendor/sau 测试环境补 pytest(其自带用例 124 过, 6 例既有失败与本次改动无关)
+
+## v2.4.0 (2025-11) — 封面重做: 竖版不裁主体 + 默认钩子字 + 多平台封面守卫
+
+- **fix(封面/竖版)**: 3:4 竖版由"中心裁"改为"整图等宽居中 + 自身模糊压暗作背景"——中心裁只留横图中间 42%, 主体偏置的封面(人脸在左/物体在右)被切得只剩边; 新增回归用例
+- **fix(封面/压字)**: 新增 `downloader.build_covers` 总装(替代 `_ai_cover`/`_apply_hook_text`): 先从无字底图出竖版, 再横竖**分别**压字(横版底部渐变条, 竖版顶部留白带且字号放大)——原先先压字再裁竖版, 超过 4~5 字的主标题在竖版被截断; 无字底图另存 `cover_src.jpg`
+- **feat(封面)**: `cover_hook_text` 默认 关→开(热门封面基本都带大号中文钩子字, 源站英文封面不压字没有点击钩子); 要源封面原样设 `false`
+- **feat(sau/封面守卫)**: 新增 `vendor/sau/utils/cover_guard.py`, 快手/视频号/抖音/小红书 `set_thumbnail` 统一接入——失败收弹窗重试共 3 次, 输出 `[SAU_COVER]` 机读标记, `extra_pub.<pid>.cover` 记账(管理台徽标变黄 🖼); 新设置 `cover_strict`(默认开): 仍失败则发布前中止该腿(未发出可重投), 不再静默带平台首帧发出
+- **fix(sau/快手)**: 封面受理选择器 `'text=裁剪比例, text=清空上传'` 被 text 引擎当整串字面量, 永不命中(每次白等 29s 且受理校验形同虚设)——改 `get_by_text("清空上传")` 可见为受理信号, 等不到判失败; 留证截图原先截到 14px 小图标, 改整页
+- **fix(sau/抖音)**: 封面弹窗被 Esc 兜底关掉=放弃修改, 原先记成功(假成功), 改判失败重试; 弹窗打不开不再"跳过继续发布"
+- **fix(sau/小红书)**: 封面步骤异常不再吞掉继续发布(历史日志 6/6 次封面都没设上却照发), 交守卫重试/中止
+- **测试**: 净增 17 例(竖版/分版压字/build_covers 9 例替换旧 `_ai_cover`/`_apply_hook_text` 4 例, 封面守卫 5 例, multipub 封面记账 7 例) → 146/146
+
 ## v2.3.1 (2025-11) — 全局审查修复
 
 - **security**: `/media` 静态挂载从整个 `data/` 收敛到 `data/downloads/`——原挂载把 `cookies.json`(B站会话)/`pipeline.db`/playwright storage state 暴露在本地 HTTP

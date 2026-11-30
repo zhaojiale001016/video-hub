@@ -1,0 +1,216 @@
+"""健壮性: 断网熔断/临时错误不判死、逐腿落盘、迁移、备份、搜索。"""
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pipeline import downloader, errfmt, multipub, uploader  # noqa: E402
+from pipeline.db import DB, MIGRATIONS  # noqa: E402
+
+DNS_ERR = ("ERROR: [youtube] gqVNaKiGIJY: Unable to download API page: [Errno 8] nodename nor "
+           "servname provided, or not known (caused by TransportError('[Errno 8] nodename nor "
+           "servname provided, or not known'))")
+
+
+@pytest.fixture
+def db(tmp_path):
+    return DB(str(tmp_path / "t.db"))
+
+
+def _add(db, n=1, **kw):
+    return [db.insert_item({"platform": "youtube", "source_id": f"s{i}-{id(kw)}",
+                            "source_url": "u", "line": "relax",
+                            "orig_title": f"t{i}", **kw}) for i in range(n)]
+
+
+# ---------- 临时性错误判定 ----------
+
+@pytest.mark.parametrize("msg,transient", [
+    (DNS_ERR, True),
+    ("Read timed out.", True),
+    ("Connection reset by peer", True),
+    ("HTTP Error 503: Service Unavailable", True),
+    ("ERROR: [youtube] x: Sign in to confirm you’re not a bot", False),
+    ("ERROR: [youtube] x: Premieres in 3 hours", False),
+    ("ERROR: [youtube] x: Private video", False),
+    ("Unable to download API page: HTTP Error 403: Forbidden", False),
+    ("download produced no video file", False),
+    ("", False),
+])
+def test_is_transient(msg, transient):
+    assert errfmt.is_transient(msg) is transient
+
+
+# ---------- 下载熔断 ----------
+
+CFG = {"settings": {"precheck_before_download": False, "daily_download_limit": 0}}
+
+
+def test_network_outage_breaks_batch_and_keeps_items_queued(db, monkeypatch):
+    """回归: 断网时一轮下载曾把 391 条全打成 failed。现在连续 3 条网络错误即中止,
+    试过的留在 new 待重试, 没轮到的原封不动。"""
+    ids = _add(db, 10)
+    calls = []
+
+    def boom(item, cfg):
+        calls.append(item["id"])
+        raise RuntimeError(DNS_ERR)
+    monkeypatch.setattr(downloader, "download_item", boom)
+    res = downloader.process_new_items(CFG, db)
+    assert len(calls) == downloader._NET_BREAK == 3
+    assert "本轮中止" in res[-1]["error"] and res[-1]["id"] is None
+    assert db.counts() == {"new": 10}                       # 一条都没判死
+    tried = [db.get(i) for i in calls]
+    assert all(t["retries"] == 1 and "待重试" in t["fail_reason"] for t in tried)
+    assert all(db.get(i)["retries"] == 0 for i in ids if i not in calls)
+
+
+def test_transient_item_fails_for_real_after_max_retries(db, monkeypatch):
+    """"看着像网络错误"的坏稿不能永久堵队头: 单条累计 3 次才判 failed。"""
+    (iid,) = _add(db, 1)
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (_ for _ in ()).throw(RuntimeError(DNS_ERR)))
+    for expect in ("new", "new", "failed"):
+        downloader.process_new_items(CFG, db, item_ids=[iid])
+        assert db.get(iid)["status"] == expect
+    assert "nodename" in db.get(iid)["fail_reason"]
+
+
+def test_permanent_error_fails_immediately_and_does_not_trip_breaker(db, monkeypatch):
+    ids = _add(db, 5)
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (_ for _ in ()).throw(
+                            RuntimeError("ERROR: [youtube] x: Private video")))
+    res = downloader.process_new_items(CFG, db)
+    assert db.counts() == {"failed": 5} and len(res) == 5     # 全试完, 没熔断
+
+
+def test_breaker_streak_resets_on_non_network_result(db, monkeypatch):
+    """网络错误不连续(中间夹着别的结果)不熔断。"""
+    _add(db, 6)
+    n = {"i": 0}
+
+    def flaky(item, cfg):
+        n["i"] += 1
+        raise RuntimeError(DNS_ERR if n["i"] % 3 else "Private video")
+    monkeypatch.setattr(downloader, "download_item", flaky)
+    res = downloader.process_new_items(CFG, db)
+    assert n["i"] == 6 and all(r["id"] for r in res)
+
+
+# ---------- 逐腿落盘 ----------
+
+def test_publish_all_emits_each_leg_as_it_finishes(monkeypatch):
+    cfg = {"settings": {}, "extra_platforms": {"kuaishou": {"enabled": True},
+                                                "tencent": {"enabled": True},
+                                                "douyin": {"enabled": True}}}
+    monkeypatch.setattr(multipub, "logged_in", lambda c, p: p != "douyin")
+    seen_at_call = []
+    got = []
+
+    def fake_publish_to(p, item, cfg, timeout=1800):
+        seen_at_call.append([r["platform"] for r in got])   # 上一条腿此刻必须已回调
+        return {"platform": p, "name": p, "ok": True, "msg": "ok"}
+    monkeypatch.setattr(multipub, "publish_to", fake_publish_to)
+    out = multipub.publish_all({"id": 1}, cfg, on_result=got.append)
+    assert [r["platform"] for r in out] == ["kuaishou", "tencent", "douyin"]
+    assert seen_at_call == [[], ["kuaishou"]]
+    assert got[-1]["ok"] is False and "未登录" in got[-1]["msg"]
+
+
+def test_leg_saver_persists_before_next_leg(db):
+    """模拟: 快手成功后进程被杀——库里必须已经有快手成功的账。"""
+    (iid,) = _add(db, 1)
+    results = {"bilibili": {"ok": None, "name": "B站", "msg": "未勾选"}}
+    save = uploader._leg_saver(iid, db, results)
+    save({"platform": "kuaishou", "name": "快手", "ok": True, "msg": "ok", "cover": True})
+    stored = json.loads(db.get(iid)["extra_pub"])          # 第二条腿还没跑
+    assert stored["kuaishou"] == {"ok": True, "name": "快手", "cover": True}
+    save({"platform": "tencent", "name": "视频号", "ok": False, "msg": "超时: x"})
+    stored = json.loads(db.get(iid)["extra_pub"])
+    assert stored["kuaishou"]["ok"] is True and stored["tencent"]["msg"] == "超时: x"
+    att = db.attempts(iid)
+    assert [(a["platform"], a["ok"], a["cover"]) for a in att] == \
+        [("tencent", 0, None), ("kuaishou", 1, 1)]
+    assert att[0]["msg"] == "超时: x" and att[1]["msg"] == ""
+
+
+def test_publish_survives_crash_between_legs(db, monkeypatch, tmp_path):
+    """端到端: sau-only 稿件投到第二条腿时崩溃 → 重试只补投没成功的平台。"""
+    cfg = {"settings": {"precheck_before_download": False, "daily_upload_limit": 99},
+           "extra_platforms": {"kuaishou": {"enabled": True}, "tencent": {"enabled": True}}}
+    (iid,) = _add(db, 1)
+    v = tmp_path / "v.mp4"; v.write_bytes(b"x")
+    c = tmp_path / "c.jpg"
+    from PIL import Image
+    Image.new("RGB", (640, 360), (200, 200, 200)).save(c)
+    db.update(iid, status="ready", title="标题", file_path=str(v), cover_path=str(c),
+              pub_platforms=json.dumps(["kuaishou", "tencent"]))
+    monkeypatch.setattr(multipub, "logged_in", lambda c, p: True)
+    from pipeline import precheck
+    monkeypatch.setattr(precheck, "check_collision", lambda *a, **k: None)
+    legs = []
+
+    def crashy(p, item, cfg, timeout=1800):
+        legs.append(p)
+        if p == "tencent" and legs.count("tencent") == 1:
+            raise KeyboardInterrupt            # 进程被杀(非 Exception, 一路冒出去)
+        return {"platform": p, "name": p, "ok": True, "msg": "ok"}
+    monkeypatch.setattr(multipub, "publish_to", crashy)
+    with pytest.raises(KeyboardInterrupt):
+        uploader.publish(iid, cfg, db)
+    assert json.loads(db.get(iid)["extra_pub"])["kuaishou"]["ok"] is True
+    uploader.publish(iid, cfg, db)
+    assert legs == ["kuaishou", "tencent", "tencent"]        # 快手没被重投
+    assert db.get(iid)["status"] == "published"
+
+
+# ---------- 迁移 / 备份 / 搜索 ----------
+
+def test_migrations_upgrade_legacy_db(tmp_path):
+    """老库(无 user_version、无新列/新表)打开即升级, 数据不丢; 再开一次幂等。"""
+    p = tmp_path / "old.db"
+    con = sqlite3.connect(p)
+    con.executescript("""CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_name TEXT NOT NULL, line TEXT NOT NULL, platform TEXT DEFAULT '',
+        source_id TEXT NOT NULL, source_url TEXT DEFAULT '', orig_title TEXT DEFAULT '',
+        orig_desc TEXT DEFAULT '', uploader TEXT DEFAULT '', duration REAL DEFAULT 0,
+        upload_date TEXT DEFAULT '', status TEXT DEFAULT 'new', fail_reason TEXT DEFAULT '',
+        file_path TEXT DEFAULT '', cover_path TEXT DEFAULT '', subtitle_path TEXT DEFAULT '',
+        title TEXT DEFAULT '', description TEXT DEFAULT '', tags TEXT DEFAULT '[]',
+        tid INTEGER DEFAULT 0, bvid TEXT DEFAULT '', pub_log TEXT DEFAULT '',
+        created_at INTEGER, updated_at INTEGER, published_at INTEGER,
+        UNIQUE(platform, source_id));
+        INSERT INTO items (source_name, line, source_id, orig_title) VALUES ('s','relax','x1','旧数据');""")
+    con.commit(); con.close()
+    for _ in range(2):
+        d = DB(str(p))
+        it = d.list_items()[0]
+        assert it["orig_title"] == "旧数据" and it["retries"] == 0 and it["stats"] == ""
+        assert d.conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        d.add_attempt(it["id"], "kuaishou", True)
+        d.conn.close()
+
+
+def test_backup_is_consistent_snapshot(db, tmp_path):
+    _add(db, 3)
+    dst = tmp_path / "b.db"
+    db.backup(str(dst))
+    con = sqlite3.connect(dst)
+    assert con.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 3
+    assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_search_whole_table_and_escapes_wildcards(db):
+    ids = _add(db, 150)
+    db.update(ids[0], title="金枪鱼解体秀")              # 最老的一条: 分页第 2 页之后
+    db.update(ids[1], uploader="100%_real")
+    assert [r["id"] for r in db.list_items(q="金枪鱼", limit=100)] == [ids[0]]
+    assert db.count_items(q="金枪鱼") == 1 and db.count_items() == 150
+    assert db.count_items(q="100%_r") == 1
+    assert db.count_items(q="%") == 1                    # % 是字面量, 不是通配
+    assert db.count_items(q="_") == 1
+    assert db.count_items(status="new", line="relax", q="t14") == 11   # t14, t140..t149

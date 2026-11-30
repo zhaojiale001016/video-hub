@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -35,6 +36,46 @@ DATA_DIR.mkdir(exist_ok=True)
 # /media 只挂 download_dir——data/ 顶层有 cookies.json/pipeline.db 等敏感文件不能暴露
 DL_DIR = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
 DL_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------- 请求来源守卫 ----------------
+# API 无鉴权靠"只听本机"兜底, 但浏览器里任何网页都能向 127.0.0.1 发请求:
+#  · 跨站 POST(CSRF): 恶意页面可触发 publish-all / skip(删本地文件) —— 校验 Origin 同源;
+#  · DNS 重绑定: 恶意域名解析到 127.0.0.1 后可读写全部 API —— 校验 Host 是本机名。
+# 非浏览器调用方(CLI/MCP/dsh 插件/curl)不带 Origin, 不受影响。
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _hostname(netloc: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit("//" + netloc).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+@app.middleware("http")
+async def _origin_guard(request: Request, call_next):
+    import os
+    host = request.headers.get("host") or ""
+    if os.environ.get("VIDEOHUB_ALLOW_REMOTE") != "1" \
+            and _hostname(host) not in _LOCAL_HOSTS:
+        return JSONResponse({"detail": f"拒绝非本机 Host: {host}"}, status_code=403)
+    if request.method not in _SAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin is not None:
+            netloc = origin.split("://", 1)[-1].lower()
+            # 同源, 或来源本身就是本机回环(经本机反向代理/IDE 预览访问时 Host 被
+            # 改写成上游地址, 与浏览器 Origin 的端口对不上——但仍是本机页面)
+            trusted = netloc == host.lower() or _hostname(netloc) in _LOCAL_HOSTS - {"testserver"}
+        else:
+            trusted = request.headers.get("sec-fetch-site") != "cross-site"
+        if not trusted:
+            return JSONResponse({"detail": "拒绝跨站请求"}, status_code=403)
+    return await call_next(request)
+
+
 app.mount("/media", StaticFiles(directory=str(DL_DIR)), name="media")
 app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
 
@@ -85,6 +126,7 @@ def run_job(name: str, fn, *args, **kwargs) -> str:
             if j["name"].split(":")[0].split("-")[0] == fam:
                 raise JobBusy(j["name"])
         JOBS[jid] = {"name": name, "status": "running", "log": [], "ts": time.time()}
+        _save_running()
     _prune_jobs()
 
     def worker():
@@ -93,17 +135,50 @@ def run_job(name: str, fn, *args, **kwargs) -> str:
             with JOBS_LOCK:
                 JOBS[jid].update(status="done", result=json.loads(
                     json.dumps(result, ensure_ascii=False, default=str)))
+                _save_running()
             _notify(f"{name} 完成", _job_brief(result))
             _jobs_log(name, "done", _job_brief(result))
         except Exception as e:
             log.exception("job %s failed", name)
             with JOBS_LOCK:
                 JOBS[jid].update(status="error", result=str(e)[:500])
+                _save_running()
             _notify(f"{name} 失败", str(e)[:80])
             _jobs_log(name, "error", str(e)[:120])
 
     threading.Thread(target=worker, daemon=True).start()
     return jid
+
+
+def _save_running():
+    """在跑任务清单落盘(调用方持 JOBS_LOCK)。任务本身在内存线程里, 进程一死就没了——
+    留这份清单是为了重启后能说清"上次死的时候什么在跑", 而不是悄无声息。"""
+    try:
+        (DATA_DIR / "jobs_running.json").write_text(json.dumps(
+            [{"name": j["name"], "ts": int(j["ts"])} for j in JOBS.values()
+             if j["status"] == "running"], ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _report_interrupted() -> list[str]:
+    """启动时: 上次进程退出时仍在跑的任务记进任务历史(interrupted)并通知。"""
+    p = DATA_DIR / "jobs_running.json"
+    try:
+        left = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    names = [str(j.get("name")) for j in left if isinstance(j, dict)]
+    for n in names:
+        _jobs_log(n, "interrupted", "服务重启时该任务仍在跑, 已中断(条目状态由启动调和接管)")
+    if names:
+        log.warning("上次退出时被中断的任务: %s", names)
+        _notify("任务被中断", f"上次退出时 {len(names)} 个任务未跑完: {', '.join(names)[:60]}")
+    try:
+        p.write_text("[]", encoding="utf-8")
+    except OSError:
+        pass
+    return names
 
 
 def _run_or_409(name: str, fn, *args, **kwargs) -> str:
@@ -326,30 +401,43 @@ def api_progress():
     return {"progress": progress.snapshot()}
 
 
+def _decorate(r: dict) -> dict:
+    """库行 → API 条目: 解 JSON 字段、补生效版权、补可预览 URL。"""
+    default_cr = int(C.get_setting(cfg, "default_copyright", 2) or 2)
+    try:
+        r["tags"] = json.loads(r.get("tags") or "[]")
+    except Exception:
+        r["tags"] = []
+    if not r.get("copyright"):
+        r["copyright"] = default_cr   # 空值=跟随全局默认,前端显示生效值
+    try:
+        r["stats"] = json.loads(r.get("stats") or "{}")
+    except Exception:
+        r["stats"] = {}
+    # 转可预览 URL: data/ 内走 /media 静态目录; download_dir 指到 data/ 外时
+    # relative_to 失败——回退到条目作用域的文件端点, 任意位置都能预览
+    for k, kind in (("file_path", "video"), ("cover_path", "cover"),
+                    ("cover_portrait_path", "portrait")):
+        p = r.get(k) or ""
+        url = ""
+        if p:
+            try:
+                url = "/media/" + Path(p).relative_to(DL_DIR).as_posix()
+            except ValueError:
+                url = f"/api/items/{r['id']}/file?kind={kind}"
+            if kind != "video":     # 封面原地改写同名文件, 带版本参数防浏览器缓存旧图
+                url += ("&" if "?" in url else "?") + f"v={r.get('updated_at') or 0}"
+        r[k + "_url"] = url
+    return r
+
+
 @app.get("/api/items")
 def items(status: str | None = None, line: str | None = None,
-          limit: int = 100, offset: int = 0):
-    rows = db.list_items(status=status, line=line, limit=limit, offset=offset)
-    default_cr = int(C.get_setting(cfg, "default_copyright", 2) or 2)
-    for r in rows:
-        try:
-            r["tags"] = json.loads(r.get("tags") or "[]")
-        except Exception:
-            r["tags"] = []
-        if not r.get("copyright"):
-            r["copyright"] = default_cr   # 空值=跟随全局默认,前端显示生效值
-        # 转可预览 URL: data/ 内走 /media 静态目录; download_dir 指到 data/ 外时
-        # relative_to 失败——回退到条目作用域的文件端点, 任意位置都能预览
-        for k, kind in (("file_path", "video"), ("cover_path", "cover")):
-            p = r.get(k) or ""
-            url = ""
-            if p:
-                try:
-                    url = "/media/" + Path(p).relative_to(DL_DIR).as_posix()
-                except ValueError:
-                    url = f"/api/items/{r['id']}/file?kind={kind}"
-            r[k + "_url"] = url
-    return {"items": rows}
+          limit: int = 100, offset: int = 0, q: str | None = None):
+    rows = db.list_items(status=status, line=line, limit=limit, offset=offset, q=q)
+    total = db.count_items(status=status, line=line, q=q)
+    rows = [_decorate(r) for r in rows]
+    return {"items": rows, "total": total}
 
 
 @app.get("/api/items/{item_id}/file")
@@ -358,7 +446,8 @@ def item_file(item_id: int, kind: str = "video"):
     it = db.get(item_id)
     if not it:
         raise HTTPException(404, "条目不存在")
-    p = it.get("cover_path" if kind == "cover" else "file_path") or ""
+    p = it.get({"cover": "cover_path", "portrait": "cover_portrait_path"}
+               .get(kind, "file_path")) or ""
     fp = Path(p)
     if not p or not fp.is_file():
         raise HTTPException(404, "文件不存在")
@@ -470,13 +559,96 @@ def retry(item_id: int):
         raise HTTPException(404)
     if item["status"] != "failed":
         raise HTTPException(400, f"status={item['status']} 仅失败条目可重试")
-    # 失败重试：文件在 → 回 ready；文件没了(被清) → 回 new 并清 archive 允许重下
+    back = _retry_one(item)
+    return {"ok": True, "status": back}
+
+
+def _retry_one(item: dict) -> str:
+    """失败条目回队: 文件在 → ready; 文件没了 → new 并清 archive 允许重下。"""
     back = ("ready" if item.get("file_path")
             and Path(item["file_path"]).exists() else "new")
     if back == "new":
         _remove_archive_entry(item.get("platform") or "", item.get("source_id") or "")
-    db.set_status(item_id, back)
-    return {"ok": True, "status": back}
+    db.update(item["id"], status=back, fail_reason="", retries=0)
+    return back
+
+
+@app.post("/api/items/bulk")
+def bulk(body: dict = Body(...)):
+    """批量操作。action: retry(失败→回队) | unskip(已跳过→待下载) | skip(跳过并删文件)。
+    范围二选一: ids=[...] 显式点名; 或 filter={line?, q?} 作用于该动作对应状态的全部匹配条目。
+    skip 会删本地文件, 只接受 ids, 不接受 filter。"""
+    action = body.get("action")
+    need = {"retry": "failed", "unskip": "skipped", "skip": None}
+    if action not in need:
+        raise HTTPException(400, f"未知 action: {action!r}")
+    ids = body.get("ids")
+    if ids is not None:
+        if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+            raise HTTPException(400, "ids 须为整数数组")
+        rows = [it for i in ids[:5000] if (it := db.get(i))]
+    else:
+        if action == "skip":
+            raise HTTPException(400, "skip 会删本地文件, 必须用 ids 显式点名")
+        f = body.get("filter")
+        if not isinstance(f, dict):
+            raise HTTPException(400, "需要 ids 或 filter")
+        rows = db.list_items(status=need[action], line=f.get("line") or None,
+                             q=f.get("q") or None, limit=10 ** 6)
+    done, skipped = [], []
+    for it in rows:
+        st = it["status"]
+        if (need[action] and st != need[action]) or _item_busy(it["id"]) \
+                or (action == "skip" and st == "published"):
+            skipped.append(it["id"])
+            continue
+        if action == "retry":
+            _retry_one(it)
+        elif action == "unskip":
+            _remove_archive_entry(it.get("platform") or "", it.get("source_id") or "")
+            db.unskip(it["id"])
+        else:
+            db.set_status(it["id"], "skipped")
+            uploader._delete_files(it)
+        done.append(it["id"])
+    return {"ok": True, "action": action, "done": len(done), "skipped": len(skipped),
+            "ids": done[:200]}
+
+
+@app.post("/api/items/{item_id}/cover")
+async def set_cover(item_id: int, request: Request, mode: str = "llm",
+                    main: str = "", sub: str = ""):
+    """改封面(横版+竖版一起重出)。mode: text(用 main/sub 压字) | llm(LLM 重写钩子字)
+    | plain(去字) | frame(从视频换一帧) | upload(请求体=图片字节, 原样当封面)。
+    参数走 query; 仅 upload 读请求体。"""
+    item = db.get(item_id)
+    if not item:
+        raise HTTPException(404, "条目不存在")
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目正在处理中，等任务结束再改封面")
+    image = None
+    if mode == "upload":
+        image = await request.body()
+        if len(image) > 20 << 20:
+            raise HTTPException(413, "图片超过 20MB")
+    from starlette.concurrency import run_in_threadpool
+    try:
+        out = await run_in_threadpool(downloader.rebuild_covers, item, cfg,
+                                      mode, main, sub, image)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    txt = out.pop("text", None)
+    db.update(item_id, **out)
+    fresh = _decorate(db.get(item_id))
+    return {"ok": True, "text": txt, "updated_at": fresh["updated_at"],
+            "cover_path_url": fresh["cover_path_url"],
+            "cover_portrait_path_url": fresh["cover_portrait_path_url"]}
+
+
+@app.get("/api/items/{item_id}/attempts")
+def item_attempts(item_id: int):
+    """该条目的平台投递尝试历史(新→旧)。"""
+    return {"attempts": db.attempts(item_id)}
 
 
 @app.post("/api/items/{item_id}/regen")
@@ -578,14 +750,16 @@ def download_one(item_id: int):
 @app.post("/api/import")
 def import_local(body: dict = Body(...)):
     """导入本地视频文件进流水线(复制进 download_dir/<id>/, 默认自制版权)。
-    process=true 时异步接字幕+元数据→ready, 返回 job_id; 否则停在 new。"""
+    process=true 时异步接字幕+元数据→ready, 返回 job_id; 否则停在 new。
+    cover=封面图绝对路径(可空: 自动找视频同目录同名图片, 再没有按内容线封面策略)。"""
     path = str(body.get("path") or "").strip()
     if not path:
         raise HTTPException(400, "path 必填(本机绝对路径)")
     line = str(body.get("line") or "local").strip()
     try:
         r = downloader.import_local_file(path, cfg, db, line=line,
-                                         title=str(body.get("title") or ""))
+                                         title=str(body.get("title") or ""),
+                                         cover=str(body.get("cover") or "").strip())
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -800,7 +974,8 @@ SETTINGS_SCHEMA = {
         "stale_days": int, "publish_slot_gap_h": int,
         "precheck_threshold": float, "precheck_autoskip": float,
         "submit_api": str, "tencent_content_label": str,
-        "cover_hook_text": bool,
+        "cover_hook_text": bool, "cover_strict": bool,
+        "cover_line_policy": dict,          # {线slug: auto|plain|manual}
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
     "missions": {"enabled": bool, "match": dict},
@@ -900,6 +1075,13 @@ def put_settings(body: dict = Body(...)):
                         cur.update({kk: v[kk] for kk in (
                             "enabled", "account", "cover", "offset_min",
                             "headed", "declaration") if kk in v})
+                    elif k == "cover_line_policy":
+                        for pk, pv in v.items():
+                            if pv not in downloader.COVER_POLICIES:
+                                raise HTTPException(
+                                    400, f"cover_line_policy.{pk} 非法: {pv!r}"
+                                         f"(可选 {'/'.join(downloader.COVER_POLICIES)})")
+                            cur[str(pk)] = pv
                     elif sec == "subtitles" and k == "policy":
                         for pk, pv in v.items():
                             if pv in ("always", "auto", "subs_only", "never"):
@@ -1010,17 +1192,19 @@ def _prune_stale_new(max_age_days: int = 0):
 def _backup_db():
     """每日一份 DB 快照到 data/backups/，保留最近7份。"""
     try:
-        import shutil
         src = Path(C.abs_path(cfg, C.get_setting(cfg, "db_file", "data/pipeline.db")))
         dst_dir = src.parent / "backups"
         dst_dir.mkdir(exist_ok=True)
         dst = dst_dir / f"pipeline-{time.strftime('%Y%m%d')}.db"
         if not dst.exists():
-            shutil.copy2(src, dst)
+            tmp = dst.with_suffix(".tmp")
+            tmp.unlink(missing_ok=True)
+            db.backup(str(tmp))             # sqlite 在线备份: 拷文件可能拷到半页
+            tmp.replace(dst)
         for old in sorted(dst_dir.glob("pipeline-*.db"))[:-7]:
             old.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except (OSError, sqlite3.Error):
+        log.exception("db backup failed")
 
 
 def _reconcile():
@@ -1072,6 +1256,7 @@ def serve(host="127.0.0.1", port=8600):
             f"拒绝监听 {host}: API 无鉴权, 仅允许 {sorted(loopback)}。"
             "确需远程请自加鉴权反代, 或 VIDEOHUB_ALLOW_REMOTE=1 自担风险")
     _backup_db()
+    _report_interrupted()
     _reconcile()
     threading.Thread(target=_scheduler, daemon=True).start()
     uvicorn.run(app, host=host, port=port)

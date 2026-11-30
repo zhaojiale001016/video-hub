@@ -200,28 +200,11 @@ def download_item(item: dict, cfg: dict) -> dict:
         # 片头纯黑段: 不止封面黑, 快手等平台播放器直接显首帧。默认剪掉
         if C.get_setting(cfg, "trim_black_intro", True) is not False:
             trim_leading_black(files["file_path"])
-        # 源缩略图质量门: 过暗(首帧黑屏类)/低分辨率 → 弃用换 AI 封面兜底
-        if files["cover_path"]:
-            lum = _frame_luminance(Path(files["cover_path"]))
-            w = _cover_width(Path(files["cover_path"]))
-            if 0 <= lum < 20 or (0 < w < 480):
-                log.info("源缩略图不合格(lum=%.0f w=%d), 改用 AI 封面兜底: %s",
-                         lum, w, files["cover_path"])
-                files["cover_path"] = ""
-        ai_cover = False
-        if not files["cover_path"]:
-            alt = _ai_cover(files["file_path"], item, cfg, item_dir)
-            if alt:
-                files["cover_path"] = alt
-                ai_cover = True
-        # AI 封面自带钩子字; 源封面仅在 cover_hook_text 开启时压中文标题
-        if (files["cover_path"] and not ai_cover
-                and C.get_setting(cfg, "cover_hook_text", False)):
-            _apply_hook_text(files["cover_path"], item, cfg)
-    if files["cover_path"]:
-        pc = _make_portrait_cover(files["cover_path"], item_dir)
-        if pc:
-            files["cover_portrait_path"] = pc
+        # 封面总装: 源缩略图优先(过质量门) → 抽帧兜底 → 竖版 → 横竖各自压字
+        covers = build_covers(files["file_path"], item, cfg, item_dir,
+                              src_cover=files["cover_path"])
+        files["cover_path"] = ""
+        files.update(covers)
     subs = sorted(glob.glob(str(item_dir / "video.*.srt")) +
                   glob.glob(str(item_dir / "video.*.vtt")))
     if subs:
@@ -352,22 +335,30 @@ def _fit_font(text: str, start: int, max_w: int):
     return _font(14), 14
 
 
-def _overlay_cover_text(img_path: Path, txt: dict) -> bool:
-    """底部渐变遮罩+黄主标题/白副题压字(热门封面风格)。成功改写原图返回True。"""
+def _overlay_cover_text(img_path: Path, txt: dict,
+                        band: tuple[int, int] | None = None) -> bool:
+    """黄主标题/白副题压字(热门封面风格)。成功改写原图返回True。
+    band=None: 压在底部 34% 并垫渐变遮罩; band=(y0,y1): 压进该留白带
+    (竖版封面的模糊顶栏, 不挡画面, 字号放大)。"""
     try:
         from PIL import Image, ImageDraw
         from .subtitle import _font
         im = Image.open(img_path).convert("RGBA")
         w, h = im.size
-        bar_h = int(h * 0.34)
-        mask = Image.new("RGBA", (w, bar_h), (0, 0, 0, 0))
-        md = ImageDraw.Draw(mask)
-        for y in range(bar_h):          # 底部渐深遮罩保证文字可读
-            md.line([(0, y), (w, y)],
-                    fill=(0, 0, 0, int(175 * (y / bar_h) ** 1.5)))
-        im.alpha_composite(mask, (0, h - bar_h))
+        if band:
+            y0, bar_h = band[0], band[1] - band[0]
+            start = min(int(w * 0.14), int(bar_h * 0.45))
+        else:
+            bar_h = int(h * 0.34)
+            y0, start = h - bar_h, int(w * 0.085)
+            mask = Image.new("RGBA", (w, bar_h), (0, 0, 0, 0))
+            md = ImageDraw.Draw(mask)
+            for y in range(bar_h):          # 底部渐深遮罩保证文字可读
+                md.line([(0, y), (w, y)],
+                        fill=(0, 0, 0, int(175 * (y / bar_h) ** 1.5)))
+            im.alpha_composite(mask, (0, y0))
         max_tw = int(w * 0.92)
-        f_main, ms = _fit_font(txt["main"], int(w * 0.085), max_tw)
+        f_main, ms = _fit_font(txt["main"], start, max_tw)
         sub = txt.get("sub") or ""
         if sub:
             f_sub, ss = _fit_font(sub, int(ms * 0.55), max_tw)
@@ -375,7 +366,7 @@ def _overlay_cover_text(img_path: Path, txt: dict) -> bool:
             f_sub, ss = _font(int(ms * 0.5)), int(ms * 0.5)
         d = ImageDraw.Draw(im)
         block_h = int(ms * 1.15) + (int(ss * 1.3) if sub else 0)
-        y = h - bar_h + max(0, (bar_h - block_h) // 2) + int(ms * 0.08)
+        y = y0 + max(0, (bar_h - block_h) // 2) + int(ms * 0.08)
         mw = d.textlength(txt["main"], font=f_main)
         d.text(((w - mw) / 2, y), txt["main"], font=f_main,
                fill=(255, 213, 0, 255), stroke_width=max(2, ms // 9),
@@ -402,42 +393,162 @@ def _cover_width(p: Path) -> int:
         return 0
 
 
-def _apply_hook_text(cover_path: str, item: dict, cfg: dict) -> str:
-    """settings.cover_hook_text 开启时给源封面压中文钩子(LLM 爆款文案)。
-    LLM 不可用/压字失败保留原封面。返回封面路径。"""
-    txt = _cover_text(item, cfg)
-    if txt and _overlay_cover_text(Path(cover_path), txt):
-        log.info("cover hook text: %s", txt)
-    return cover_path
+_PORTRAIT_W, _PORTRAIT_H = 1080, 1440
 
 
-def _ai_cover(video_path: str, item: dict, cfg: dict, item_dir: Path) -> str:
-    """无源缩略图时的封面兜底: 智能抽帧 + LLM文案压字(AI封面)。
-    LLM不可用/压字失败仍返回裸抽帧; 抽帧也失败返回""。"""
-    dst = item_dir / "video.jpg"
-    frame = _smart_cover(video_path, dst)
-    if not frame:
-        return ""
-    txt = _cover_text(item, cfg)
-    if txt and _overlay_cover_text(Path(frame), txt):
-        log.info("ai cover overlay: %s", txt)
-    return frame
+def _portrait_band(cover_path: str) -> tuple[int, int] | None:
+    """竖版封面里整图上方的模糊留白带 (y0,y1); 留白不足 180px(源图本身偏竖)
+    或读不了尺寸返回 None → 压字退回底部渐变条。"""
+    try:
+        from PIL import Image
+        with Image.open(cover_path) as im:
+            w, h = im.size
+    except Exception:
+        return None
+    top = (_PORTRAIT_H - round(_PORTRAIT_W * h / w)) // 2
+    return (0, top) if top >= 180 else None
 
 
 def _make_portrait_cover(cover_path: str, item_dir: Path) -> str:
-    """从横版封面中心裁 3:4 竖版(视频号个人主页卡/抖音竖位/小红书信息流用)。
-    ffmpeg crop 双向 min() 保证输出恒为 3:4; 失败返回""不阻断主流程。"""
+    """横版封面 → 3:4 竖版(视频号个人主页卡/抖音竖位/快手/小红书信息流用)。
+    整图等宽居中 + 自身放大模糊压暗作背景: 主体一律不裁(中心裁会把偏置的
+    人脸/物体切掉); 源图比 3:4 更竖时等价于上下居中裁。输出恒为 1080x1440;
+    失败退回中心裁, 再失败返回""不阻断主流程。"""
     dst = item_dir / "cover_portrait.jpg"
-    try:
-        r = subprocess.run(
-            ["ffmpeg", "-y", "-i", cover_path,
-             "-vf", "crop='min(iw,ih*3/4)':'min(ih,iw*4/3)',scale=1080:-2",
-             "-q:v", "3", str(dst)], capture_output=True)
-        if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
-            return str(dst)
-    except Exception:
-        pass
+    W, H = _PORTRAIT_W, _PORTRAIT_H
+    fit = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,"
+           f"crop={W}:{H},gblur=sigma=28,colorchannelmixer=rr=.7:gg=.7:bb=.7[bg];"
+           f"[b]scale={W}:-2[fg];[bg][fg]overlay=0:(H-h)/2")
+    crop = ["-vf", f"crop='min(iw,ih*3/4)':'min(ih,iw*4/3)',scale={W}:{H}"]
+    for flt in (["-filter_complex", fit], crop):
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-i", cover_path, *flt, "-frames:v", "1",
+                 "-q:v", "3", str(dst)], capture_output=True)
+            if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+                return str(dst)
+        except Exception:
+            pass
     return ""
+
+
+COVER_POLICIES = ("auto", "plain", "manual")
+
+
+def cover_policy(cfg: dict, line: str | None) -> str:
+    """内容线的封面策略 settings.cover_line_policy = {线slug: 策略}, 未配=auto。
+    auto   = 源缩略图优先/抽帧兜底, 并压 LLM 钩子字(现行默认);
+    plain  = 同上取图, 但一律不压字;
+    manual = 不自动抽帧也不压字: 有源图/自带封面就原样用, 没有就留空等人工在
+             封面面板上传——发布时没封面会被拦下而不是悄悄抽一帧顶上。"""
+    pol = (C.get_setting(cfg, "cover_line_policy") or {})
+    v = pol.get(line or "") if isinstance(pol, dict) else None
+    return v if v in COVER_POLICIES else "auto"
+
+
+def build_covers(video_path: str, item: dict, cfg: dict, item_dir: Path,
+                 src_cover: str = "", as_is: bool = False) -> dict:
+    """封面总装, 返回 {cover_path, cover_portrait_path}(产不出的键不含)。
+    底图: 源缩略图(过暗/宽<480 弃用) → 智能抽帧兜底;
+    竖版: 从无字底图出(整图+模糊底), 再横竖各自压 LLM 钩子字——横版压底部,
+    竖版压顶部留白带(先压字再出竖版会把字裁断/缩小)。
+    抽帧底图必压字; 源缩略图按 settings.cover_hook_text(默认开)。
+    LLM 不可用/压字失败保留无字图; 压字前无字底图另存 cover_src.jpg 备查。
+    as_is=True: src_cover 是用户自己给的封面(本地导入自带/同名图)——不过质量门、
+    不压字, 原样用。内容线策略见 cover_policy()。"""
+    policy = cover_policy(cfg, item.get("line"))
+    base, framed = src_cover, False
+    if base and as_is:
+        return _dress(base, item_dir, None)
+    if base:
+        lum, w = _frame_luminance(Path(base)), _cover_width(Path(base))
+        if 0 <= lum < 20 or (0 < w < 480):
+            log.info("源缩略图不合格(lum=%.0f w=%d), 改抽帧兜底: %s", lum, w, base)
+            base = ""
+    if not base and policy != "manual":
+        base = _smart_cover(video_path, item_dir / "video.jpg")
+        framed = True
+    if not base:
+        return {}
+    txt = None
+    if policy == "auto" and (
+            framed or C.get_setting(cfg, "cover_hook_text", True) is not False):
+        txt = _cover_text(item, cfg)
+    return _dress(base, item_dir, txt)
+
+
+def _dress(base: str, item_dir: Path, txt: dict | None) -> dict:
+    """无字底图 base → 出竖版 → 横竖各自压字(txt 为空则都不压)。"""
+    out = {"cover_path": base}
+    pc = _make_portrait_cover(base, item_dir)
+    if txt:
+        try:
+            shutil.copy2(base, item_dir / "cover_src.jpg")
+        except OSError:
+            pass
+        band = _portrait_band(base)
+        if _overlay_cover_text(Path(base), txt):
+            log.info("cover hook text: %s", txt)
+        if pc:
+            _overlay_cover_text(Path(pc), txt, band=band)
+    if pc:
+        out["cover_portrait_path"] = pc
+    return out
+
+
+def rebuild_covers(item: dict, cfg: dict, mode: str = "llm", main: str = "",
+                   sub: str = "", image: bytes | None = None) -> dict:
+    """人工改封面(管理台抽屉用), 返回 {cover_path, cover_portrait_path}。
+    mode: text=用给定 main/sub 压字 | llm=LLM 重写钩子字 | plain=不压字
+          | frame=从视频重新抽一帧当底图(再 LLM 压字) | upload=image 字节当底图(不压字, 原样用)。
+    底图恒取无字版(cover_src.jpg 优先), 所以可反复改字不会叠字。"""
+    fp = item.get("file_path") or ""
+    item_dir = Path(fp).parent if fp else Path(item.get("cover_path") or "").parent
+    if not (fp or item.get("cover_path")) or not item_dir.is_dir():
+        raise ValueError("该条目没有本地文件目录, 无法改封面")
+    base, src = item_dir / "video.jpg", item_dir / "cover_src.jpg"
+    if mode == "upload":
+        from io import BytesIO
+        from PIL import Image
+        try:
+            im = Image.open(BytesIO(image or b""))
+            im.load()
+        except Exception:
+            raise ValueError("上传的不是可识别的图片")
+        if im.size[0] < 480:
+            raise ValueError(f"图片太小(宽 {im.size[0]}px), 至少 480px")
+        im.convert("RGB").save(base, "JPEG", quality=92)
+        src.unlink(missing_ok=True)
+    elif mode == "frame":
+        if not (fp and Path(fp).exists()):
+            raise ValueError("视频文件不在了, 无法抽帧")
+        if not _smart_cover(fp, base):
+            raise ValueError("抽帧失败")
+        src.unlink(missing_ok=True)
+    elif src.exists():
+        shutil.copy2(src, base)             # 回到无字底图再压, 不叠字
+    elif not base.exists():
+        cur = Path(item.get("cover_path") or "")
+        if not cur.is_file():
+            raise ValueError("没有可用的封面底图, 先用「换一帧」或上传")
+        base = cur
+    if mode == "text":
+        main = (main or "").strip()[:10]
+        if not main:
+            raise ValueError("主标题不能为空(不要字请用「去字」)")
+        txt = {"main": main, "sub": (sub or "").strip()[:16]}
+    elif mode in ("llm", "frame"):
+        txt = _cover_text(item, cfg)
+        if mode == "llm" and not txt:
+            raise ValueError("LLM 不可用或没写出文案")
+    elif mode in ("plain", "upload"):
+        txt = None
+    else:
+        raise ValueError(f"未知 mode: {mode}")
+    out = _dress(str(base), item_dir, txt)
+    if txt:
+        out["text"] = txt
+    return out
 
 
 def cleanup_stale(cfg: dict, db: DB, days: int = 7) -> dict:
@@ -485,6 +596,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             items = _interleave_by_line(items)
     cap = int(C.get_setting(cfg, "daily_download_limit", 0) or 0)
     results = []
+    net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
     for idx, item in enumerate(items, 1):
         if cap > 0 and not ignore_cap and db.downloaded_today() >= cap:
             msg = f"今日下载额度用完 {db.downloaded_today()}/{cap}，剩余明天自动续跑"
@@ -531,17 +643,41 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             db.set_status(item["id"], "ready")
             msg = f"#{item['id']} 完成 → {meta['title'][:45]}"
             results.append({"id": item["id"], "ok": True, "title": meta["title"]})
+            net_streak = 0
+            if item.get("retries"):
+                db.update(item["id"], retries=0)
         except Exception as e:
-            db.set_status(item["id"], "failed",
-                          fail_reason=errfmt.summarize(e, 300))
-            msg = f"#{item['id']} 失败: {str(e)[:120]}"
+            reason = errfmt.summarize(e, 300)
+            tries = int(item.get("retries") or 0) + 1
+            if errfmt.is_transient(e) and tries < _MAX_NET_RETRIES:
+                # 网络抖动/断网: 状态不动(new/downloaded), 下轮自动再试——
+                # 一次断网不该把整队打成 failed(实测曾一口气判死 391 条)
+                net_streak += 1
+                db.update(item["id"], retries=tries,
+                          fail_reason=f"网络问题待重试({tries}/{_MAX_NET_RETRIES}): {reason}"[:300])
+                msg = f"#{item['id']} 网络错误, 留队待重试({tries}/{_MAX_NET_RETRIES})"
+            else:
+                net_streak = 0
+                db.set_status(item["id"], "failed", fail_reason=reason)
+                msg = f"#{item['id']} 失败: {str(e)[:120]}"
             results.append({"id": item["id"], "ok": False, "error": str(e)[:300]})
         finally:
             from . import progress as prog
             prog.clear(item["id"])
         if progress:
             progress(msg)
+        if net_streak >= _NET_BREAK:
+            msg = f"连续 {net_streak} 条网络错误, 判定网络不通, 本轮中止(条目留队, 网络恢复后自动续跑)"
+            log.warning("download: %s", msg)
+            results.append({"id": None, "ok": False, "error": msg})
+            if progress:
+                progress(msg)
+            break
     return results
+
+
+_NET_BREAK = 3          # 连续 N 条网络类失败 → 熔断本轮
+_MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(防"看着像网络"的坏稿永久堵队头)
 
 def _interleave_by_line(items: list[dict]) -> list[dict]:
     """内容线轮转混排: 每线轮流取一条(a,b,c,a,b,c…), 任一线耗尽自然让位。
@@ -596,9 +732,39 @@ def _local_fingerprint(p: Path) -> str:
     return h.hexdigest()[:12]
 
 
+_COVER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _sidecar_cover(video: Path) -> Path | None:
+    """视频同目录的同名图片(abc.mp4 ↔ abc.jpg/png/webp), 没有返回 None。"""
+    for f in sorted(video.parent.glob(glob.escape(video.stem) + ".*")):
+        if f.suffix.lower() in _COVER_EXTS and f.is_file():
+            return f
+    return None
+
+
+def _adopt_cover(src: Path, item_dir: Path) -> str:
+    """用户给的封面图 → item_dir/video.jpg(统一转 JPEG, B站不认 webp)。
+    不是图片/太小抛 ValueError。"""
+    from PIL import Image
+    try:
+        im = Image.open(src)
+        im.load()
+    except Exception:
+        raise ValueError(f"封面不是可识别的图片: {src}")
+    if im.size[0] < 480:
+        raise ValueError(f"封面太小(宽 {im.size[0]}px), 至少 480px: {src}")
+    dst = item_dir / "video.jpg"
+    im.convert("RGB").save(dst, "JPEG", quality=92)
+    return str(dst)
+
+
 def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
-                      title: str = "", source_name: str = "本地导入") -> dict:
-    """把本地视频文件收进流水线: 复制进 download_dir/<id>/ 约定布局 + ffmpeg 抽封面。
+                      title: str = "", source_name: str = "本地导入",
+                      cover: str = "") -> dict:
+    """把本地视频文件收进流水线: 复制进 download_dir/<id>/ 约定布局 + 封面。
+    封面: cover 显式指定 → 否则视频同目录同名图片 → 都没有按内容线策略
+    (auto/plain 抽帧, manual 留空)。自带封面原样使用不压字。
     入库 status=new 但 file_path 已就位——process_new_items 会跳过下载直接
     字幕+元数据→ready。source_id=内容指纹, 同内容重复导入被唯一键挡住。"""
     import re
@@ -609,6 +775,15 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
         raise ValueError(f"不支持的类型 {p.suffix}(支持: {', '.join(sorted(LOCAL_EXTS))})")
     if line and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", line):
         raise ValueError("line 须为小写字母/数字/_/- 的内容线名, ≤20字符")
+    own = None                              # 入库前先验封面: 坏封面不留半截条目
+    if cover:
+        own = Path(cover).expanduser().resolve()
+        if not own.is_file():
+            raise ValueError(f"封面文件不存在: {own}")
+        if own.suffix.lower() not in _COVER_EXTS:
+            raise ValueError(f"封面须为 {'/'.join(_COVER_EXTS)}")
+    else:
+        own = _sidecar_cover(p)
     sid = "local-" + _local_fingerprint(p)
     item_id = db.insert_item({
         "source_name": source_name, "line": line or "local", "platform": "local",
@@ -625,11 +800,19 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
     files = {"file_path": str(dst), "copyright": 1}   # 本地文件无出处→默认自制, 可抽屉改
     if C.get_setting(cfg, "trim_black_intro", True) is not False:
         trim_leading_black(str(dst))            # 片头纯黑→平台首帧兜底全黑, 先剪掉
-    cover = _ai_cover(str(dst), {"orig_title": title or p.stem}, cfg, item_dir)
-    if cover:
-        files["cover_path"] = cover
-        pc = _make_portrait_cover(cover, item_dir)
-        if pc:
-            files["cover_portrait_path"] = pc
+    it = {"orig_title": title or p.stem, "line": line or "local"}
+    src_cover = ""
+    if own:
+        try:
+            src_cover = _adopt_cover(own, item_dir)
+        except ValueError as e:
+            if cover:                       # 显式指定的封面坏了: 整条回滚, 让用户知道
+                shutil.rmtree(item_dir, ignore_errors=True)
+                db.delete(item_id)
+                raise
+            log.warning("同名封面不可用, 改走默认封面流程: %s", e)
+    files.update(build_covers(str(dst), it, cfg, item_dir,
+                              src_cover=src_cover, as_is=bool(src_cover)))
     db.update(item_id, **files)
-    return {"ok": True, "id": item_id, "file_path": str(dst)}
+    return {"ok": True, "id": item_id, "file_path": str(dst),
+            "cover": ("own" if src_cover else "auto") if files.get("cover_path") else "none"}
