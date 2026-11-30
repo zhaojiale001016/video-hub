@@ -263,6 +263,8 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                     and all_selected_done(item, cfg, merged):
                 _delete_files(item)
             return item.get("bvid") or ""
+        if done:  # 已有成功平台(如B站/抖音已发): 保持 published 不回退, 腿失败只记账
+            raise PublishError("本轮重试平台全部失败(已有成功平台, 保持 published)")
         db.set_status(item_id, "failed", fail_reason="多平台投递全部失败")
         raise PublishError("多平台投递全部失败")
     cr = effective_copyright(item, cfg)

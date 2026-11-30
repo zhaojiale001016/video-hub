@@ -168,6 +168,28 @@ def test_publish_survives_crash_between_legs(db, monkeypatch, tmp_path):
     assert db.get(iid)["status"] == "published"
 
 
+def test_failed_sau_retry_keeps_published(db, monkeypatch, tmp_path):
+    """回归: 已有成功腿的 published 条目补投全败, 不得降级回 failed。
+    (#10 实测踩过: B站/抖音已发, 快手+视频号补投全败后条目被标 failed)"""
+    cfg = {"settings": {"precheck_before_download": False, "daily_upload_limit": 99},
+           "extra_platforms": {"kuaishou": {"enabled": True}, "tencent": {"enabled": True}}}
+    (iid,) = _add(db, 1)
+    v = tmp_path / "v.mp4"; v.write_bytes(b"x")
+    c = tmp_path / "c.jpg"
+    from PIL import Image
+    Image.new("RGB", (640, 360), (200, 200, 200)).save(c)
+    db.update(iid, status="published", title="标题", file_path=str(v), cover_path=str(c),
+              pub_platforms=json.dumps(["kuaishou", "tencent"]),
+              extra_pub=json.dumps({"kuaishou": {"ok": True, "name": "快手"}}))
+    monkeypatch.setattr(multipub, "logged_in", lambda c, p: True)
+    monkeypatch.setattr(multipub, "publish_to",
+                        lambda p, item, cfg, timeout=1800:
+                        {"platform": p, "name": p, "ok": False, "msg": "卡死"})
+    with pytest.raises(uploader.PublishError, match="保持 published"):
+        uploader.publish(iid, cfg, db)
+    assert db.get(iid)["status"] == "published"
+
+
 # ---------- 迁移 / 备份 / 搜索 ----------
 
 def test_migrations_upgrade_legacy_db(tmp_path):
