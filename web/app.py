@@ -993,6 +993,7 @@ SETTINGS_SCHEMA = {
         "submit_api": str, "tencent_content_label": str,
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}
+        "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
     "missions": {"enabled": bool, "match": dict},
