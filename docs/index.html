@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>video-hub · 本地跑的多平台视频搬运流水线</title>
-<meta name="description" content="开源、本地私有的视频搬运流水线：YouTube / 抖音 / 本地文件 → 下载 → 字幕翻译烧录 → TTS 中文配音 → LLM 中文元数据 → 审核 → B站/快手/抖音/视频号等 12 平台投递。五层防重，逐平台记账，agent 四种方式接管。">
+<meta name="description" content="开源、本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件 → 下载 → 字幕配音 → 素材资产库/全文检索 → AI 二创剪辑 → 审核 → B站/快手/抖音/视频号等 12 平台逐腿投递 → 数据回流反哺选题。agent 四种方式接管。">
 <meta property="og:title" content="video-hub · 本地跑的多平台视频搬运流水线">
 <meta property="og:description" content="订阅源进，各平台稿件出。一条显式、可干预、可补投的视频流水线，全部跑在你自己的机器上。">
 <meta property="og:type" content="website">
@@ -372,6 +372,7 @@ footer a:hover { color: var(--text); }
     <div class="card"><h3>封面防御</h3><p>设封面失败重试 3 次仍败，则在点「发布」前中止该平台腿（稿件未发出，可重投）。确认后等落账再发；快手发布后到作品列表核验缩略图实际落账。</p></div>
     <div class="card"><h3>分平台参数</h3><p>错峰分钟数、有头模式（人工过风控）、自主声明、账号槽、封面来源（本地 / 平台推荐）都能按平台单独配。</p></div>
     <div class="card"><h3>B站域不阻断</h3><p>B站环节失败只记自己的账，其他平台照常。撞稿、同名、每日限额是条目级——命中才拦全部平台腿。</p></div>
+    <div class="card"><h3>分平台文案</h3><p>同一条稿件可按平台覆盖标题 / 简介 / 标签 / 封面 / 定时，未填字段回退通用版本——B站腿与 sau 各腿统一走 <code>pmeta</code> 生效。条目详情里按平台编辑，一稿多投不必共用一套文案。</p></div>
   </div>
 </div></section>
 
