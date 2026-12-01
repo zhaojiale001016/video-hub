@@ -168,6 +168,14 @@ class DB:
         sql, args = self._filter(status, line, q, origin)
         return self.conn.execute("SELECT COUNT(*) c FROM items" + sql, args).fetchone()["c"]
 
+    def items_with_file_paths(self, status: str | None = None, line: str | None = None,
+                              origin: str | None = None, limit: int = 5000) -> list[dict]:
+        """有 file_path 的资产候选。是否真实存在由上层 Path 判断——DB 里可能有历史悬空路径。"""
+        sql, args = self._filter(status, line, None, origin)
+        sql += " AND file_path != ''"
+        sql = "SELECT * FROM items" + sql + " ORDER BY id DESC LIMIT ?"
+        return [dict(r) for r in self.conn.execute(sql, [*args, limit]).fetchall()]
+
     @staticmethod
     def _filter(status, line, q, origin=None) -> tuple[str, list]:
         sql, args = " WHERE 1=1", []

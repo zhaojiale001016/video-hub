@@ -109,3 +109,13 @@ def test_import_url_dedup(tmp_path, monkeypatch):
     r1 = ingest.import_url("https://x", cfg, db)
     r2 = ingest.import_url("https://x", cfg, db)
     assert r1["ok"] is True and r2["ok"] is False and r2["id"] == r1["id"]
+
+
+def test_items_with_file_paths_filter(tmp_path):
+    db = mkdb(tmp_path)
+    a = db.insert_item({"source_name": "s", "line": "l", "platform": "youtube", "source_id": "a"})
+    b = db.insert_item({"source_name": "s", "line": "l", "platform": "local", "source_id": "b"})
+    db.update(a, file_path="/x/a.mp4")
+    db.update(b, file_path="/x/b.mp4")
+    assert [r["id"] for r in db.items_with_file_paths()] == [b, a]
+    assert [r["id"] for r in db.items_with_file_paths(origin="local")] == [b]

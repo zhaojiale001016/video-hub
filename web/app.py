@@ -499,31 +499,32 @@ def _asset_view(r: dict) -> dict:
 @app.get("/api/library")
 def library(q: str | None = None, line: str | None = None, platform: str | None = None,
             status: str | None = None, origin: str | None = None,
-            limit: int = 60, offset: int = 0):
+            limit: int = 60, offset: int = 0, require_file: bool = True):
     """内容资产库: 全文检索(标题/简介/标签/UP主/字幕)+资产维度筛选。"""
     limit = min(max(1, limit), 200)
     q = (q or "").strip()
+    def meta_ok(r):
+        if line and r.get("line") != line: return False
+        if platform and r.get("platform") != platform: return False
+        if status and r.get("status") not in status.split(","): return False
+        if origin == "local" and r.get("platform") != "local": return False
+        if origin == "feed" and r.get("platform") == "local": return False
+        return True
     if q:
         ids = db.search_item_ids(q, limit=500)
-        rows = [it for i in ids if (it := db.get(i))]
-        def ok(r):
-            if line and r.get("line") != line: return False
-            if platform and r.get("platform") != platform: return False
-            if status and r.get("status") not in status.split(","): return False
-            if origin == "local" and r.get("platform") != "local": return False
-            if origin == "feed" and r.get("platform") == "local": return False
-            return True
-        rows = [r for r in rows if ok(r)]
-        total = len(rows)
-        rows = rows[offset:offset + limit]
+        rows = [_decorate(it) for i in ids if (it := db.get(i))]
+    elif require_file:
+        # 素材库默认只展示真实可剪辑文件; 先取 file_path 候选, _decorate 会把悬空路径清掉
+        rows = [_decorate(r) for r in db.items_with_file_paths(
+            status=status, line=line, origin=origin or None, limit=5000)]
     else:
-        rows = db.list_items(status=status, line=line, limit=limit, offset=offset, origin=origin or None)
-        total = db.count_items(status=status, line=line, origin=origin or None)
-        if platform:
-            rows = [r for r in rows if r.get("platform") == platform]
-            total = len(rows)          # 平台过滤多为小库视图; 精确总量交给前端分页上限即可
-    rows = [_asset_view(_decorate(r)) for r in rows]
-    return {"items": rows, "total": total, "fts": bool(q)}
+        rows = [_decorate(r) for r in db.list_items(
+            status=status, line=line, limit=5000, origin=origin or None)]
+    rows = [r for r in rows if meta_ok(r) and (not require_file or r.get("file_path"))]
+    total = len(rows)
+    rows = rows[offset:offset + limit]
+    rows = [_asset_view(r) for r in rows]
+    return {"items": rows, "total": total, "fts": bool(q), "require_file": require_file}
 
 
 @app.post("/api/items/{item_id}/refresh-asset")
@@ -536,6 +537,14 @@ def refresh_asset(item_id: int):
         raise HTTPException(400, "该条目正在处理中")
     from pipeline import assets
     return assets.refresh_item_asset(db, cfg, item_id)
+
+
+@app.post("/api/assets/refresh")
+def refresh_assets():
+    """后台重建全部历史资产 QA/媒体信息/全文索引。"""
+    from pipeline import assets
+    jid = _run_or_409("assets:refresh", lambda: assets.refresh_all_assets(db, cfg))
+    return {"job_id": jid}
 
 
 @app.get("/api/items/{item_id}")
@@ -1748,6 +1757,21 @@ def _reconcile():
             "stuck_downloaded": stuck}
 
 
+def _bootstrap_assets():
+    """升级后首次启动补建资产索引。只在仍有 file_path 记录缺 media_info 时跑。"""
+    time.sleep(2)
+    try:
+        rows = db.items_with_file_paths(limit=500)
+        if not any(not r.get("media_info") for r in rows):
+            return
+        from pipeline import assets
+        run_job("assets:refresh", lambda: assets.refresh_all_assets(db, cfg))
+    except JobBusy:
+        pass
+    except Exception:
+        log.exception("asset bootstrap failed")
+
+
 def serve(host="127.0.0.1", port=8600):
     """管理台 API 无鉴权, 只允许监听本机回环。
     非本机绑定一律拒绝启动——如需局域网访问请自行加反代鉴权
@@ -1762,5 +1786,6 @@ def serve(host="127.0.0.1", port=8600):
     _backup_db()
     _report_interrupted()
     _reconcile()
+    threading.Thread(target=_bootstrap_assets, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()
     uvicorn.run(app, host=host, port=port)

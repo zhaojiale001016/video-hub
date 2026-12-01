@@ -108,3 +108,19 @@ def refresh_item_asset(db, cfg: dict, item_id: int) -> dict:
     except Exception as e:
         log.warning("refresh asset #%s failed: %s", item_id, e)
         return {"ok": False, "error": str(e)[:200]}
+
+
+def refresh_all_assets(db, cfg: dict, limit: int = 5000) -> dict:
+    """历史资产补建: 对有 file_path 记录的条目统一探测 QA 并重建 FTS。
+    缺文件的旧记录也会写入 exists=false/空 QA, 避免每次启动重复扫描。"""
+    rows = db.items_with_file_paths(limit=limit)
+    out = {"scanned": len(rows), "refreshed": 0, "missing": 0, "errors": 0}
+    for it in rows:
+        if not Path(it.get("file_path") or "").exists():
+            out["missing"] += 1
+        r = refresh_item_asset(db, cfg, it["id"])
+        if r.get("ok"):
+            out["refreshed"] += 1
+        else:
+            out["errors"] += 1
+    return out

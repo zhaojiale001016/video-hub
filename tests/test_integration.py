@@ -654,7 +654,10 @@ def test_library_api_fts_and_asset_shape(app_client):
     db.update(iid, title="东京美食探店", description="拉面", media_info='{"width":1920,"height":1080}',
               qa_report='{"ok":true}', status="ready")
     db.reindex_item(db.get(iid), "今天吃到拉面")
-    r = c.get("/api/library", params={"q": "拉面"})
+    # 默认只展示真实文件资产; 全文检索历史元数据需显式 require_file=false
+    r0 = c.get("/api/library", params={"q": "拉面"})
+    assert r0.status_code == 200 and not any(x["id"] == iid for x in r0.json()["items"])
+    r = c.get("/api/library", params={"q": "拉面", "require_file": "false"})
     assert r.status_code == 200
     rows = r.json()["items"]
     assert any(x["id"] == iid for x in rows)
@@ -731,3 +734,12 @@ def test_extension_manifest_shape():
     assert m["manifest_version"] == 3 and "activeTab" in m["permissions"]
     assert any("127.0.0.1" in x for x in m["host_permissions"])
     assert (root / "extension/chrome/popup.js").exists()
+
+
+def test_refresh_assets_all_endpoint(app_client, monkeypatch):
+    c, db = app_client
+    import web.app as webapp
+    import pipeline.assets as assets_mod
+    monkeypatch.setattr(assets_mod, "refresh_all_assets", lambda db, cfg: {"scanned": 1, "refreshed": 1})
+    r = c.post("/api/assets/refresh")
+    assert r.status_code == 200 and r.json()["job_id"]

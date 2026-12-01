@@ -898,7 +898,9 @@ async function renderLibrary() {
       <label class="field" style="width:150px"><span class="lab">内容线</span><input id="libline" list="linelist" class="input" oninput="loadLibrary()"></label>
       <label class="field" style="width:150px"><span class="lab">来源</span><select id="liborigin" class="select" onchange="loadLibrary()">
         <option value="">全部</option><option value="feed">订阅/链接</option><option value="local">本地/二创</option></select></label>
+      <label class="check" style="padding-bottom:8px"><input type="checkbox" id="libHasFile" checked onchange="loadLibrary()">仅可剪辑素材</label>
       <button class="btn" onclick="loadLibrary()">${ic("refresh")}刷新</button>
+      <button class="btn ghost" title="历史资产补建媒体信息/QA/全文索引" onclick="refreshAssetsAll(this)">重建索引</button>
     </div></div>
     <div class="card"><table class="table"><thead><tr><th></th><th>素材</th><th>内容线</th><th>媒体</th><th>QA</th><th>剪辑</th><th>状态</th><th>操作</th></tr></thead>
       <tbody id="libBody"></tbody></table></div></div>`;
@@ -921,6 +923,7 @@ async function loadLibrary() {
   if ($("libq")?.value.trim()) qs.set("q", $("libq").value.trim());
   if ($("libline")?.value.trim()) qs.set("line", $("libline").value.trim());
   if ($("liborigin")?.value) qs.set("origin", $("liborigin").value);
+  qs.set("require_file", $("libHasFile")?.checked ? "true" : "false");
   try {
     const data = await api("/api/library?" + qs);
     curItems = data.items || [];              // 抽屉复用当前列表做上/下一条
@@ -939,7 +942,7 @@ async function loadLibrary() {
         <td>${it.clip_count ? `<span class="badge vio">${it.clip_count} 条</span>` : '<span class="faint">—</span>'}</td>
         <td><span class="badge ${st[1]}">${st[0]}</span></td>
         <td onclick="event.stopPropagation()"><div class="row" style="gap:4px">
-          <button class="btn sm accent" title="进入 AI 剪辑工坊" onclick="go('studio','${it.id}')">剪辑</button>
+          ${it.file_path ? `<button class="btn sm accent" title="进入 AI 剪辑工坊" onclick="go('studio','${it.id}')">剪辑</button>` : `<button class="btn sm ghost" disabled title="本地文件不存在, 不能剪辑">无文件</button>`}
           <button class="btn sm ghost" title="重新探测媒体信息/QA/索引" onclick="refreshAsset(${it.id},this)">${ic("refresh")}</button>
         </div></td></tr>`;
     }).join("") : `<tr><td colspan="8"><div class="empty">${ic("folder")}没有匹配素材</div></td></tr>`);
@@ -947,6 +950,12 @@ async function loadLibrary() {
 }
 async function refreshAsset(id, btn) {
   await act(btn, async () => { await api(`/api/items/${id}/refresh-asset`, "POST"); toast("资产信息已刷新", "ok"); loadLibrary(); });
+}
+async function refreshAssetsAll(btn) {
+  await act(btn, async () => {
+    const r = await api("/api/assets/refresh", "POST");
+    toast(`索引重建已启动 ${r.job_id}`, "ok"); pollJobs();
+  });
 }
 
 /* ═══ AI 创作工坊 ═══ */
@@ -956,7 +965,7 @@ async function renderStudio(arg) {
     $("view").innerHTML = `<div class="page"><div class="page-h"><div><p>选择一个母素材开始二创。LLM 只能引用真实字幕/场景证据选段, 本地 validator 拒绝越界和重叠, ffmpeg 确定性渲染。</p></div></div>
       <div class="card"><div class="card-h">选择母素材</div><div class="card-b" id="studioPick">加载中…</div></div></div>`;
     try {
-      const d = await api("/api/library?limit=40");
+      const d = await api("/api/library?limit=100&require_file=true");
       $("studioPick").innerHTML = (d.items || []).filter(x => x.file_path).map(it => `<div class="pickrow" onclick="go('studio','${it.id}')">
         ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" class="libcover">` : `<div class="libcover none"></div>`}
         <div class="grow"><b>${esc(it.title || it.orig_title || "未命名")}</b><div class="faint" style="font-size:12px">#${it.id} · ${fmtDur(it.duration)} · ${esc(it.line || "")}</div></div>

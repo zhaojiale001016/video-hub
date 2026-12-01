@@ -29,8 +29,8 @@
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
 - **配音在烧录后**: 链序固定 字幕烧录→配音换音轨, `video_dub.mp4` 必然已带烧录字幕; 重跑时两个守卫都按 stem 判断(video_sub/video_dub 都不再烧), 改任一处必须同步另一处
-- **v3 资产/剪辑/运营底座**: sqlite v6 增 `media_info/qa_report/platform_meta/subtitle_text` + `clips/post_metrics/items_fts`; clips 是母素材子资产不替代 items 状态机, 转发布走 `clips.clip_to_item` 复制成 `platform=local` 新条目后接原处理链。LLM 剪辑计划必须经 `clips.validate_plan` 时间越界/重叠校验, 渲染命令只能由本地 `_ffmpeg_concat_cmd` 确定性生成
-- **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义
+- **v3 资产/剪辑/运营底座**: sqlite v6 增 `media_info/qa_report/platform_meta/subtitle_text` + `clips/post_metrics/items_fts`; clips 是母素材子资产不替代 items 状态机, 转发布走 `clips.clip_to_item` 复制成 `platform=local` 新条目后接原处理链。LLM 剪辑计划必须经 `clips.validate_plan` 时间越界/重叠校验, 渲染命令只能由本地 `_ffmpeg_concat_cmd` 确定性生成; 该命令必须保持分段 input seek(每段 `-ss/-t` 独立输入), 不能退回整片 trim 解码。证据包走 `build_evidence` 文件签名缓存, 不要绕过缓存重复做场景/静音检测
+- **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 批量历史补建走 `assets.refresh_all_assets`/`POST /api/assets/refresh`; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义。素材库默认 `require_file=true` 只展示 Path 真实存在的可剪辑资产, 不能用 DB 悬空 file_path 当作可用
 - **分平台文案**: `items.platform_meta` JSON 只能经 `pmeta.clean` 清洗入库; 投递读取统一走 `pmeta.variant(item, platform)`——B站 biliup 与 sau 腿都必须用它, 不能各自直接读 title/description/tags
 - **RSS/单链接/插件**: `kind: rss` 由 `rss_src.poll` 入库; 任意链接入队走 `POST /api/import-url`/`ingest.import_url`; 浏览器扩展 Origin 只对 `/api/import-url` 放行, 其他写接口不得放宽
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目

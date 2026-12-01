@@ -86,3 +86,21 @@ def test_clip_item_inherits_parent_source_and_delete_preserves_clips(tmp_path):
     assert db.get(new_id)["source_url"] == "https://parent"
     _delete_files(db.get(iid), db)
     assert not (d / "video.mp4").exists() and (d / "clips" / "c.mp4").exists()
+
+
+def test_evidence_cache_reuses_expensive_detection(tmp_path, monkeypatch):
+    src = tmp_path / "v.mp4"; src.write_bytes(b"fake")
+    sub = tmp_path / "v.srt"; sub.write_text("1\n00:00:01,000 --> 00:00:02,000\n你好\n\n", encoding="utf-8")
+    item = {"id": 1, "file_path": str(src), "subtitle_path": str(sub), "duration": 10,
+            "title": "T", "orig_title": "T", "uploader": "u", "line": "test"}
+    monkeypatch.setattr(clips.assets, "probe_media", lambda fp: {"exists": True, "duration": 10, "width": 100, "height": 100})
+    calls = {"scene": 0, "silence": 0}
+    monkeypatch.setattr(clips, "detect_scenes", lambda fp, d: calls.__setitem__("scene", calls["scene"] + 1) or [2.0])
+    monkeypatch.setattr(clips, "detect_silences", lambda fp, d: calls.__setitem__("silence", calls["silence"] + 1) or [])
+    ev1 = clips.build_evidence(item, {})
+    ev2 = clips.build_evidence({**item, "title": "改名"}, {})
+    assert calls == {"scene": 1, "silence": 1}
+    assert ev1.get("cached") is not True and ev2["cached"] is True and ev2["title"] == "改名"
+    src.write_bytes(b"fake-changed")
+    clips.build_evidence(item, {})
+    assert calls["scene"] == 2

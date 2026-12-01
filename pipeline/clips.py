@@ -77,7 +77,7 @@ def detect_scenes(video: str, duration: float, threshold: float = 0.32) -> list[
     try:
         r = subprocess.run([
             "ffmpeg", "-hide_banner", "-i", video,
-            "-vf", f"select='gt(scene,{threshold})',metadata=print",
+            "-vf", f"scale=320:-2,select='gt(scene,{threshold})',metadata=print",
             "-an", "-f", "null", "-"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=min(180, max(20, int(duration / 4))))
@@ -110,29 +110,56 @@ def detect_silences(video: str, duration: float) -> list[dict]:
         return []
 
 
+def _evidence_cache(video: str, subtitle: str = "") -> tuple[Path, dict]:
+    """证据包缓存签名: 视频/字幕的大小+mtime 任一变化即失效。"""
+    def sig(path):
+        try:
+            st = Path(path).stat()
+            return [st.st_size, st.st_mtime_ns]
+        except OSError:
+            return [0, 0]
+    vp = Path(video)
+    return vp.with_suffix(".evidence.json"), {"video": sig(video), "subtitle": sig(subtitle)}
+
+
 def build_evidence(item: dict, cfg: dict | None = None) -> dict:
-    """生成 evidence pack。文件读入内存可控, 不落库; 大视频只采样级检测。"""
+    """生成 evidence pack。场景/静音检测重, 按文件签名缓存; 元数据变化不 invalidate。"""
     fp = item.get("file_path") or ""
     media = assets.probe_media(fp)
     duration = float(media.get("duration") or item.get("duration") or 0)
     if not fp or not Path(fp).exists() or duration <= 0:
         raise ValueError("视频文件不存在或无法探测时长")
-    cues = parse_srt(item.get("subtitle_path") or "")
+    sub = item.get("subtitle_path") or ""
+    cache_p, sig = _evidence_cache(fp, sub)
+    dynamic = {"item_id": item.get("id"),
+               "title": item.get("title") or item.get("orig_title") or "",
+               "uploader": item.get("uploader") or "", "line": item.get("line") or ""}
+    try:
+        cached = json.loads(cache_p.read_text(encoding="utf-8"))
+        if cached.get("signature") == sig and cached.get("evidence"):
+            ev = dict(cached["evidence"]); ev.update(dynamic); ev["cached"] = True
+            return ev
+    except Exception:
+        pass
+    cues = parse_srt(sub)
     scenes = detect_scenes(fp, duration)
     silences = detect_silences(fp, duration)
     spoken = sum(max(0, c["end"] - c["start"]) for c in cues)
     silence_total = sum(max(0, x["end"] - x["start"]) for x in silences)
-    return {
-        "item_id": item.get("id"), "duration": round(duration, 2),
+    ev = {
+        **dynamic, "duration": round(duration, 2),
         "width": media.get("width") or 0, "height": media.get("height") or 0,
-        "title": item.get("title") or item.get("orig_title") or "",
-        "uploader": item.get("uploader") or "", "line": item.get("line") or "",
         "cues": cues, "scenes": scenes, "silences": silences,
         "stats": {"cue_count": len(cues), "scene_count": len(scenes),
                   "speech_ratio": round(min(1, spoken / max(duration, 1)), 3),
                   "silence_ratio": round(min(1, silence_total / max(duration, 1)), 3)},
         "generated_at": int(time.time()),
     }
+    try:
+        cache_p.write_text(json.dumps({"signature": sig, "evidence": ev}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return ev
 
 
 def _compress_cues(cues: list[dict], max_chars: int = 7000) -> str:
@@ -253,12 +280,17 @@ def aspect_filter(src_w: int, src_h: int, aspect: str) -> str:
 
 def _ffmpeg_concat_cmd(src: str, dst: str, segments: list[dict], aspect: str,
                        width: int, height: int, has_audio: bool = True) -> list[str]:
+    """多段拼接命令。每段独立输入seek, 只解码选中窗口;
+    旧 trim 方案会从头解码整部母片, 长视频剪短片时完全不可接受。"""
+    cmd = ["ffmpeg", "-y"]
     parts, labels = [], []
     for i, s in enumerate(segments):
-        parts.append(f"[0:v]trim=start={s['start']:.3f}:end={s['end']:.3f},setpts=PTS-STARTPTS[v{i}]")
+        st, en = float(s["start"]), float(s["end"])
+        cmd += ["-ss", f"{st:.3f}", "-t", f"{max(0.1, en - st):.3f}", "-i", src]
+        parts.append(f"[{i}:v]setpts=PTS-STARTPTS[v{i}]")
         labels.append(f"[v{i}]")
         if has_audio:
-            parts.append(f"[0:a]atrim=start={s['start']:.3f}:end={s['end']:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            parts.append(f"[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
             labels.append(f"[a{i}]")
     if has_audio:
         parts.append("".join(labels) + f"concat=n={len(segments)}:v=1:a=1[vc][ac]")
@@ -268,7 +300,7 @@ def _ffmpeg_concat_cmd(src: str, dst: str, segments: list[dict], aspect: str,
         parts.append("".join(labels) + f"concat=n={len(segments)}:v=1:a=0[vc]")
         parts.append(f"[vc]{aspect_filter(width, height, aspect)}[v]")
         maps = ["-map", "[v]"]
-    return ["ffmpeg", "-y", "-i", src, "-filter_complex", ";".join(parts), *maps,
+    return [*cmd, "-filter_complex", ";".join(parts), *maps,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
             *( ["-c:a", "aac", "-b:a", "128k"] if has_audio else ["-an"]),
             "-movflags", "+faststart", dst]
