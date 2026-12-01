@@ -91,6 +91,22 @@ def suitability(srt_path: str, total_s: float) -> tuple[bool, str]:
     return True, ""
 
 
+def will_commentary_dub(item: dict, cfg: dict, srt: str, total_s: float) -> bool:
+    """预测 commentary 模式会不会真配音——字幕烧录步据此推迟转写稿烧录
+    (配音成功后改烧解说稿字幕, 音画字句一致); 判定输入必须与 maybe_dub 完全一致,
+    两边任何漂移都会导致双重烧录或两头落空。"""
+    if str(_dub_cfg(cfg).get("mode") or "subtitle").lower() != "commentary":
+        return False
+    if not enabled_for(item, cfg):
+        return False
+    if not srt or not Path(srt).exists() or total_s <= 0:
+        return False
+    if (item.get("dub_policy") or "") == "on":
+        return True                                # 强制点名, 阈值让位
+    ok, _ = suitability(srt, total_s)
+    return ok
+
+
 # ---------------- TTS 后端 ----------------
 
 def _tts_backend(cfg: dict):
@@ -359,7 +375,7 @@ def _subtitle_segs(srt_path: str, total_s: float) -> list[dict]:
 
 # ---------------- 入口 ----------------
 
-def maybe_dub(item: dict, cfg: dict) -> dict:
+def _maybe_dub_impl(item: dict, cfg: dict) -> dict:
     """条件满足就给当前发布文件配音轨。返回 {} 或 {file_path}。"""
     if not enabled_for(item, cfg):
         return {}
@@ -416,8 +432,74 @@ def maybe_dub(item: dict, cfg: dict) -> dict:
         out = str(Path(video).with_name("video_dub.mp4"))
         if not _mix(video, narr, out, bg):
             return {}
+        # 只烧进"未烧过转写稿"的片: 输入还是 video 说明字幕步推迟了烧录(正常新链);
+        # 输入已是 video_sub(上轮烧过转写稿后重跑)再烧解说稿会把两层字幕焊进画面
+        if (mode == "commentary" and cfg.get("subtitles", {}).get("burn", True)
+                and Path(video).stem == "video"):
+            _burn_commentary_subs(out, got, total, cfg, iid)
         log.info("dub: #%s 配音完成 %d/%d段 → %s", iid, len(got), len(segs), out)
         return {"file_path": out, "_dub_old": video}
     finally:
         import shutil
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _commentary_srt(segs: list[dict], total_s: float) -> str:
+    """配音段落 → srt 文本: cue 区间=本段起点→下一段起点(末段到片尾)。"""
+    lines = []
+    for i, sgm in enumerate(segs):
+        start = sgm["t"]
+        end = segs[i + 1]["t"] if i + 1 < len(segs) else total_s
+        end = max(start + 0.5, end - 0.15)           # 段间微缝, 防叠字
+        lines.append(f"{i + 1}\n{_sub._ts(start)} --> {_sub._ts(end)}\n{sgm['text']}\n")
+    return "\n".join(lines)
+
+
+def _burn_commentary_subs(dub_video: str, segs: list[dict], total_s: float,
+                          cfg: dict, iid: int) -> None:
+    """commentary 模式: 转写稿字幕没烧(字幕步推迟了), 这里把解说稿字幕烧进配音成片。
+    失败只降级为"有配音无字幕", 不回流重烧转写稿——音画字句错位比没字幕更糟。"""
+    try:
+        srt_path = str(Path(dub_video).with_name("video.comm.srt"))
+        Path(srt_path).write_text(_commentary_srt(segs, total_s), encoding="utf-8")
+        tmp_name = "video_dub_burn.mp4"
+        burned = _sub.burn_subtitle(dub_video, srt_path, cfg, iid, out_name=tmp_name)
+        if burned and Path(burned).exists():
+            os.replace(burned, dub_video)            # 原子替换, 保持 video_dub 命名(两个守卫都认它)
+            log.info("dub: #%s 解说稿字幕已烧录入成片", iid)
+        else:
+            log.warning("dub: #%s 解说稿字幕烧录失败, 成片仅配音无字幕", iid)
+    except Exception as e:                           # 配音主体已成功, 烧字幕是增强
+        log.warning("dub: #%s 解说稿字幕烧录异常(仅降级无字幕): %s", iid, e)
+
+
+def _fallback_transcript_burn(item: dict, cfg: dict) -> dict:
+    """配音没成/跳过, 但字幕步为配音推迟了烧录: 把转写稿字幕补烧回去,
+    别落得既无配音也无字幕。自校验: 只在片源未烧(stem=video)且有中字时动手。"""
+    video = item.get("file_path") or ""
+    sp = item.get("subtitle_path") or ""
+    if (not video or not Path(video).exists() or Path(video).stem != "video"
+            or not sp or not Path(sp).exists()
+            or not cfg.get("subtitles", {}).get("burn", True)):
+        return {}
+    try:
+        burned = _sub.burn_subtitle(video, sp, cfg, item.get("id") or 0)
+        if burned and Path(burned).exists():
+            log.info("dub: #%s 配音未成, 已补烧转写稿字幕", item.get("id"))
+            try:
+                Path(video).unlink()                 # 与字幕步一致: 烧完原件删除省一倍空间
+            except OSError:
+                pass
+            return {"file_path": burned}
+    except Exception as e:
+        log.warning("dub: #%s 回落烧录失败: %s", item.get("id"), e)
+    return {}
+
+
+def maybe_dub(item: dict, cfg: dict) -> dict:
+    """配音入口: 核心逻辑 + 未成时回落补烧转写稿字幕(字幕步推迟烧录的对称补偿)。"""
+    out = _maybe_dub_impl(item, cfg)
+    if out.get("file_path"):
+        return out
+    fb = _fallback_transcript_burn(item, cfg)
+    return fb or out

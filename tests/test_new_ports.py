@@ -357,3 +357,111 @@ def test_burn_runs_on_plain_video(tmp_path, monkeypatch):
     sub, item, cfg, calls = _burn_guard_setup(tmp_path, monkeypatch, "video")
     sub.ensure_zh_subtitle(item, cfg)
     assert len(calls) == 1
+
+
+# ---- commentary 音字一致: 推迟烧录判定 / 回落补烧 / 解说稿srt ----
+
+def _comm_cfg(**dub_kw):
+    dub = {"enabled": True, "mode": "commentary", "backend": "edge"}
+    dub.update(dub_kw)
+    return {"dub": dub, "subtitles": {"enabled": True, "burn": True, "policy": {}}}
+
+
+def _srt_file(tmp_path, cues=6, chars_per=12):
+    body = "\n".join(
+        f"{i}\n00:00:{i*5:02d},000 --> 00:00:{i*5+4:02d},000\n" + "字" * chars_per + "\n"
+        for i in range(cues))
+    p = tmp_path / "video.zh.srt"
+    p.write_text(body, encoding="utf-8")
+    return str(p)
+
+
+def test_will_commentary_dub_true(tmp_path):
+    from pipeline import dubbing
+    srt = _srt_file(tmp_path)
+    item = {"id": 1, "line": "relax", "platform": "youtube"}
+    assert dubbing.will_commentary_dub(item, _comm_cfg(), srt, 40.0) is True
+
+
+def test_will_commentary_dub_off_when_line_disabled(tmp_path):
+    from pipeline import dubbing
+    srt = _srt_file(tmp_path)
+    item = {"id": 1, "line": "music", "platform": "youtube"}
+    cfg = _comm_cfg(lines={"music": False})
+    assert dubbing.will_commentary_dub(item, cfg, srt, 40.0) is False
+
+
+def test_will_commentary_dub_off_when_unsuitable(tmp_path):
+    from pipeline import dubbing
+    srt = _srt_file(tmp_path, cues=1, chars_per=5)   # 口播太少
+    item = {"id": 1, "line": "relax", "platform": "youtube"}
+    assert dubbing.will_commentary_dub(item, _comm_cfg(), srt, 40.0) is False
+    # 但 dub_policy=on 强制的, 阈值让位仍然配
+    item2 = {**item, "dub_policy": "on"}
+    assert dubbing.will_commentary_dub(item2, _comm_cfg(), srt, 40.0) is True
+
+
+def test_will_commentary_dub_off_in_subtitle_mode(tmp_path):
+    from pipeline import dubbing
+    srt = _srt_file(tmp_path)
+    item = {"id": 1, "line": "relax", "platform": "youtube"}
+    assert dubbing.will_commentary_dub(item, _comm_cfg(mode="subtitle"), srt, 40.0) is False
+
+
+def test_commentary_srt_timing():
+    from pipeline import dubbing
+    segs = [{"t": 0.0, "text": "第一句"}, {"t": 10.0, "text": "第二句"}]
+    out = dubbing._commentary_srt(segs, 20.0)
+    assert "00:00:00,000 --> 00:00:09,850" in out      # 段间 0.15s 微缝
+    assert "00:00:10,000 --> 00:00:19,850" in out
+    assert "第一句" in out and "第二句" in out
+
+
+def test_fallback_burn_only_when_unburned(tmp_path, monkeypatch):
+    from pipeline import dubbing, subtitle
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    zh = tmp_path / "video.zh.srt"
+    zh.write_text("1\n00:00:00,000 --> 00:00:02,000\n你好世界\n", encoding="utf-8")
+    burned = tmp_path / "video_sub.mp4"
+    monkeypatch.setattr(subtitle, "burn_subtitle",
+                        lambda *a, **k: (burned.write_bytes(b"y"), str(burned))[1])
+    item = {"id": 1, "file_path": str(video), "subtitle_path": str(zh)}
+    out = dubbing._fallback_transcript_burn(item, _comm_cfg())
+    assert out.get("file_path") == str(burned)
+    assert not video.exists()                        # 原件删除与字幕步一致
+    # 已烧录/已配音的不再补
+    item2 = {"id": 1, "file_path": str(tmp_path / "video_dub.mp4"), "subtitle_path": str(zh)}
+    (tmp_path / "video_dub.mp4").write_bytes(b"z")
+    assert dubbing._fallback_transcript_burn(item2, _comm_cfg()) == {}
+
+
+def test_defer_burn_when_commentary_will_dub(tmp_path, monkeypatch):
+    """字幕步: 预测 commentary 会配音时不烧转写稿(等配音步烧解说稿)。"""
+    from pipeline import subtitle
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    zh = tmp_path / "video.zh.srt"
+    zh.write_text("1\n00:00:00,000 --> 00:00:05,000\n" + "字" * 40 + "\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(subtitle, "burn_subtitle",
+                        lambda *a, **k: (calls.append(a), None)[1])
+    monkeypatch.setattr(subtitle, "_video_duration", lambda p: 30.0)
+    monkeypatch.setattr(subtitle, "_policy", lambda item, cfg: "auto")
+    item = {"id": 1, "file_path": str(video), "subtitle_path": str(zh), "line": "relax",
+            "platform": "youtube"}
+    out = subtitle.ensure_zh_subtitle(item, _comm_cfg())
+    assert calls == []                               # 推迟了
+    assert "file_path" not in out
+    # 关掉配音总开关: 不再推迟, 正常烧
+    out2 = subtitle.ensure_zh_subtitle(item, _comm_cfg(enabled=False))
+    assert len(calls) == 1
+
+
+def test_commentary_burn_skipped_when_input_already_burned():
+    """输入已是 video_sub(转写稿已焊进画面): 不再烧解说稿, 防双重字幕。"""
+    # 静态保证: 调用点有 stem==video 守卫
+    import inspect
+    from pipeline import dubbing
+    src = inspect.getsource(dubbing._maybe_dub_impl)
+    assert 'Path(video).stem == "video"' in src

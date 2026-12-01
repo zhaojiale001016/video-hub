@@ -20,6 +20,8 @@
 | `uploader/ks_uploader/main.py` | 发布成功后新增 `_verify_live_cover`/`_check_live_thumb`/`_first_work_thumbnail`: 页面已跳作品管理列表, 取最新稿缩略图算亮度与预期封面比对; 行文本含描述前缀才关联本稿(未关联不报ok); suspect 时等15s刷新列表复测; 亮度取 img 元素截图(不依赖 src 可直连), 带会话远程拉图兜底; 结论打 `[SAU_COVER_LIVE] ok|suspect|unknown` | 实测「封面应用成功」toast 成功但稿件仍挂首帧黑图——UI 信号不可信, 需要结果级核验; suspect 不判腿失败(稿已发出, 判失败会重复发帖) |
 | `utils/cover_guard.py` | 新增共享 `file_luminance`/`remote_luminance`(带会话远程图下载算亮度) | 结果级封面核验的共用件, 其他平台上传器接入 `[SAU_COVER_LIVE]` 协议时直接复用(douyin/tencent/xhs 发布后落点非作品列表, 待对照真实页面再接) |
 
+| `uploader/ks_uploader/main.py` | 新增 `_wait_desc_form`: 填描述前等编辑表单渲染出来(上限10min, 命中扫码验证照常等); 描述区定位失败纳入3次重试循环不再直接中止 | 实测大文件/慢加载下表单渲染滞后: 文件选择后~4s即找描述区, 4策略×8s≈36s窗口内表单没出就判死——两次失败后重试又成功, 纯偶发竞速; 定位异常原会直接抛出绕过外层重试 |
+
 ## 本地集成约定（非补丁，是依赖关系）
 
 `pipeline/multipub.py` 通过子进程调用本目录：

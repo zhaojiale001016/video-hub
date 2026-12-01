@@ -55,6 +55,36 @@ async def _dump_page_debug(page, tag: str) -> str:
     return str(base.resolve())
 
 
+async def _wait_desc_form(page: Page, timeout_s: float = 600) -> None:
+    """等快手编辑表单渲染出来再动手。
+
+    实测(2026-12): 文件选择后表单渲染是异步的, 大文件/慢网络/风控叠加时可拖到
+    几十秒甚至更久; 纯 dropzone 状态没有任何 contenteditable。旧流程设完文件
+    ~4s 就开始找描述区, 4策略x8s≈36s 窗口内表单没出来就直接判死——偶发翻车。
+    这里按上传同级预算等表单出现, 命中风控弹窗照旧等扫码。
+    """
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    editor = page.locator("div[contenteditable='true']").first
+    warned = False
+    while asyncio.get_running_loop().time() < deadline:
+        try:
+            if await editor.count() and await editor.is_visible():
+                return
+        except Exception:
+            pass
+        try:
+            if await page.locator("text=扫码验证").first.is_visible():
+                await _wait_verify_modal_gone(page)
+                continue
+        except Exception:
+            pass
+        if not warned:
+            kuaishou_logger.info(_msg("⏳", "编辑表单还没渲染出来, 小人等着"))
+            warned = True
+        await asyncio.sleep(3)
+    raise TimeoutError("等待快手编辑表单渲染超时(上传通道可能未就绪)")
+
+
 async def _focus_desc_editor(page) -> None:
     """定位并聚焦快手发布页的『描述』编辑区。
 
@@ -838,11 +868,19 @@ class KSVideo(KSBaseUploader):
             want_desc = self.desc or self.title
             # 风控「扫码验证」弹窗会挡住整个发布页: 上传停在 0%, 键盘输入全落空。
             # 打字前等弹窗消失(有头模式由用户扫码), 打完回读编辑器校验真打上了
+            # 大文件/慢网络下表单渲染滞后: 先等表单出来再进重试循环
+            await _wait_desc_form(page)
+            typed = ""
             for attempt in range(1, 4):
                 await _wait_verify_modal_gone(page)
                 # 再次检查并关闭 Joyride（可能在文件上传后才弹出）
                 await self.close_guide_overlay(page)
-                await _focus_desc_editor(page)
+                try:
+                    await _focus_desc_editor(page)
+                except Exception as focus_err:
+                    kuaishou_logger.warning(
+                        _msg("😵", f"描述区定位失败(重试 {attempt}/3): {str(focus_err)[:120]}"))
+                    continue
                 await page.keyboard.press("Backspace")
                 await page.keyboard.press("Control+KeyA")
                 await page.keyboard.press("Delete")

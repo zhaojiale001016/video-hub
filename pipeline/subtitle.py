@@ -308,11 +308,13 @@ def _run_ffmpeg_progress(cmd: list[str], total_sec: float, item_id: int,
     return r
 
 
-def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -> str | None:
+def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
+                  out_name: str = "video_sub.mp4") -> str | None:
     """中文字幕烧进画面：Pillow 渲染 PNG → ffmpeg overlay(本机ffmpeg无libass)。
     单遍烧录: cue 图写成 image2 序列单输入 + split/select 分支 overlay,
     避免每 cue 一个 -i 输入——~180+输入时 ffmpeg 解码线程耗尽(rc=221)。
-    字号按分辨率自适应，位置/样式可配置。"""
+    字号按分辨率自适应，位置/样式可配置。out_name 可改输出文件名
+    (commentary 配音链烧解说稿字幕时用别的名字, 再原子替换回 video_dub.mp4)。"""
     sc = cfg.get("subtitles", {})
     if srt_path.endswith(".vtt"):          # vtt 时间戳格式不同，先转 srt
         conv = str(Path(srt_path).with_suffix(".forburn.srt"))
@@ -331,7 +333,7 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -
     stroke = max(2, font_size // 9)
     tmp = Path(video_path).parent / ".subimg"
     tmp.mkdir(exist_ok=True)
-    out = str(Path(video_path).with_name("video_sub.mp4"))
+    out = str(Path(video_path).with_name(out_name))
     total_sec = _video_duration(video_path)
     try:  # 烧录要整片重编码, 峰值磁盘≈1.5倍片源; 余量不足预警留证
         import shutil
@@ -470,8 +472,16 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
     # 已烧过(video_sub.mp4)不重复烧——否则输入=输出会毁文件。
     # video_dub 也一样: 配音链路固定在烧录之后, video_dub 必然已带烧录字幕,
     # 重跑时再烧会把字幕叠两层, 且 file_path 退回 video_sub 后配音守卫失效会叠双音轨
+    defer_for_commentary = False
+    if sc.get("burn", True) and out.get("subtitle_path") and Path(video).stem == "video":
+        # commentary 配音会成功时, 转写稿字幕先不烧: 配音步改烧解说稿字幕(音画字句一致)。
+        # 预测失败/配音失败也不会裸奔——maybe_dub 出口有回落补烧
+        from . import dubbing as _dub
+        defer_for_commentary = _dub.will_commentary_dub(
+            item, cfg, out["subtitle_path"], _video_duration(video))
     if (sc.get("burn", True) and out.get("subtitle_path")
-            and Path(video).stem not in ("video_sub", "video_dub")):
+            and Path(video).stem not in ("video_sub", "video_dub")
+            and not defer_for_commentary):
         progress.set_stage(iid, "烧录中", 0)
         burned = burn_subtitle(video, out["subtitle_path"], cfg, iid)
         if burned:
