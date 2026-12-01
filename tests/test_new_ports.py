@@ -282,3 +282,42 @@ def test_douyin_profile_without_cookie_reports_error(monkeypatch):
     s = douyin_src.poll({"name": "dy2", "url": "https://www.douyin.com/user/MS4wLjAB"},
                         {"settings": {}}, None)
     assert s["new"] == 0 and "cookie" in s["error"]
+
+
+# ---- speech_check cpm 回归: 短于3分钟的片子不能按窗口时长稀释 ----
+
+def _fake_speech(monkeypatch, dur_secs, texts):
+    import numpy as np
+    from pipeline import subtitle
+
+    class Seg:
+        def __init__(self, t): self.text = t
+
+    class Mdl:
+        def transcribe(self, audio, beam_size=3, vad_filter=True):
+            return [Seg(t) for t in texts], None
+
+    monkeypatch.setattr(subtitle, "_load_audio",
+                        lambda *a, **k: np.zeros(int(dur_secs * 16000), dtype=np.float32))
+    monkeypatch.setattr(subtitle, "_model", lambda cfg: Mdl())
+    return subtitle
+
+
+def test_speech_check_short_video_not_diluted(monkeypatch):
+    """16s 中文密集口播(70字): 旧逻辑按3分钟窗口算 cpm=23 误判无语音。"""
+    sub = _fake_speech(monkeypatch, 16, ["大家好这次我拍的是雨后山里的一处竹林"
+                                         "我花了三个小时搭的这间小竹屋屋顶用芭蕉叶"
+                                         "过程很辛苦但是特别治愈"])
+    chk = sub.speech_check("x.mp4", {})
+    assert chk["speech"] is True and chk["cpm"] > 60
+
+
+def test_speech_check_long_video_noise_still_false(monkeypatch):
+    sub = _fake_speech(monkeypatch, 180, [""])
+    assert sub.speech_check("x.mp4", {})["speech"] is False
+
+
+def test_speech_check_tiny_clip_floor(monkeypatch):
+    """2s 极短样本: 5s 下限防分母过小人为放大 cpm(幻觉两字不应判有语音)。"""
+    sub = _fake_speech(monkeypatch, 2, ["谢谢"])
+    assert sub.speech_check("x.mp4", {})["speech"] is False

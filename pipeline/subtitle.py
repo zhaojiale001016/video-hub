@@ -110,11 +110,13 @@ def _load_audio(video_path: str, secs: int | None = None):
 
 
 def speech_check(video_path: str, cfg: dict) -> dict:
-    """前3分钟语音探测。VAD 挡幻觉，字符/分钟跨语种可比。"""
+    """前3分钟语音探测。VAD 挡幻觉，字符/分钟跨语种可比。
+    cpm 必须按实际音频时长算——短于3分钟的片子按窗口长度算会被稀释误判无语音。"""
     audio = _load_audio(video_path, _CHECK_SECS)
     segments, _ = _model(cfg).transcribe(audio, beam_size=3, vad_filter=True)
     chars = sum(len(re.sub(r"\s", "", s.text)) for s in segments)
-    cpm = chars / (_CHECK_SECS / 60)
+    secs = max(len(audio) / 16000, 5)       # 16kHz 单声道; 5s 下限防极短样本人为放大 cpm
+    cpm = chars / (secs / 60)
     return {"speech": cpm >= _SPEECH_MIN_CPM, "cpm": round(cpm, 1)}
 
 
