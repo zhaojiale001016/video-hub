@@ -1,0 +1,220 @@
+"""新增移植模块的纯逻辑测试: notify 扇出 / idle_window / dubbing / douyin_src。"""
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pipeline import notify, downloader, dubbing, douyin_src  # noqa: E402
+
+
+# ---- notify.push ----
+
+def _cfg(notify=None):
+    return {"settings": {"notify": notify} if notify is not None else {}}
+
+
+def test_push_no_channels(monkeypatch):
+    calls = []
+    monkeypatch.setattr(notify.httpx, "post", lambda *a, **k: calls.append(a))
+    assert notify.push(_cfg(), "t", "m") == {}
+    assert calls == []
+
+
+def test_push_bark_fanout(monkeypatch):
+    class R:
+        status_code = 200
+        def json(self): return {"code": 200}
+    urls = []
+    monkeypatch.setattr(notify.httpx, "post",
+                        lambda url, json, timeout: (urls.append((url, json)), R())[1])
+    cfg = _cfg({"bark": "https://api.day.app/K1/, https://api.day.app/K2/"})
+    assert notify.push(cfg, "T", "M") == {"bark": 2}
+    assert urls[0][0] == "https://api.day.app/K1/" and urls[1][1]["title"] == "T"
+
+
+def test_push_failure_isolated(monkeypatch):
+    monkeypatch.setattr(notify.httpx, "post",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    # bark 失败不影响其余渠道记账; 未配置渠道不出现
+    assert notify.push(_cfg({"bark": "https://b/"}), "t", "m") == {"bark": 0}
+
+
+def test_split_chinese_comma():
+    assert notify._split("a，b,c") == ["a", "b", "c"]
+
+
+# ---- idle_window ----
+
+def _at(h, m):
+    return time.mktime((2024, 6, 1, h, m, 0, 0, 0, -1))
+
+
+def _idle_cfg(w):
+    return {"settings": {"idle_window": w}}
+
+
+def test_idle_window_empty_means_always():
+    for w in (None, "", "  "):
+        assert downloader.idle_window_open(_idle_cfg(w), _at(15, 0))
+
+
+def test_idle_window_normal_range():
+    cfg = _idle_cfg("02:00-07:00")
+    assert downloader.idle_window_open(cfg, _at(2, 0))
+    assert downloader.idle_window_open(cfg, _at(6, 59))
+    assert not downloader.idle_window_open(cfg, _at(7, 0))
+    assert not downloader.idle_window_open(cfg, _at(23, 30))
+
+
+def test_idle_window_cross_midnight():
+    cfg = _idle_cfg("22:00-06:00")
+    assert downloader.idle_window_open(cfg, _at(23, 59))
+    assert downloader.idle_window_open(cfg, _at(0, 30))
+    assert not downloader.idle_window_open(cfg, _at(12, 0))
+
+
+def test_idle_window_same_start_end_means_off():
+    assert not downloader.idle_window_open(_idle_cfg("03:00-03:00"), _at(3, 0))
+
+
+def test_idle_window_bad_format_means_always():
+    assert downloader.idle_window_open(_idle_cfg("晚上十点到早上六点"), _at(12, 0))
+
+
+# ---- dubbing ----
+
+def test_dub_enabled_gate():
+    assert not dubbing.enabled_for({"line": "adventure"}, {"dub": {}})
+    assert not dubbing.enabled_for({"line": "adventure"},
+                                   {"dub": {"enabled": True,
+                                            "lines": {"adventure": False}}})
+    assert dubbing.enabled_for({"line": "vlog"},
+                               {"dub": {"enabled": True,
+                                        "lines": {"adventure": False}}})
+
+
+def test_fit_within_and_clamp():
+    import numpy as np
+    a = np.ones(100, dtype=np.float32)
+    assert len(dubbing._fit(a, 200, 1.6)) == 100          # 本来就放得下
+    got = dubbing._fit(np.ones(160, dtype=np.float32), 100, 1.6)
+    assert len(got) == 100                                # 1.6x 内重采样进缝
+    got = dubbing._fit(np.ones(500, dtype=np.float32), 100, 1.6)
+    assert len(got) == 100                                # 压不动直接截断
+    assert np.all(got == 1)
+
+
+def test_subtitle_segs_parse(tmp_path):
+    srt = tmp_path / "video.zh.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:03,000\n你好\n\n"
+                   "2\n00:00:05,000 --> 00:00:06,000\n世界\n\n"
+                   "3\n00:02:00,000 --> 00:02:01,000\n超界\n", encoding="utf-8")
+    segs = dubbing._subtitle_segs(str(srt), total_s=60.0)
+    assert [(s["t"], s["text"]) for s in segs] == [(1.0, "你好"), (5.0, "世界")]
+    # 超出 total_s 的段被剔除
+
+
+def test_maybe_dub_guard(tmp_path):
+    cfg = {"dub": {"enabled": True}}
+    # 已配过的 video_dub.mp4 不再叠配音
+    v = tmp_path / "video_dub.mp4"
+    v.write_bytes(b"x")
+    assert dubbing.maybe_dub({"file_path": str(v), "id": 1}, cfg) == {}
+    # 无字幕稿 → {}
+    v2 = tmp_path / "video.mp4"
+    v2.write_bytes(b"x")
+    assert dubbing.maybe_dub({"file_path": str(v2), "id": 2}, cfg) == {}
+
+
+# ---- douyin_src ----
+
+def test_douyin_url_detect():
+    assert douyin_src.is_douyin_url("https://www.douyin.com/video/123")
+    assert douyin_src.is_douyin_url("https://v.douyin.com/abcd/")
+    assert douyin_src.is_douyin_url("http://iesdouyin.com/share/video/1")
+    assert not douyin_src.is_douyin_url("https://youtube.com/watch?v=x")
+    assert not douyin_src.is_douyin_url("")
+
+
+def test_profile_url_detect():
+    assert douyin_src.is_profile_url("https://www.douyin.com/user/MS4wLjAB")
+    assert not douyin_src.is_profile_url("https://www.douyin.com/video/123")
+
+
+def test_dub_subtitle_mode_needs_translated_srt(tmp_path, monkeypatch):
+    """subtitle 模式只认译出的 video.zh.srt: 只有原文稿(中文原片/翻译失败)不配音。"""
+    v = tmp_path / "video.mp4"
+    v.write_bytes(b"x")
+    (tmp_path / "video.orig.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    called = []
+    monkeypatch.setattr(dubbing, "_tts_backend", lambda cfg: called.append(1))
+    assert dubbing.maybe_dub({"file_path": str(v), "id": 3},
+                             {"dub": {"enabled": True, "mode": "subtitle"}}) == {}
+    assert called == []                       # 没走到 TTS 后端
+
+
+def test_dub_bg_volume_zero_respected(tmp_path, monkeypatch):
+    """bg_volume=0 是合法值(原声全静), 不能被 `or 0.10` 吞掉。"""
+    import numpy as np
+    v = tmp_path / "video_sub.mp4"
+    v.write_bytes(b"x")
+    (tmp_path / "video.zh.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+    monkeypatch.setattr(dubbing, "_tts_backend", lambda cfg: lambda text, out: True)
+    monkeypatch.setattr(dubbing, "_video_duration", lambda p: 10.0)
+    monkeypatch.setattr(dubbing, "_decode_mono", lambda p: np.ones(100, dtype=np.float32))
+    seen = {}
+    monkeypatch.setattr(dubbing, "_mix",
+                        lambda video, narr, out, bg: seen.update(bg=bg) or True)
+    r = dubbing.maybe_dub({"file_path": str(v), "id": 0},
+                          {"dub": {"enabled": True, "bg_volume": 0}})
+    assert seen["bg"] == 0.0
+    assert r["file_path"].endswith("video_dub.mp4") and r["_dub_old"] == str(v)
+    assert not (tmp_path / ".dubwork").exists()        # 工作目录收尾清掉
+
+
+def test_narration_slot_respects_next_cue():
+    """配音超出字幕间隙: 压进下一条起点之前, 不盖到下一句。"""
+    import numpy as np
+    sr = dubbing._SR
+    segs = [{"t": 0.0, "audio": np.ones(int(sr * 1.5), dtype=np.float32)},
+            {"t": 1.0, "audio": np.full(sr // 2, 0.5, dtype=np.float32)}]
+    track = dubbing._build_narration(segs, 4.0, {"dub": {"max_speed": 1.6}})
+    assert track[sr - 1] == 1.0 and track[sr] == 0.5   # 第一句在 1.0s 处让位
+    assert track[int(sr * 1.6)] == 0.0
+
+
+def test_whisper_profile_mapping():
+    from pipeline import subtitle
+    assert subtitle._whisper_profile({"subtitles": {"whisper_profile": "eco"}})["nice"] == 19
+    assert subtitle._whisper_profile({})["cpu_ratio"] == 0.5
+    assert subtitle._whisper_profile({"subtitles": {"whisper_profile": "??"}})["cpu_ratio"] == 0.5
+
+
+def test_douyin_poll_single_link_no_cookie():
+    """单条视频链接源: 不需要 cookie/f2, 每轮只入队该条且去重。"""
+    class FakeDB:
+        def __init__(self): self.rows = {}
+        def insert_item(self, it):
+            if it["source_id"] in self.rows:
+                return None
+            self.rows[it["source_id"]] = it
+            return len(self.rows)
+    db = FakeDB()
+    src = {"name": "dy1", "url": "https://www.douyin.com/video/7300000000000000000",
+           "line": "vlog", "tid": 21}
+    s1 = douyin_src.poll(src, {"settings": {}}, db)
+    s2 = douyin_src.poll(src, {"settings": {}}, db)
+    assert (s1["new"], s2["new"], s1["error"]) == (1, 0, "")
+    row = next(iter(db.rows.values()))
+    assert row["platform"] == "douyin" and row["line"] == "vlog" and row["source_url"] == src["url"]
+
+
+def test_douyin_profile_without_cookie_reports_error(monkeypatch):
+    monkeypatch.delenv("DOUYIN_COOKIE", raising=False)
+    s = douyin_src.poll({"name": "dy2", "url": "https://www.douyin.com/user/MS4wLjAB"},
+                        {"settings": {}}, None)
+    assert s["new"] == 0 and "cookie" in s["error"]

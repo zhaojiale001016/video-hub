@@ -3,200 +3,137 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Video Hub · 视频搬运中台</title>
-<link rel="stylesheet" href="/static/vendor/daisyui.min.css">
-<script src="/static/vendor/tailwind.js"></script>
+<title>Video Hub 控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f0531c'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23fff'/%3E%3C/svg%3E">
+<script>
+  // 首帧前定主题, 防闪白: 手选优先, 否则跟随系统
+  (function () {
+    var t; try { t = localStorage.getItem("vh-theme"); } catch (e) {}
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body class="bg-base-200 text-base-content">
+<body>
 
-<!-- ══ 顶栏 ══ -->
-<div class="navbar bg-base-100 border-b border-base-300 px-5 gap-3 min-h-14">
-  <div class="flex items-center gap-2">
-    <span class="w-7 h-7 rounded-lg flex items-center justify-center text-white text-[15px]"
-          style="background:#111">📺</span>
-    <span class="font-bold text-[15px] tracking-tight">Video Hub</span>
-    <span class="text-[10px] text-base-content/40 mt-0.5" id="platSub">视频搬运中台 · 多平台投递</span>
-  </div>
-  <div class="flex-1"></div>
-  <div class="flex gap-2 items-center">
-    <button class="btn btn-sm btn-ghost" onclick="doPoll()">↻ 轮询源</button>
-    <button class="btn btn-sm btn-ghost" onclick="doDownload()">⬇ 下载全部</button>
-    <button class="btn btn-sm btn-ghost" onclick="document.getElementById('impModal').showModal()" title="本地视频文件导入流水线">📁 导入本地</button>
-    <button class="btn btn-sm btn-ghost" onclick="doVerifyCode()" title="抖音等平台弹短信验证时, 输入收到的验证码喂给投递进程">📱 验证码</button>
-    <button class="btn btn-sm btn-ghost" id="platBtn" onclick="showPlatPage()" title="平台中枢: 全平台登录态/投递矩阵/创作中心直达">🌐 平台</button>
-    <div class="w-px h-5 bg-base-300"></div>
-    <button class="btn btn-sm btn-primary" onclick="doPublishAll(false)">▶ 发布全部</button>
-    <button class="btn btn-sm btn-outline" onclick="doPublishAll(true)" title="按 publish_slots 错峰定时">⏱ 错峰定时</button>
-    <div class="w-px h-5 bg-base-300"></div>
-    <div class="dropdown dropdown-end">
-      <button tabindex="0" class="btn btn-sm btn-ghost">⋯ 更多</button>
-      <ul tabindex="0" class="dropdown-content menu menu-sm bg-base-100 border border-base-300 rounded-box shadow-lg w-44 p-1.5 z-50">
-        <li><a onclick="openSettings()">⚙️ 设置</a></li>
-        <li><a onclick="showSources()">📡 源状态</a></li>
-        <li><a onclick="doVerify()">🔎 巡检存活</a></li>
-        <li><a onclick="doReconcile()">🔧 调和残留</a></li>
-        <li><a onclick="doCleanup()">🧹 清理文件</a></li>
-      </ul>
+<div id="app">
+  <!-- 侧栏: 主导航 + 队列状态 + 系统脚注 -->
+  <aside id="side">
+    <div class="brand">
+      <div class="brand-mark"><svg class="ic" viewBox="0 0 24 24" style="fill:#fff;stroke:none"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+      <div><div class="brand-name">Video Hub</div><div class="brand-sub">视频搬运中台</div></div>
     </div>
-    <button class="btn btn-sm btn-ghost" onclick="loadAll()" title="刷新数据">⟳ 刷新</button>
-  </div>
-</div>
-
-<div class="flex" id="mainPage" style="height: calc(100vh - 56px)">
-
-  <!-- ══ 侧边导航 ══ -->
-  <aside class="w-44 min-w-44 bg-base-100 border-r border-base-300 flex flex-col py-3 px-2 gap-1 overflow-y-auto">
-    <div id="nav"></div>
-    <div class="text-[10px] text-base-content/40 tracking-widest px-3 pt-4 pb-1">类型</div>
-    <div id="lines"></div>
-    <div id="foot" class="mt-auto px-3 pt-3 text-[11px] text-base-content/40 leading-6"></div>
+    <div class="side-scroll">
+      <nav class="nav" id="nav"></nav>
+    </div>
+    <div class="side-foot" id="foot"></div>
   </aside>
 
-  <!-- ══ 主区 ══ -->
-  <main class="flex-1 flex flex-col min-w-0">
-    <div class="px-4 pt-3.5 pb-3 border-b border-base-300 bg-base-100">
-      <div class="flex gap-2.5 flex-wrap" id="stats"></div>
-    </div>
-    <div class="px-4 py-2.5 border-b border-base-300 bg-base-100 flex items-center gap-3">
-      <input type="text" id="q" class="input input-sm input-bordered w-64"
-             placeholder="🔍 搜索 标题 / UP主 / BV号（全库）" oninput="onSearch()">
-      <span id="cnt" class="text-xs text-base-content/45"></span>
-      <span id="bulkbar" class="ml-auto"></span>
-    </div>
-    <div class="flex-1 overflow-y-auto p-4" id="gridwrap">
-      <div class="grid gap-3.5" style="grid-template-columns: repeat(auto-fill, minmax(248px, 1fr))" id="list"></div>
-    </div>
-  </main>
-</div>
-
-<!-- ══ 平台中枢页 ══ -->
-<div id="platPage" class="hidden overflow-y-auto bg-base-200/40" style="height: calc(100vh - 56px)">
-  <div class="max-w-5xl mx-auto p-5">
-    <div class="flex items-center gap-3 mb-4">
-      <div>
-        <div class="font-bold text-[15px]">🌐 平台中枢</div>
-        <div class="text-[11px] text-base-content/45 mt-0.5">投递矩阵 · 登录态管理 · 创作中心直达(链接在当前浏览器新开标签)</div>
-      </div>
-      <div class="flex-1"></div>
-      <button class="btn btn-sm btn-ghost" onclick="renderPlatPage()" title="刷新状态">⟳</button>
-      <button class="btn btn-sm btn-ghost" onclick="showMain()">← 返回列表</button>
-    </div>
-    <div id="platPageGrid" class="grid gap-3 pb-8" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr))"></div>
+  <div id="main">
+    <header id="top">
+      <h1 id="title">总览</h1>
+      <span class="crumb" id="crumb"></span>
+      <div class="grow"></div>
+      <button class="btn sm primary" onclick="openImport()" title="上传或导入自己的视频（原创线）" id="newBtn">新建稿件</button>
+      <a class="jobs-pill" id="jobsPill" onclick="go('jobs')" title="任务中心"><i class="dot"></i><span id="jobsPillText">空闲</span></a>
+      <button class="btn ghost icon" onclick="loadAll()" title="刷新数据" id="refreshBtn"></button>
+      <button class="btn ghost icon" onclick="toggleTheme()" title="切换明暗主题" id="themeBtn"></button>
+    </header>
+    <div id="view"></div>
   </div>
 </div>
 
-<!-- ══ 编辑抽屉 ══ -->
-<div id="drawer" class="fixed right-0 top-0 bottom-0 w-[480px] bg-base-100 border-l border-base-300 shadow-2xl z-50 flex flex-col"></div>
+<!-- 条目编辑抽屉 -->
+<div id="scrim" onclick="closeDrawer()"></div>
+<aside id="drawer" aria-label="条目详情"></aside>
 
-<!-- ══ 任务中心 ══ -->
-<div class="fixed right-4 bottom-4 z-40">
-  <div id="jobs" class="hidden mb-3 w-[370px] max-h-[46vh] overflow-auto card bg-base-100 border border-base-300 shadow-xl text-xs"></div>
-  <button id="jobsfab" class="btn btn-primary btn-circle hidden shadow-lg ml-auto"
-          onclick="document.getElementById('jobs').classList.toggle('hidden')">
-    ⚙<span id="jobsn" class="absolute -top-1 -right-1 badge badge-error badge-xs"></span>
-  </button>
-</div>
-
-<div id="toast" class="toast toast-top toast-center z-[300] hidden"></div>
+<div id="toast"></div>
 <datalist id="missionlist"></datalist>
+<datalist id="linelist"></datalist>
 
 <!-- 视频预览 -->
-<dialog id="lb" class="modal" onclick="if(event.target===this)this.close()">
-  <div class="modal-box max-w-5xl p-2 bg-black">
-    <video id="lbv" controls playsinline class="w-full rounded"></video>
-  </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
+<dialog id="lb" class="modal lightbox" onclick="if(event.target===this)this.close()">
+  <div class="modal-box"><video id="lbv" controls playsinline></video></div>
 </dialog>
 
-<!-- 导入本地 -->
-<dialog id="impModal" class="modal">
-  <div class="modal-box max-w-md">
-    <div class="font-bold text-sm mb-1">📁 导入本地视频</div>
-    <div class="text-[11px] text-base-content/50 mb-4">文件复制进下载目录统一管理(源文件不动); 默认版权=自制, 可在卡片编辑里改</div>
-    <label class="text-xs text-base-content/60">文件路径(本机绝对路径)</label>
-    <input id="impPath" class="input input-sm input-bordered w-full mt-1 mb-3" placeholder="/Users/you/Videos/foo.mp4">
-    <div class="grid grid-cols-2 gap-3">
-      <div><label class="text-xs text-base-content/60">内容线</label>
-        <input id="impLine" class="input input-sm input-bordered w-full mt-1" value="local"></div>
-      <div><label class="text-xs text-base-content/60">原标题(可空)</label>
-        <input id="impTitle" class="input input-sm input-bordered w-full mt-1" placeholder="默认取文件名"></div>
+<!-- 新建本地稿件(原创线) -->
+<dialog id="impModal" class="modal" onclick="if(event.target===this)this.close()">
+  <div class="modal-box" style="width:min(620px,calc(100vw - 32px))">
+    <h3>新建本地稿件</h3>
+    <p>自己拍的、自己剪的视频走这里。本地稿件按<b>原创</b>处理：默认自制版权、不做撞稿预检、简介不加侵权免责声明、不自动配音盖掉你的原声。你填的标题 / 简介 / 标签原样保留，没填的才交给 LLM。</p>
+    <div class="seg" id="impTabs">
+      <a class="on" data-m="upload" onclick="impTab('upload')">上传文件</a>
+      <a data-m="path" onclick="impTab('path')">本机路径</a>
     </div>
-    <label class="text-xs text-base-content/60 block mt-3">封面图路径(可空)</label>
-    <input id="impCover" class="input input-sm input-bordered w-full mt-1" placeholder="留空: 自动用视频同目录的同名图片(foo.jpg/png), 没有则按该线封面策略">
-    <label class="flex items-center gap-2 mt-4 text-xs cursor-pointer">
-      <input type="checkbox" id="impProc" class="checkbox checkbox-sm" checked>
-      立即处理(字幕+LLM元数据→ready); 取消则只入库待手动下载
-    </label>
-    <div class="modal-action">
-      <button class="btn btn-sm btn-primary" onclick="doImport(this)">导入</button>
-      <form method="dialog"><button class="btn btn-sm">取消</button></form>
+    <div id="impUpload">
+      <label class="drop" id="impDrop" ondragover="event.preventDefault();this.classList.add('over')"
+             ondragleave="this.classList.remove('over')"
+             ondrop="event.preventDefault();this.classList.remove('over');impPick(event.dataTransfer.files[0])">
+        <input type="file" class="hidden" accept="video/*,.mkv,.flv,.ts,.avi,.m4v" onchange="impPick(this.files[0]);this.value=''">
+        <b id="impFileName">点击选择视频，或把文件拖到这里</b>
+        <span id="impFileHint">mp4 / mov / mkv / webm / flv / avi / ts / m4v</span>
+      </label>
+      <label class="field" style="margin-top:10px"><span class="lab">封面图 <small>可空：按该内容线的封面策略自动出</small></span>
+        <input type="file" id="impCoverFile" class="input" accept="image/*" style="padding:5px 8px"></label>
+    </div>
+    <div id="impPathBox" class="hidden">
+      <label class="field"><span class="lab">文件路径 <small>服务所在机器上的绝对路径；文件会复制进下载目录，源文件不动</small></span>
+        <input id="impPath" class="input" placeholder="/Users/you/Videos/foo.mp4"></label>
+      <label class="field" style="margin-top:10px"><span class="lab">封面图路径 <small>可空：自动找同目录同名图片</small></span>
+        <input id="impCover" class="input" placeholder="/Users/you/Videos/foo.jpg"></label>
+    </div>
+    <label class="field"><span class="lab">标题 <small>可空：取文件名交给 LLM 起</small></span>
+      <input id="impTitle" class="input" maxlength="80" placeholder="填了就原样用"></label>
+    <label class="field"><span class="lab">简介 <small>可空</small></span>
+      <textarea id="impDesc" class="textarea" rows="3" placeholder="填了就原样用；只写几个要点也行，可在详情里点「重生成」让 LLM 展开"></textarea></label>
+    <div class="g2" style="grid-template-columns:1.4fr 1fr 1fr">
+      <label class="field"><span class="lab">标签 <small>逗号分隔</small></span>
+        <input id="impTags" class="input" placeholder="可空"></label>
+      <label class="field"><span class="lab">内容线</span>
+        <input id="impLine" class="input" value="local" list="linelist"></label>
+      <label class="field"><span class="lab">字幕</span>
+        <select id="impSub" class="select">
+          <option value="">跟随内容线</option><option value="never">不加字幕</option>
+          <option value="auto">有语音才加</option><option value="always">强制转写烧录</option></select></label>
+    </div>
+    <label class="check"><input type="checkbox" id="impProc" checked>导入后立即处理（字幕 + 补全元数据 → 待发布）</label>
+    <div class="bar hidden" id="impBar"><i style="width:0"></i></div>
+    <div class="modal-act">
+      <span class="faint grow" id="impStat" style="font-size:12px"></span>
+      <button class="btn" onclick="closeModal('impModal')">取消</button>
+      <button class="btn primary" onclick="doImport(this)">创建稿件</button>
     </div>
   </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
 </dialog>
 
 <!-- B站扫码登录 -->
-<dialog id="biliModal" class="modal">
-  <div class="modal-box max-w-xs text-center">
-    <div class="font-bold text-sm mb-1">🔐 B站扫码登录</div>
-    <div class="text-[11px] text-base-content/50 mb-3">用<b>B站APP</b>扫一扫, 确认后自动写 cookies.json<br>不依赖终端/二进制; 过期了点下方重新生成</div>
-    <img id="biliQr" class="w-56 h-56 mx-auto rounded-lg border border-base-300" src="">
-    <div id="biliQrStatus" class="text-xs mt-3 text-base-content/60">生成中…</div>
-    <div class="modal-action justify-center">
-      <button class="btn btn-sm btn-ghost" onclick="openBiliLogin()">重新生成</button>
-      <form method="dialog"><button class="btn btn-sm">关闭</button></form>
+<dialog id="biliModal" class="modal" onclick="if(event.target===this)this.close()">
+  <div class="modal-box narrow" style="text-align:center">
+    <h3>B站扫码登录</h3>
+    <p>用 B站 APP 扫一扫，确认后自动写入 cookies.json。不依赖终端或二进制。</p>
+    <img id="biliQr" alt="登录二维码" style="width:220px;height:220px;margin:0 auto;border-radius:10px;border:1px solid var(--line);background:#fff">
+    <div id="biliQrStatus" class="muted" style="font-size:12px">生成中…</div>
+    <div class="modal-act" style="justify-content:center">
+      <button class="btn" onclick="openBiliLogin()">重新生成</button>
+      <button class="btn" onclick="closeModal('biliModal')">关闭</button>
     </div>
   </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
 </dialog>
 
 <!-- 验证码投喂 -->
-<dialog id="vcModal" class="modal">
-  <div class="modal-box max-w-xs">
-    <div class="font-bold text-sm mb-1">📱 投喂验证码</div>
-    <div class="text-[11px] text-base-content/50 mb-3">抖音等平台投递触发短信验证时, 把收到的验证码喂给等待中的 sau 投递进程</div>
-    <input id="vcCode" class="input input-sm input-bordered w-full text-center tracking-[0.3em] font-mono"
-           maxlength="8" placeholder="4-8 位数字"
+<dialog id="vcModal" class="modal" onclick="if(event.target===this)this.close()">
+  <div class="modal-box narrow">
+    <h3>投喂验证码</h3>
+    <p>抖音等平台投递触发短信验证时，把收到的验证码送给正在等待的投递进程。</p>
+    <input id="vcCode" class="input mono" maxlength="8" inputmode="numeric" placeholder="4-8 位数字"
+           style="text-align:center;letter-spacing:.3em;height:40px;font-size:16px"
            onkeydown="if(event.key==='Enter')submitVerifyCode()">
-    <div class="modal-action justify-center">
-      <button class="btn btn-sm btn-primary" onclick="submitVerifyCode()">送达投递进程</button>
-      <form method="dialog"><button class="btn btn-sm">取消</button></form>
+    <div class="modal-act">
+      <button class="btn" onclick="closeModal('vcModal')">取消</button>
+      <button class="btn primary" onclick="submitVerifyCode()">送达投递进程</button>
     </div>
   </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
-</dialog>
-
-<!-- 设置 -->
-<dialog id="setModal" class="modal">
-  <div class="modal-box max-w-4xl">
-    <div class="flex items-center mb-3">
-      <div class="font-bold text-sm">⚙️ 设置 <span class="text-[11px] font-normal text-base-content/40 ml-1">保存即生效(热更新), 写入 config/overrides.json</span></div>
-    </div>
-    <div class="overflow-y-auto max-h-[70vh] pr-1" id="setbody">
-      <div class="text-center py-8 text-base-content/40">加载中…</div>
-    </div>
-    <div class="modal-action mt-4 pt-3 border-t border-base-300">
-      <button class="btn btn-sm btn-primary" onclick="saveSettings()">💾 保存设置</button>
-      <form method="dialog"><button class="btn btn-sm">关闭</button></form>
-    </div>
-  </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
-</dialog>
-
-<!-- 源状态 -->
-<dialog id="srcModal" class="modal">
-  <div class="modal-box max-w-3xl">
-    <div class="font-bold text-sm mb-3">📡 源状态 · 最近轮询</div>
-    <div class="overflow-x-auto max-h-[60vh]">
-      <table class="table table-xs">
-        <thead><tr><th>源</th><th>业务线</th><th>类型</th><th>最近轮询</th><th>发现/新增/跳过</th><th>状态</th></tr></thead>
-        <tbody id="srctbody"></tbody>
-      </table>
-    </div>
-    <div class="modal-action"><form method="dialog"><button class="btn btn-sm">关闭</button></form></div>
-  </div>
-  <form method="dialog" class="modal-backdrop"><button>close</button></form>
 </dialog>
 
 <script src="/static/app.js"></script>

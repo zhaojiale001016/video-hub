@@ -134,10 +134,11 @@ def _hub_download(item_id=0, limit=0):
     return _req("POST", "/api/download", params={"limit": limit}, timeout=15)
 
 
-def _hub_import(path, line="local", title="", process=True, cover=""):
+def _hub_import(path, line="local", title="", process=True, cover="",
+                desc="", tags=None, subtitle=""):
     return _req("POST", "/api/import", timeout=15, json={
         "path": path, "line": line, "title": title, "process": process,
-        "cover": cover})
+        "cover": cover, "desc": desc, "tags": tags or [], "subtitle": subtitle})
 
 
 def _hub_skip(item_id, undo=False):
@@ -243,10 +244,11 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "item_id": _I, "limit": _I}}},
     {"name": "hub_import", "fn": _hub_import,
-     "description": "导入本地视频文件进流水线(复制入下载目录, 默认自制版权)。process=True 异步字幕+元数据→ready 返回 job_id; False 只入库停 new。cover=封面图路径(可空: 自动用视频同目录同名图片)",
+     "description": "导入本地视频文件进流水线(本地线=原创线: 复制入下载目录, 默认自制版权, 不做撞稿预检, 不加侵权免责声明)。title/desc/tags 给了就原样保留, 没给的由 LLM 补。subtitle=该条字幕策略(always/auto/subs_only/never, 空=跟随内容线)。process=True 异步字幕+元数据→ready 返回 job_id; False 只入库停 new。cover=封面图路径(可空: 自动用视频同目录同名图片)",
      "inputSchema": {"type": "object", "properties": {
          "path": _S, "line": _S, "title": _S, "process": _B,
-         "cover": _S},
+         "cover": _S, "desc": _S, "subtitle": _S,
+         "tags": {"type": "array", "items": {"type": "string"}}},
          "required": ["path"]}},
     {"name": "hub_skip", "fn": _hub_skip,
      "description": "跳过(删文件腾磁盘); undo=True 撤销并清 archive 允许重下",
@@ -268,7 +270,7 @@ TOOLS = [
      "description": "全部订阅源+健康档案(最近轮询/新增/错误)",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "hub_add_source", "fn": _hub_add_source,
-     "description": "加订阅源。kind: channel/search; line: 任意小写内容线slug; subtitle 可覆盖线策略(always/auto/subs_only/never)",
+     "description": "加订阅源。kind: channel/search/douyin(抖音主页或单条链接); line: 任意小写内容线slug; subtitle 可覆盖线策略(always/auto/subs_only/never)",
      "inputSchema": {"type": "object", "properties": {
          "name": _S, "url": _S, "line": _S, "kind": _S,
          "tid": _I, "limit": _I, "subtitle": _S},

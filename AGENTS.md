@@ -8,13 +8,15 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 12 个模块: config(覆盖层) db(sqlite) downloader(下载+黑段修剪+本地导入+封面:build_covers 源缩略图优先/抽帧兜底→模糊底竖版→横竖分别压钩子字) precheck(撞稿) subtitle(whisper+烧录) metagen(LLM) llm(后端适配) missions(B站活动) uploader(B站投递) multipub(sau多平台+平台中枢) progress errfmt(子进程错误归类) |
-| `web/app.py` | FastAPI 管理台, 全部 API + 后台任务 + 启动调和 |
-| `web/static/` | 前端(index.html 外壳 + app.js 逻辑 + style.css, vanilla JS + daisyUI) |
+| `pipeline/` | 15 个模块: config(覆盖层) db(sqlite) downloader(下载+黑段修剪+本地导入+封面:build_covers 源缩略图优先/抽帧兜底→模糊底竖版→横竖分别压钩子字+闲时窗+抖音源接入) precheck(撞稿) subtitle(whisper+烧录+资源策略) metagen(LLM) llm(后端适配) missions(B站活动) uploader(B站投递) multipub(sau多平台+平台中枢) progress errfmt(子进程错误归类) notify(多渠道推送) dubbing(TTS配音) douyin_src(抖音源适配) |
+| `web/app.py` | FastAPI 控制台后端, 全部 API + 后台任务 + 调度器 + 启动调和 |
+| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由六视图: dashboard/queue/sources/platforms/jobs/settings) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
 | `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(23 个 hub_* 工具进 dsh 工具系统) |
 | `vendor/sau/` | social-auto-upload vendored 副本(见 PATCHES.md 本地补丁清单) |
+| `vendor/douyindl/` | cacity/VideoHub 抖音解析链 vendored 副本(见 PATCHES.md; F2→DLPanda→HelloTik→PeanutDL) |
 | `config/` | sources.yaml(私有)+example+overrides.json(私有,UI写入) |
+| `docs/` | 官网(GitHub Pages): index.html + llms.txt + dsh-index.json(插件市场索引) |
 
 ## 关键语义(改代码前必读)
 
@@ -30,11 +32,17 @@
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿
 - **published 不可 PATCH**(与线上稿件脱节), publish() 对 published 放行是为补投(去重保护)
+- **闲时窗**: `settings.idle_window="HH:MM-HH:MM"`(可跨零点)只 gate **自动**下载(process_new_items); 手动下载/发布/轮询不受限。`downloader.idle_window_open` 是判定入口
+- **配音腿**: `dub.enabled` 时 process_new_items 烧录后跑 `dubbing.maybe_dub` → 出 `video_dub.mp4` 并换 `file_path`(只换音轨不重编码); `video_dub` 文件名是防重跑守卫。`dub.lines` 按线开关; 后端 edge/minimax/doubao/kokoro 可拔插
+- **抖音源**: `sources[].kind: douyin` 或 url 为 douyin.com 域名 → `poll`/`download` 走 `douyin_src` 而非 yt-dlp; 用户主页订阅需 `douyin_cookie`(或环境变量), 单条视频/图集链接免 cookie
+- **多渠道推送**: `settings.notify` dict 配哪个推哪个(bark/ntfy/telegram/dingtalk/xizhi/pushplus/email); `notify.push` 由 `web/app.py::_notify` 统一调用, 与 macOS 桌面通知并行不互替
+- **whisper 资源策略**: `subtitles.whisper_profile`(eco/balanced/performance)映射 cpu_threads+进程 nice; 改动集中在 `subtitle._model`
+- **本地原创线**: `platform=local` 即原创——`metagen.is_original` 是判定入口。差异化: 创作者口吻元数据(无免责声明, `SYSTEM_ORIGINAL`)、创作者填的 title/desc/tags 原样保留、发布不做撞稿预检(同名自查保留)、`dub.enabled_for` 缺省 false、`_prune_stale_new` 豁免。入库走 `downloader.import_local_file`(内容指纹判重); 处理走独立 `import:<id>` 任务族(`POST /api/items/{id}/process`, 订阅源条目 400), 不占下载额度。判 local 一律用 `platform=="local"`, 别用 `source_name`/`line` 猜
 
 ## 环境命令
 
 ```bash
-.venv/bin/python -m pytest tests/ -q          # 单测+集成测试(188例, 含 dsh 插件包/TestClient)
+.venv/bin/python -m pytest tests/ -q          # 单测+集成测试(含 dsh 插件包/TestClient/前端冒烟/设置键双向核对)
 .venv/bin/python -m compileall pipeline web cli.py mcp_server.py
 node tests/frontend_smoke.mjs                   # 前端冒烟(node vm + 假 DOM; pytest 里也会跑)
 (cd vendor/sau && .venv/bin/python -m pytest tests -q -p no:cacheprovider)   # sau 自带用例(起真浏览器, ~45s; 6 例既有失败: article 渲染缺 node 依赖/抖音声明/ins/macOS 路径)
@@ -46,12 +54,15 @@ curl -s http://127.0.0.1:8600/api/stats        # 服务在跑时
 ## 提交约定
 
 - 测试先行: 改 `pipeline/` 逻辑先在 tests/ 补用例
-- 改 `vendor/sau/` 必须同步登记 `vendor/sau/PATCHES.md`
+- 改 `vendor/` 下 vendored 包必须同步登记对应 `PATCHES.md`(sau/douyindl)
 - 涉及新平台: 改 `multipub.SAU_PLATFORMS/PLATFORMS` + 能力矩阵 + 跑 `test_multipub`
-- 配置项进 UI: `SETTINGS_SCHEMA` + SGROUPS(前端) + example.yaml 注释三处同步
+- 配置项进 UI: `SETTINGS_SCHEMA` + SGROUPS(前端) + example.yaml 注释三处同步(前两处由 `tests/test_frontend.py::test_settings_ui_matches_schema` 双向核对)
+- 改前端: 同步 `tests/frontend_smoke.mjs`(node vm + 假 DOM, 断言渲染产物里的类名/文案); 内联事件引用的函数必须是 app.js 顶层函数
+- 发版: CHANGELOG 加条目 + `docs/index.html` 首屏版本号 + `docs/llms.txt` 版本号; dsh 插件改了才动 `plugins/dsh-video-hub/package.json` 版本与 `docs/dsh-index.json`(需提交后的 commit hash)
 
 ## 已知设计约束(非缺陷)
 
 - **sau 上传器异构**: 每平台浏览器自动化特征各异, 风控改版即碎——以"投递结果记账+补投"兜底而非预判全部风控
 - **Docker 场景受限**: 容器内跑不了有头浏览器(扫码登录需宿主机先 login-extra 生成 cookie 再挂载); B站 QR 登录走 API 不受限
-- **前端无框架**: `web/static/` 已拆 index.html(标记)/app.js(逻辑)/style.css(样式); 原生 JS 无构建链, 加视图直接改对应文件
+- **前端无框架**: `web/static/` = index.html(外壳+弹层)/app.js(逻辑)/style.css(设计变量+组件); 原生 JS 无构建链。加视图: `VIEWS` 登记 + `route()` 分发表加渲染函数 + `renderNav` 加入口。颜色只用 CSS 变量(明暗主题共用), 不写死色值
+- **官网** `docs/`(GitHub Pages 根): index.html 单文件自包含无外链资源; 控制台示意是 CSS 模型+示例数据, 不放含真实账号/稿件的截图

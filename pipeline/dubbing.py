@@ -1,0 +1,367 @@
+"""TTS 配音：给已下好的视频配中文解说音轨。
+
+借鉴 cacity/VideoHub dubbing_engine 的思路，按本仓架构重做:
+- 时机: 字幕烧录之后(发布文件已定型), 只换音轨 -c:v copy, 不再重编码
+- subtitle   模式: 逐条中文字幕(video.zh.srt)TTS, 落在原 cue 起点;
+                   后一条 cue 起点是硬边界, 超长按比例压缩(上限 max_speed)
+- commentary 模式: LLM 按转写稿写解说词({t,text} 段落), TTS 后按 t 落位,
+                   原声压到 bg_volume 垫底——搬运稿→二创解说稿的最低成本路径
+- backend: edge(免费默认,edge-tts) | minimax | doubao | kokoro(本地)
+- 配音是增强项: 任一环节失败都跳过, 绝不阻塞流水线
+"""
+import json
+import logging
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+from . import config as C
+from . import llm
+from . import subtitle as _sub
+
+log = logging.getLogger("dubbing")
+
+_SR = 16000                      # 配音轨统一采样率(语音够用, 体积小)
+
+_DEFAULT_VOICE = {
+    "edge": "zh-CN-YunxiNeural",
+    "minimax": "female-shaonv",
+    "doubao": "BV701_streaming",
+    "kokoro": "zf_xiaoxiao",
+}
+
+
+def _dub_cfg(cfg: dict) -> dict:
+    return cfg.get("dub") or {}
+
+
+def enabled_for(item: dict, cfg: dict) -> bool:
+    dc = _dub_cfg(cfg)
+    if not dc.get("enabled"):
+        return False
+    lines = dc.get("lines") or {}
+    # 本地原创稿带的是创作者自己的原声: 缺省不配, 只有该线显式写 true 才配
+    default = (item.get("platform") or "") != "local"
+    return bool(lines.get(item.get("line", ""), default))  # 搬运线缺省全开, 可按线关
+
+
+# ---------------- TTS 后端 ----------------
+
+def _tts_backend(cfg: dict):
+    """返回 synth(text, out_path)->bool 的函数; 不可用返回 None。"""
+    dc = _dub_cfg(cfg)
+    backend = str(dc.get("backend") or "edge").lower()
+    voice = dc.get("voice") or _DEFAULT_VOICE.get(backend, "")
+    speed = float(dc.get("speed") or 1.0)
+
+    if backend == "edge":
+        try:
+            import edge_tts
+        except ImportError:
+            log.warning("dub: edge-tts 未安装(pip install edge-tts)")
+            return None
+        rate = f"{int((speed - 1) * 100):+d}%"
+
+        def synth(text: str, out: str) -> bool:
+            import asyncio
+            async def _go():
+                await edge_tts.Communicate(text, voice, rate=rate).save(out)
+            try:
+                asyncio.run(_go())
+                return Path(out).exists() and Path(out).stat().st_size > 0
+            except Exception as e:
+                log.info("edge-tts failed: %s", e)
+                return False
+        return synth
+
+    if backend == "minimax":
+        import httpx
+        key = os.environ.get(dc.get("minimax_key_env", "MINIMAX_API_KEY"), "")
+        if not key:
+            log.warning("dub: %s 未设置", dc.get("minimax_key_env", "MINIMAX_API_KEY"))
+            return None
+        url = dc.get("minimax_url") or "https://api.minimaxi.com/v1/t2a_v2"
+
+        def synth(text: str, out: str) -> bool:
+            try:
+                r = httpx.post(url, timeout=120,
+                               headers={"Authorization": f"Bearer {key}"},
+                               json={"model": dc.get("minimax_model") or "speech-2.8-turbo",
+                                     "text": text[:9000], "stream": False,
+                                     "language_boost": "Chinese",
+                                     "output_format": "hex",
+                                     "voice_setting": {"voice_id": voice,
+                                                       "speed": speed, "vol": 1, "pitch": 0},
+                                     "audio_setting": {"sample_rate": 32000, "bitrate": 128000,
+                                                       "format": "wav", "channel": 1}})
+                d = r.json()
+                if (d.get("base_resp") or {}).get("status_code", 0) != 0:
+                    log.info("minimax tts: %s", str(d.get("base_resp"))[:200])
+                    return False
+                hexs = ((d.get("data") or {}).get("audio") or "")
+                Path(out).write_bytes(bytes.fromhex(hexs))
+                return True
+            except Exception as e:
+                log.info("minimax tts failed: %s", e)
+                return False
+        return synth
+
+    if backend == "doubao":
+        import httpx
+        appid = os.environ.get(dc.get("doubao_appid_env", "DOUBAO_TTS_APP_ID"), "")
+        token = os.environ.get(dc.get("doubao_token_env", "DOUBAO_TTS_ACCESS_TOKEN"), "")
+        if not appid or not token:
+            log.warning("dub: DOUBAO_TTS_APP_ID/ACCESS_TOKEN 未设置")
+            return None
+        api = (dc.get("doubao_url") or
+               "https://openspeech.bytedance.com/api/v1/tts").rstrip("/")
+
+        def synth(text: str, out: str) -> bool:
+            try:
+                req = {"app": {"appid": appid, "token": token,
+                               "cluster": dc.get("doubao_cluster") or "volcano_tts"},
+                       "user": {"uid": "video-hub"},
+                       "audio": {"voice_type": voice, "encoding": "mp3",
+                                 "speed_ratio": speed},
+                       "request": {"reqid": __import__("uuid").uuid4().hex,
+                                   "text": text[:4900], "operation": "query"}}
+                r = httpx.post(api, timeout=60,
+                               headers={"Authorization": f"Bearer;{token}"},
+                               json=req)
+                d = r.json()
+                audio = d.get("data")
+                if r.status_code != 200 or not audio:
+                    log.info("doubao tts: %s", str(d)[:200])
+                    return False
+                Path(out).write_bytes(__import__("base64").b64decode(audio))
+                return True
+            except Exception as e:
+                log.info("doubao tts failed: %s", e)
+                return False
+        return synth
+
+    if backend == "kokoro":
+        try:
+            from kokoro import KPipeline
+        except ImportError:
+            log.warning("dub: kokoro 未安装(pip install kokoro)")
+            return None
+        _pipe = {}
+
+        def synth(text: str, out: str) -> bool:
+            try:
+                if "p" not in _pipe:
+                    _pipe["p"] = KPipeline(lang_code="z")
+                import soundfile as sf
+                chunks = [a for _, _, a in _pipe["p"](text, voice=voice, speed=speed)]
+                if not chunks:
+                    return False
+                sf.write(out, np.concatenate(chunks), 24000)
+                return True
+            except Exception as e:
+                log.info("kokoro tts failed: %s", e)
+                return False
+        return synth
+
+    log.warning("dub: 未知 backend %r", backend)
+    return None
+
+
+# ---------------- 音频装配 ----------------
+
+def _decode_mono(path: str) -> np.ndarray:
+    """任意音频 → 16k 单声道 float32。"""
+    raw = subprocess.run(["ffmpeg", "-v", "quiet", "-i", path,
+                          "-ac", "1", "-ar", str(_SR), "-f", "f32le", "-"],
+                         capture_output=True).stdout
+    return np.frombuffer(raw, dtype=np.float32)
+
+
+def _fit(arr: np.ndarray, max_len: int, max_speed: float) -> np.ndarray:
+    """放进 max_len 采样点: 超了线性重采样压缩(≤max_speed), 再超截断。"""
+    if len(arr) <= max_len or max_len <= 0:
+        return arr
+    ratio = len(arr) / max_len
+    if ratio <= max_speed:                      # 重采样压缩进缝
+        idx = np.linspace(0, len(arr) - 1, max_len)
+        return np.interp(idx, np.arange(len(arr)), arr).astype(np.float32)
+    return arr[:max_len]                        # 压不动就截断
+
+
+def _video_duration(video_path: str) -> float:
+    return _sub._video_duration(video_path)
+
+
+def _has_audio(video_path: str) -> bool:
+    r = subprocess.run(["ffprobe", "-v", "quiet", "-select_streams", "a",
+                        "-show_entries", "stream=index", "-of", "csv=p=0",
+                        video_path], capture_output=True, text=True)
+    return bool(r.stdout.strip())
+
+
+def _synth_all(segs: list[dict], synth, workdir: Path, item_id: int) -> list[dict]:
+    """逐段 TTS。segs: [{t, dur_cap, text}] → 补 audio(np.ndarray)。"""
+    from . import progress
+    out = []
+    for i, s in enumerate(segs):
+        clip = str(workdir / f"tts_{i:04d}.mp3")
+        if synth(s["text"], clip):
+            a = _decode_mono(clip)
+            if len(a):
+                s["audio"] = a
+                out.append(s)
+        if item_id:
+            progress.set_stage(item_id, "配音中", (i + 1) / len(segs) * 0.7,
+                               f"TTS {i + 1}/{len(segs)}")
+    return out
+
+
+def _build_narration(segs: list[dict], total_s: float, cfg: dict) -> np.ndarray:
+    """配音轨: 段间起点约束, 段长硬边界=下一段起点(或片尾)。"""
+    max_speed = float(_dub_cfg(cfg).get("max_speed") or 1.6)
+    n = int(total_s * _SR) + _SR
+    track = np.zeros(n, dtype=np.float32)
+    for i, s in enumerate(segs):
+        start = max(0, int(s["t"] * _SR))
+        if start >= n:
+            continue
+        hard_end = int((segs[i + 1]["t"] if i + 1 < len(segs) else total_s) * _SR)
+        hard_end = min(n, max(hard_end, start + _SR))      # 至少留 1s
+        slot = _fit(s["audio"], hard_end - start, max_speed)
+        end = start + len(slot)
+        track[start:end] += slot                           # 重叠相加兜底
+    return np.clip(track, -1, 1)
+
+
+def _mix(video_path: str, narration: np.ndarray, out_path: str, bg_vol: float) -> bool:
+    """原声压 bg_vol + 配音轨 amix, 视频 -c:v copy。"""
+    raw = str(Path(video_path).with_name("narr.pcm"))
+    Path(raw).write_bytes(narration.astype("<f4").tobytes())
+    try:
+        if _has_audio(video_path):
+            # normalize=0: amix 默认按输入数均分音量, 会把配音压掉一半
+            fc = (f"[0:a]volume={bg_vol}[a0];"
+                  f"[1:a]anull[a1];[a0][a1]amix=inputs=2:duration=first:"
+                  f"dropout_transition=0:normalize=0[aout]")
+        else:
+            fc = "[1:a]anull[aout]"
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-i", video_path,
+             "-f", "f32le", "-ar", str(_SR), "-ac", "1", "-i", raw,
+             "-filter_complex", fc, "-map", "0:v", "-map", "[aout]",
+             "-c:v", "copy", "-c:a", "aac", out_path],
+            capture_output=True, text=True)
+        if r.returncode != 0 or not Path(out_path).exists():
+            log.warning("dub mix failed: %s", (r.stderr or "")[-300:])
+            return False
+        return True
+    finally:
+        Path(raw).unlink(missing_ok=True)
+
+
+# ---------------- commentary 解说稿 ----------------
+
+_COMM_SCHEMA = {"type": "object",
+                "properties": {"segments": {"type": "array",
+                               "items": {"type": "object",
+                                         "properties": {"t": {"type": "number"},
+                                                        "text": {"type": "string"}},
+                                         "required": ["t", "text"]}}},
+                "required": ["segments"]}
+
+_COMM_SYSTEM = (
+    "你是短视频解说撰稿。根据给定的原片字幕(带秒级时间戳)写中文解说词。"
+    "要求: 口语化第三人称旁观叙述, 不照抄原句, 每段≤40字;"
+    "段落落在与内容对应的时间点上, 覆盖全片; 段数=片长(秒)/15 取整, 最少3段最多40段。"
+    "输出JSON: {\"segments\":[{\"t\":起点秒数,\"text\":\"解说句\"}]}。")
+
+
+def _commentary_segs(item: dict, srt_path: str, total_s: float, cfg: dict) -> list[dict]:
+    cues = _sub._parse_blocks(Path(srt_path).read_text(encoding="utf-8", errors="ignore"))
+    if not cues:
+        return []
+    plain = "\n".join(f"[{_sub._ts_sec(s):.0f}s] {t}" for s, _, t in cues)
+    data = llm.gen_json(cfg, _COMM_SYSTEM,
+                        f"片长{int(total_s)}秒, 标题《{item.get('title') or item.get('orig_title')}》\n"
+                        f"字幕:\n{plain[:12000]}", schema=_COMM_SCHEMA)
+    segs = []
+    for s in ((data or {}).get("segments") or []):
+        try:
+            t, tx = float(s["t"]), str(s["text"]).strip()
+        except (TypeError, ValueError):
+            continue
+        if tx and 0 <= t < total_s:
+            segs.append({"t": t, "text": tx})
+    segs.sort(key=lambda x: x["t"])
+    return segs
+
+
+def _subtitle_segs(srt_path: str, total_s: float) -> list[dict]:
+    return [{"t": _sub._ts_sec(st), "text": tx}
+            for st, _, tx in
+            _sub._parse_blocks(Path(srt_path).read_text(encoding="utf-8", errors="ignore"))
+            if _sub._ts_sec(st) < total_s]
+
+
+# ---------------- 入口 ----------------
+
+def maybe_dub(item: dict, cfg: dict) -> dict:
+    """条件满足就给当前发布文件配音轨。返回 {} 或 {file_path}。"""
+    if not enabled_for(item, cfg):
+        return {}
+    video = item.get("file_path") or ""
+    if not video or not Path(video).exists():
+        return {}
+    if Path(video).stem == "video_dub":
+        return {}                       # 已配过, 防重跑把配音再叠一层
+    mode = str(_dub_cfg(cfg).get("mode") or "subtitle").lower()
+    zh = str(Path(video).with_name("video.zh.srt"))
+    orig = str(Path(video).with_name("video.orig.srt"))
+    if mode == "commentary":            # 解说稿只当素材读, 原文字幕也能用
+        srt = next((p for p in (zh, orig, item.get("subtitle_path") or "")
+                    if p and Path(p).exists()), "")
+    else:
+        # subtitle 模式只认译出来的 video.zh.srt: 它存在=原片是外语。
+        # 原片本就是中文(无译稿)再配一遍是中文叠中文; 外语原文拿中文音色念更不行
+        srt = zh if Path(zh).exists() else ""
+    if not srt:
+        log.info("dub: #%s 无可用字幕稿(mode=%s), 跳过", item.get("id"), mode)
+        return {}
+    synth = _tts_backend(cfg)
+    if not synth:
+        return {}
+    total = _video_duration(video)
+    if total <= 0:
+        return {}
+    if mode == "commentary":
+        segs = _commentary_segs(item, srt, total, cfg)
+    else:
+        segs = _subtitle_segs(srt, total)
+    if not segs:
+        log.info("dub: #%s 无配音段落", item.get("id"))
+        return {}
+    iid = item.get("id") or 0
+    workdir = Path(video).parent / ".dubwork"
+    workdir.mkdir(exist_ok=True)
+    try:
+        from . import progress
+        progress.set_stage(iid, "配音中", 0, f"{len(segs)}段")
+        got = _synth_all(segs, synth, workdir, iid)
+        if not got:
+            log.warning("dub: #%s TTS 全部失败", iid)
+            return {}
+        narr = _build_narration(got, total, cfg)
+        bgv = _dub_cfg(cfg).get("bg_volume")
+        bg = 0.10 if bgv in (None, "") else float(bgv)     # 0 是合法值(全静)
+        bg = 0.0 if mode == "commentary" and _dub_cfg(cfg).get("mute_orig") else bg
+        out = str(Path(video).with_name("video_dub.mp4"))
+        if not _mix(video, narr, out, bg):
+            return {}
+        log.info("dub: #%s 配音完成 %d/%d段 → %s", iid, len(got), len(segs), out)
+        return {"file_path": out, "_dub_old": video}
+    finally:
+        import shutil
+        shutil.rmtree(workdir, ignore_errors=True)

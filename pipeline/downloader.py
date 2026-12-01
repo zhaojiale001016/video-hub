@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -66,6 +67,10 @@ def _blocked(e: dict, cfg: dict, src: dict) -> str | None:
 
 def poll_source(src: dict, cfg: dict, db: DB) -> dict:
     """拉取一个订阅源的最新条目，新视频入库。返回统计。"""
+    from . import douyin_src
+    if (src.get("kind") == "douyin" or src.get("type") == "douyin"
+            or douyin_src.is_douyin_url(src.get("url") or "")):
+        return douyin_src.poll(src, cfg, db)          # 抖音源走专用解析链
     # 每源可自定义 limit(搜索源调小防同类内容刷屏)，再被全局 per_source_poll_cap 封顶
     limit = int(src.get("limit") or C.get_setting(cfg, "poll_limit", 15))
     limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 30) or 30))
@@ -119,8 +124,32 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
     return out
 
 
+def idle_window_open(cfg: dict, now: float | None = None) -> bool:
+    """settings.idle_window="HH:MM-HH:MM" 内才返回 True; 留空/格式错=不限。
+    借鉴闲时队列: 下载/转写这类重活只塞进闲时窗, 跨零点窗口(22:00-06:00)支持。
+    手动触发的下载不受此限(由调用方决定是否检查)。"""
+    import time as _t
+    w = str(C.get_setting(cfg, "idle_window") or "").strip()
+    if not w:
+        return True
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", w)
+    if not m:
+        return True
+    lt = _t.localtime(now if now is not None else _t.time())
+    cur = lt.tm_hour * 60 + lt.tm_min
+    start = int(m.group(1)) * 60 + int(m.group(2))
+    end = int(m.group(3)) * 60 + int(m.group(4))
+    if start == end:
+        return False                       # 起止相同视为"不要跑"而非全天
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end       # 跨零点
+
+
 def download_item(item: dict, cfg: dict) -> dict:
     """下载视频+封面+字幕到 data/downloads/<id>/，返回文件路径。"""
+    if item.get("platform") == "local" and not item.get("source_url"):
+        raise RuntimeError("本地稿件的视频文件已清理, 无处可重下——请重新导入原文件(同内容会复活本条目)")
     item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(item["id"])
     import shutil
     free_gb = shutil.disk_usage(str(item_dir.parent if item_dir.parent.exists() else ".")).free / (1 << 30)
@@ -175,8 +204,12 @@ def download_item(item: dict, cfg: dict) -> dict:
     url = item["source_url"]
     if not url:
         raise RuntimeError("no source_url")
-    with YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    from . import douyin_src
+    if item.get("platform") == "douyin" or douyin_src.is_douyin_url(url):
+        douyin_src.download_video(url, item_dir, cfg)  # 抖音: 专用解析链下载
+    else:
+        with YoutubeDL(opts) as ydl:
+            ydl.download([url])
 
     files = {"file_path": "", "cover_path": "", "subtitle_path": ""}
     for ext in ("mp4", "mkv", "webm", "mov"):
@@ -580,6 +613,25 @@ def cleanup_stale(cfg: dict, db: DB, days: int = 7) -> dict:
     return {"freed_gb": round(freed / (1 << 30), 2), "removed": removed}
 
 
+def _keep_own_meta(item: dict, meta: dict) -> dict:
+    """本地原创稿: 创作者导入时自己给的标题/简介/标签原样保留, 生成结果只补空缺。
+    (之后在详情里点「重生成」是用户主动要改写, 不走这里。)"""
+    if item.get("platform") != "local":
+        return meta
+    out = dict(meta)
+    if (item.get("title") or "").strip():
+        out["title"] = item["title"]
+    if (item.get("description") or "").strip():
+        out["desc"] = item["description"]
+    try:
+        own = [t for t in json.loads(item.get("tags") or "[]") if str(t).strip()]
+    except ValueError:
+        own = []
+    if own:
+        out["tags"] = own
+    return out
+
+
 def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                       progress=None, item_ids: list[int] | None = None,
                       ignore_cap: bool = False) -> list[dict]:
@@ -644,9 +696,21 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             sub_fields = subtitle.ensure_zh_subtitle(db.get(item["id"]), cfg)
             if sub_fields:
                 db.update(item["id"], **sub_fields)
+            # TTS 配音(可选): 字幕/解说稿→配音轨混入, 替换 file_path
+            from . import dubbing
+            dub_fields = dubbing.maybe_dub(db.get(item["id"]), cfg)
+            if dub_fields:
+                old = dub_fields.pop("_dub_old", "")
+                db.update(item["id"], **dub_fields)
+                if old and old != dub_fields.get("file_path"):
+                    try:
+                        Path(old).unlink()
+                    except OSError:
+                        pass
             from . import progress as prog
             prog.set_stage(item["id"], "生成标题中")
-            meta = gen(db.get(item["id"]), cfg, db)  # 重取: 字幕步骤可能改了file_path/subtitle_path
+            cur = db.get(item["id"])            # 重取: 字幕步骤可能改了file_path/subtitle_path
+            meta = _keep_own_meta(cur, gen(cur, cfg, db))
             db.set_meta(item["id"], meta["title"], meta["desc"], meta["tags"], meta["tid"])
             db.set_status(item["id"], "ready")
             msg = f"#{item['id']} 完成 → {meta['title'][:45]}"
@@ -769,12 +833,17 @@ def _adopt_cover(src: Path, item_dir: Path) -> str:
 
 def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
                       title: str = "", source_name: str = "本地导入",
-                      cover: str = "") -> dict:
+                      cover: str = "", desc: str = "", tags: list | None = None,
+                      subtitle: str = "", move: bool = False) -> dict:
     """把本地视频文件收进流水线: 复制进 download_dir/<id>/ 约定布局 + 封面。
     封面: cover 显式指定 → 否则视频同目录同名图片 → 都没有按内容线策略
     (auto/plain 抽帧, manual 留空)。自带封面原样使用不压字。
     入库 status=new 但 file_path 已就位——process_new_items 会跳过下载直接
-    字幕+元数据→ready。source_id=内容指纹, 同内容重复导入被唯一键挡住。"""
+    字幕+元数据→ready。source_id=内容指纹, 同内容重复导入被唯一键挡住。
+    本地线按「自己的原创」对待: title/desc/tags 是创作者自己给的, 处理时原样保留
+    (LLM 只补没给的字段); subtitle 是该条的字幕策略覆盖(always/auto/subs_only/never);
+    move=True 用移动代替复制(上传临时文件用, 省一倍磁盘)。
+    同内容的旧条目若文件已被清理(跳过/失败后清理)且未发布 → 原地复活而不是拒绝。"""
     import re
     p = Path(path).expanduser().resolve()
     if not p.is_file():
@@ -792,20 +861,36 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
             raise ValueError(f"封面须为 {'/'.join(_COVER_EXTS)}")
     else:
         own = _sidecar_cover(p)
+    if subtitle and subtitle not in ("always", "auto", "subs_only", "never"):
+        raise ValueError("subtitle 须为 always/auto/subs_only/never")
+    tags = [str(t).strip().lstrip("#")[:20] for t in (tags or []) if str(t).strip()][:12]
     sid = "local-" + _local_fingerprint(p)
     item_id = db.insert_item({
         "source_name": source_name, "line": line or "local", "platform": "local",
         "source_id": sid, "source_url": "",
-        "orig_title": title or p.stem, "orig_desc": "", "uploader": "",
+        "orig_title": title or p.stem, "orig_desc": desc or "", "uploader": "",
         "duration": _probe_duration(p), "upload_date": "", "tid": 0,
     })
+    revived = False
     if item_id is None:
-        return {"ok": False, "error": "该视频内容已导入过(同文件内容指纹)"}
+        old = db.find_source("local", sid) or {}
+        gone = not (old.get("file_path") and Path(old["file_path"]).exists())
+        if not old or old.get("status") == "published" or not gone:
+            return {"ok": False, "id": old.get("id"),
+                    "error": f"该视频内容已导入过(#{old.get('id')}, 同文件内容指纹)"}
+        # 旧条目的文件已清理(跳过/失败后清理) → 用这次的文件原地复活
+        item_id, revived = old["id"], True
+        db.update(item_id, status="new", fail_reason="", retries=0, line=line or "local",
+                  orig_title=title or p.stem, orig_desc=desc or "",
+                  file_path="", cover_path="", cover_portrait_path="", subtitle_path="",
+                  cover_text="")
     item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(item_id)
     item_dir.mkdir(parents=True, exist_ok=True)
     dst = item_dir / ("video" + p.suffix.lower())
-    shutil.copy2(str(p), str(dst))
-    files = {"file_path": str(dst), "copyright": 1}   # 本地文件无出处→默认自制, 可抽屉改
+    (shutil.move if move else shutil.copy2)(str(p), str(dst))
+    files = {"file_path": str(dst), "copyright": 1,   # 本地文件无出处→默认自制, 可抽屉改
+             "title": title[:80], "description": desc or "",
+             "tags": json.dumps(tags, ensure_ascii=False), "sub_policy": subtitle or ""}
     if C.get_setting(cfg, "trim_black_intro", True) is not False:
         trim_leading_black(str(dst))            # 片头纯黑→平台首帧兜底全黑, 先剪掉
     it = {"orig_title": title or p.stem, "line": line or "local"}
@@ -822,5 +907,5 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
     files.update(build_covers(str(dst), it, cfg, item_dir,
                               src_cover=src_cover, as_is=bool(src_cover)))
     db.update(item_id, **files)
-    return {"ok": True, "id": item_id, "file_path": str(dst),
+    return {"ok": True, "id": item_id, "file_path": str(dst), "revived": revived,
             "cover": ("own" if src_cover else "auto") if files.get("cover_path") else "none"}

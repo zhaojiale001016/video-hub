@@ -86,7 +86,11 @@ def main():
     p = sub.add_parser("import", help="导入本地视频文件进流水线(复制入队+字幕+元数据)")
     p.add_argument("path", help="视频文件绝对路径(mp4/mkv/webm/mov/flv/avi/ts/m4v)")
     p.add_argument("--line", default="local", help="内容线 slug(默认 local)")
-    p.add_argument("--title", default="", help="原标题(默认取文件名)")
+    p.add_argument("--title", default="", help="你的标题(给了就原样用; 不给则取文件名交给 LLM 起)")
+    p.add_argument("--desc", default="", help="你的简介(给了就原样用; 不给则 LLM 写)")
+    p.add_argument("--tags", default="", help="你的标签, 逗号分隔(给了就原样用)")
+    p.add_argument("--subtitle", default="", choices=["", "always", "auto", "subs_only", "never"],
+                   help="该条字幕策略(默认跟随内容线): never=不加字幕, always=强制转写烧录")
     p.add_argument("--cover", default="", help="封面图路径(默认找视频同目录同名图片; 都没有按内容线封面策略)")
     p.add_argument("--no-process", action="store_true", help="只入库不处理(停 new)")
     p = sub.add_parser("release-plugin", help="DSH插件发版: 同步 package.json 版本+dsh-index.json 条目")
@@ -106,8 +110,10 @@ def main():
 
     if args.cmd == "import":
         try:
-            r = downloader.import_local_file(args.path, cfg, db, line=args.line,
-                                             title=args.title, cover=args.cover)
+            r = downloader.import_local_file(
+                args.path, cfg, db, line=args.line, title=args.title, cover=args.cover,
+                desc=args.desc, subtitle=args.subtitle,
+                tags=[t for t in args.tags.replace("，", ",").split(",") if t.strip()])
         except ValueError as e:
             sys.exit(f"导入失败: {e}")
         if not r.get("ok"):

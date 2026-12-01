@@ -33,6 +33,8 @@ app = FastAPI(title="Video Hub · 视频搬运中台")
 
 DATA_DIR = Path(C.abs_path(cfg, "data"))
 DATA_DIR.mkdir(exist_ok=True)
+# 上传导入的临时落盘目录: 进程死在上传中途会留半截文件, 启动时清掉
+__import__("shutil").rmtree(DATA_DIR / "uploads", ignore_errors=True)
 # /media 只挂 download_dir——data/ 顶层有 cookies.json/pipeline.db 等敏感文件不能暴露
 DL_DIR = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
 DL_DIR.mkdir(parents=True, exist_ok=True)
@@ -193,7 +195,7 @@ def _run_or_409(name: str, fn, *args, **kwargs) -> str:
 
 
 def _notify(title: str, msg: str):
-    """桌面通知(本地跑才有意义): macOS osascript / Linux notify-send / 其他跳过。"""
+    """桌面通知(macOS osascript / Linux notify-send) + settings.notify 多渠道推送。"""
     try:
         import subprocess as sp
         import sys as _s
@@ -205,6 +207,11 @@ def _notify(title: str, msg: str):
         elif _s.platform.startswith("linux"):
             sp.run(["notify-send", title, msg],
                    capture_output=True, timeout=5)
+    except Exception:
+        pass
+    try:
+        from pipeline import notify
+        notify.push(cfg, title, msg)
     except Exception:
         pass
 
@@ -294,7 +301,10 @@ def _disk_stats() -> dict:
 def stats():
     c = db.counts()
     d = _disk_stats()
-    return {"counts": c, "published_today": db.published_today(),
+    return {"counts": c, "local_counts": {
+                s: db.count_items(status=s, origin="local")
+                for s in ("new", "downloaded", "ready", "published", "failed")},
+            "published_today": db.published_today(),
             "disk_free_gb": d["free"], "downloads_gb": d["used"],
             "daily_limit": C.get_setting(cfg, "daily_upload_limit", 5),
             "downloaded_today": db.downloaded_today(),
@@ -449,9 +459,15 @@ def _decorate(r: dict) -> dict:
 
 @app.get("/api/items")
 def items(status: str | None = None, line: str | None = None,
-          limit: int = 100, offset: int = 0, q: str | None = None):
-    rows = db.list_items(status=status, line=line, limit=limit, offset=offset, q=q)
-    total = db.count_items(status=status, line=line, q=q)
+          limit: int = 100, offset: int = 0, q: str | None = None,
+          origin: str | None = None):
+    """origin: local=本地导入(原创线) | feed=订阅源(搬运线) | 不传=全部。"""
+    if origin not in (None, "", "local", "feed"):
+        raise HTTPException(400, "origin 须为 local/feed")
+    origin = origin or None
+    rows = db.list_items(status=status, line=line, limit=limit, offset=offset, q=q,
+                         origin=origin)
+    total = db.count_items(status=status, line=line, q=q, origin=origin)
     rows = [_decorate(r) for r in rows]
     return {"items": rows, "total": total}
 
@@ -610,7 +626,8 @@ def bulk(body: dict = Body(...)):
         if not isinstance(f, dict):
             raise HTTPException(400, "需要 ids 或 filter")
         rows = db.list_items(status=need[action], line=f.get("line") or None,
-                             q=f.get("q") or None, limit=10 ** 6)
+                             q=f.get("q") or None, limit=10 ** 6,
+                             origin=f.get("origin") if f.get("origin") in ("local", "feed") else None)
     done, skipped = [], []
     for it in rows:
         st = it["status"]
@@ -768,28 +785,102 @@ def download_one(item_id: int):
 def import_local(body: dict = Body(...)):
     """导入本地视频文件进流水线(复制进 download_dir/<id>/, 默认自制版权)。
     process=true 时异步接字幕+元数据→ready, 返回 job_id; 否则停在 new。
-    cover=封面图绝对路径(可空: 自动找视频同目录同名图片, 再没有按内容线封面策略)。"""
+    cover=封面图绝对路径(可空: 自动找视频同目录同名图片, 再没有按内容线封面策略)。
+    本地线=原创线: title/desc/tags 给了就原样保留(LLM 只补没给的);
+    subtitle=该条字幕策略覆盖(always/auto/subs_only/never, 空=跟随内容线)。"""
     path = str(body.get("path") or "").strip()
     if not path:
         raise HTTPException(400, "path 必填(本机绝对路径)")
-    line = str(body.get("line") or "local").strip()
+    r = _import_local(path, body)
+    if not body.get("process", True):
+        return r
+    return {**r, "job_id": _process_imported(r["id"])}
+
+
+def _import_tags(v) -> list:
+    if isinstance(v, str):
+        v = re.split(r"[,，]", v)
+    return [str(t).strip() for t in (v or []) if str(t).strip()]
+
+
+def _import_local(path: str, opts: dict, move: bool = False) -> dict:
     try:
-        r = downloader.import_local_file(path, cfg, db, line=line,
-                                         title=str(body.get("title") or ""),
-                                         cover=str(body.get("cover") or "").strip())
+        r = downloader.import_local_file(
+            path, cfg, db, line=str(opts.get("line") or "local").strip(),
+            title=str(opts.get("title") or "").strip(),
+            cover=str(opts.get("cover") or "").strip(),
+            desc=str(opts.get("desc") or "").strip(),
+            tags=_import_tags(opts.get("tags")),
+            subtitle=str(opts.get("subtitle") or "").strip(), move=move)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, f"导入失败: {e}")
     if not r.get("ok"):
         raise HTTPException(400, r.get("error") or "导入失败")
-    if not body.get("process", True):
+    return r
+
+
+def _process_imported(item_id: int) -> str:
+    return _run_or_409(f"import:{item_id}",
+                       lambda: downloader.process_new_items(
+                           cfg, db, item_ids=[item_id], ignore_cap=True,
+                           progress=lambda m: _job_log(f"import:{item_id}", m)))
+
+
+@app.post("/api/items/{item_id}/process")
+def process_local(item_id: int):
+    """开始处理一条本地导入稿(字幕+元数据→ready)。走 import 任务族,
+    不与订阅源的下载任务互斥——自己的稿子不用排在几十条搬运下载后面。"""
+    it = db.get(item_id)
+    if not it:
+        raise HTTPException(404, "条目不存在")
+    if it.get("platform") != "local":
+        raise HTTPException(400, "仅本地导入稿可用; 订阅源条目走 /download")
+    if it["status"] not in ("new", "downloaded"):
+        raise HTTPException(400, f"status={it['status']} 无需处理")
+    return {"job_id": _process_imported(item_id)}
+
+
+@app.post("/api/import/upload")
+async def import_upload(request: Request, filename: str, line: str = "local",
+                        title: str = "", desc: str = "", tags: str = "",
+                        subtitle: str = "", process: bool = True):
+    """浏览器直接上传视频文件导入(请求体=文件字节, 流式落盘不进内存; 元数据走 query)。
+    给本地原创线用: 不必知道文件在本机的绝对路径。封面另走 /api/items/{id}/cover?mode=upload
+    ——要自带封面就先 process=false 导入, 传完封面再 POST /api/items/{id}/process 开始处理。"""
+    name = Path(filename).name                       # 只取文件名, 防路径穿越
+    if Path(name).suffix.lower() not in downloader.LOCAL_EXTS:
+        raise HTTPException(400, f"不支持的类型 {Path(name).suffix or name!r}"
+                                 f"(支持: {', '.join(sorted(downloader.LOCAL_EXTS))})")
+    import shutil
+    size = int(request.headers.get("content-length") or 0)
+    free = shutil.disk_usage(str(DATA_DIR)).free
+    min_free = float(C.get_setting(cfg, "min_free_gb", 10) or 10) * (1 << 30)
+    if size and free - size < min_free:
+        raise HTTPException(507, f"磁盘空间不足: 剩余 {free / (1 << 30):.0f}GB, "
+                                 f"传完会低于水位 {min_free / (1 << 30):.0f}GB")
+    tmp_dir = DATA_DIR / "uploads" / uuid.uuid4().hex[:12]
+    tmp_dir.mkdir(parents=True)
+    tmp = tmp_dir / name
+    try:
+        got = 0
+        with open(tmp, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                got += len(chunk)
+        if not got:
+            raise HTTPException(400, "空文件")
+        from starlette.concurrency import run_in_threadpool
+        r = await run_in_threadpool(
+            _import_local, str(tmp),
+            {"line": line, "title": title, "desc": desc,
+             "tags": tags, "subtitle": subtitle}, True)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    if not process:
         return r
-    jid = _run_or_409(f"import:{r['id']}",
-                  lambda: downloader.process_new_items(
-                      cfg, db, item_ids=[r["id"]], ignore_cap=True,
-                      progress=lambda m: _job_log(f"import:{r['id']}", m)))
-    return {**r, "job_id": jid}
+    return {**r, "job_id": _process_imported(r["id"])}
 
 
 def _next_slot_ts(used: set) -> int | None:
@@ -927,16 +1018,20 @@ def add_source(s: dict = Body(...)):
     if C.get_source(cfg, name):
         raise HTTPException(400, f"源 {name} 已存在")
     kind = s.get("kind") or "channel"
-    if kind not in ("channel", "search"):
-        raise HTTPException(400, "kind 须为 channel/search")
+    if kind not in ("channel", "search", "douyin"):
+        raise HTTPException(400, "kind 须为 channel/search/douyin")
     line = s.get("line") or ""
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", line):
         raise HTTPException(400, "line 须为小写字母/数字/_/- 的自定义内容线名, ≤20字符")
     url = str(s.get("url") or "").strip()
     if not url:
         raise HTTPException(400, "url 必填")
-    if kind == "channel" and not re.match(r"^https?://[\w.-]+", url):
-        raise HTTPException(400, "channel 源 url 须为 http(s):// 链接")
+    if kind in ("channel", "douyin") and not re.match(r"^https?://[\w.-]+", url):
+        raise HTTPException(400, f"{kind} 源 url 须为 http(s):// 链接")
+    if kind == "douyin":
+        from pipeline import douyin_src
+        if not douyin_src.is_douyin_url(url):
+            raise HTTPException(400, "douyin 源 url 须为 douyin.com 链接")
     if kind == "search" and not re.match(r"^ytsearch\d*:", url):
         raise HTTPException(400, "search 源 url 须为 ytsearch[数量]:关键词")
     if s.get("subtitle") not in (None, "", "always", "auto", "subs_only", "never"):
@@ -994,11 +1089,22 @@ SETTINGS_SCHEMA = {
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}
         "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
+        "idle_window": str,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
+        "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
+        "notify": dict,                     # 多渠道推送 {bark,ntfy,telegram_*,dingtalk,xizhi,pushplus,email}
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
     "missions": {"enabled": bool, "match": dict},
+    "dub": {
+        "enabled": bool, "mode": str, "backend": str, "voice": str,
+        "speed": float, "bg_volume": float, "max_speed": float,
+        "lines": dict, "mute_orig": bool,
+        "minimax_key_env": str, "minimax_model": str, "minimax_url": str,
+        "doubao_appid_env": str, "doubao_token_env": str,
+        "doubao_url": str, "doubao_cluster": str},
     "subtitles": {
         "enabled": bool, "whisper_model": str, "whisper_device": str,
+        "whisper_profile": str,             # eco|balanced|performance 资源策略
         "burn": bool, "font_size": int, "margin_v": int, "policy": dict},
     "llm": {
         "enabled": bool, "backend": str, "model": str, "timeout": int,
@@ -1058,7 +1164,11 @@ def put_settings(body: dict = Body(...)):
                         raise ValueError("default_copyright 须为 1 或 2")
                 elif typ is float:
                     v = float(v)
-                    if v < 0 or v > 1:
+                    # 允许 >1 的键按名放行(语速/压缩比/等待秒数); 其余仍是比例语义
+                    if k in ("speed", "max_speed", "cover_settle_s"):
+                        if v < 0 or v > 100:
+                            raise ValueError("须在 0~100 之间")
+                    elif v < 0 or v > 1:
                         raise ValueError("须在 0~1 之间")
                 elif typ is list:
                     if not isinstance(v, list):
@@ -1120,6 +1230,14 @@ def put_settings(body: dict = Body(...)):
     return {"ok": True, "applied": applied}
 
 
+@app.post("/api/notify/test")
+def notify_test():
+    """按当前 settings.notify 发一条测试推送, 返回 {渠道: 成功数}(空=没配渠道)。"""
+    from pipeline import notify
+    return {"sent": notify.push(cfg, "Video Hub 测试通知",
+                                "收到这条说明推送渠道配置正确。")}
+
+
 @app.get("/api/job-history")
 def jobs_history(limit: int = 30):
     """持久化任务历史: data/jobs.log 尾部，重启/跨天可见。"""
@@ -1176,13 +1294,16 @@ def _scheduler():
                 if d.get("alive") is False:
                     _notify("稿件下架", f"#{d['id']} {d['bvid']} 审核未通过/已下架")
             if bool(C.get_setting(cfg, "auto_download_after_poll", False)):
-                try:
-                    run_job("download",
-                            lambda: downloader.process_new_items(
-                                cfg, db,
-                                progress=lambda m: _job_log("download", m)))
-                except JobBusy:
-                    pass            # 已有下载类任务在跑, 本轮跳过
+                if not downloader.idle_window_open(cfg):
+                    log.info("scheduler: 非闲时窗口(idle_window), 本轮自动下载跳过")
+                else:
+                    try:
+                        run_job("download",
+                                lambda: downloader.process_new_items(
+                                    cfg, db,
+                                    progress=lambda m: _job_log("download", m)))
+                    except JobBusy:
+                        pass            # 已有下载类任务在跑, 本轮跳过
         except Exception:
             log.exception("scheduler tick failed")
 
@@ -1194,7 +1315,8 @@ def _prune_stale_new(max_age_days: int = 0):
         if max_age_days <= 0:
             return                            # 0 = 关闭积压清理
         cutoff = time.time() - max_age_days * 86400
-        stale = [r for r in db.list_items(status="new", limit=5000)
+        # 只清订阅源来的积压: 本地导入是用户亲手放进来的稿子, 放多久都不自动跳过
+        stale = [r for r in db.list_items(status="new", limit=5000, origin="feed")
                  if (r.get("created_at") or 0) < cutoff]
         for r in stale:
             db.set_status(r["id"], "skipped",

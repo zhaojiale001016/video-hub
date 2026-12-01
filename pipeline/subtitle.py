@@ -10,6 +10,7 @@
 """
 import json
 import logging
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -26,6 +27,31 @@ _SPEECH_MIN_CPM = 60          # 前3分钟字符/分钟阈值(VAD后)，低于�
 _CHECK_SECS = 180
 
 _model_cache: dict = {}
+
+# Whisper 资源策略(借鉴 cacity/VideoHub resource_policy):
+# 后台跑转写别吃满整机, 留余量给前台/上传任务。
+_WHISPER_PROFILES = {
+    "eco":         {"cpu_ratio": 0.30, "nice": 19},   # 省电让路: 慢但不卡机器
+    "balanced":    {"cpu_ratio": 0.50, "nice": 10},   # 默认
+    "performance": {"cpu_ratio": 0.80, "nice": 0},    # 独占: 专用机器才用
+}
+
+
+def _whisper_profile(cfg: dict) -> dict:
+    name = str(cfg.get("subtitles", {}).get("whisper_profile") or "balanced").lower()
+    return _WHISPER_PROFILES.get(name, _WHISPER_PROFILES["balanced"])
+
+
+def _apply_nice(target: int):
+    """POSIX nice 只降不升(升要权限)。一次性降到目标, 已是更低不动。"""
+    if os.name == "nt" or target <= 0:
+        return
+    try:
+        cur = os.nice(0)
+        if target > cur:
+            os.nice(target - cur)
+    except (AttributeError, OSError):
+        pass
 
 
 def _parse_blocks(text: str) -> list[tuple[str, str, str]]:
@@ -50,18 +76,26 @@ def _ts(sec: float) -> str:
 
 
 def _model(cfg: dict):
-    import os
     os.environ.setdefault("HF_HOME", str(C.ROOT / "data" / "models" / "hf"))
     from faster_whisper import WhisperModel
+    prof = _whisper_profile(cfg)
+    threads = max(1, round((os.cpu_count() or 4) * prof["cpu_ratio"]))
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ.setdefault(k, str(threads))
+    _apply_nice(prof["nice"])          # 进程级一次性降权, 服务整体随之变"闲"
     name = cfg.get("subtitles", {}).get("whisper_model", "small")
-    if name not in _model_cache:
+    key = (name, threads)              # 线程数进缓存键: 改档位不重启也生效
+    if key not in _model_cache:
+        _model_cache.clear()           # 只留一份模型, 换档/换模型时释放旧的
         dev = cfg.get("subtitles", {}).get("whisper_device", "cpu")
         try:
-            _model_cache[name] = WhisperModel(name, device=dev, compute_type="int8")
+            _model_cache[key] = WhisperModel(name, device=dev, compute_type="int8",
+                                             cpu_threads=threads)
         except Exception:
             # mps 等实验后端初始化失败时回退 cpu，不炸流水线
-            _model_cache[name] = WhisperModel(name, device="cpu", compute_type="int8")
-    return _model_cache[name]
+            _model_cache[key] = WhisperModel(name, device="cpu", compute_type="int8",
+                                             cpu_threads=threads)
+    return _model_cache[key]
 
 
 def _load_audio(video_path: str, secs: int | None = None):
@@ -355,12 +389,29 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0) -
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+POLICIES = ("always", "auto", "subs_only", "never")
+
+
 def _policy(item: dict, cfg: dict) -> str:
+    if item.get("sub_policy") in POLICIES:      # 条目级覆盖(本地导入时指定)最优先
+        return item["sub_policy"]
     src = C.get_source(cfg, item.get("source_name") or "") or {}
     if src.get("subtitle"):
         return src["subtitle"]
     line_pol = (cfg.get("subtitles", {}).get("policy") or {}).get(item.get("line", ""))
     return line_pol or "auto"
+
+
+def _zh_from_transcript(raw: str | None, zh_path: str, cfg: dict, iid: int = 0) -> str | None:
+    """转写稿 → 中文字幕路径。原片本就是中文(自己拍的原创/中文源)时转写稿直接当字幕,
+    不再走一遍 LLM "翻译成中文"(白花钱还可能改掉原话); 外语才翻译成 video.zh.srt。"""
+    if not raw:
+        return None
+    if _has_cjk(Path(raw).read_text(encoding="utf-8", errors="ignore")[:5000]):
+        return raw
+    from . import progress
+    progress.set_stage(iid, "翻译中")
+    return zh_path if _translate_srt(raw, zh_path, cfg, iid) else None
 
 
 def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
@@ -394,10 +445,9 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
         try:
             progress.set_stage(iid, "转写中")
             raw = _transcribe_full(video, cfg, iid)
-            if raw:
-                progress.set_stage(iid, "翻译中")
-            if raw and _translate_srt(raw, zh_path, cfg, iid):
-                out["subtitle_path"] = zh_path
+            sp = _zh_from_transcript(raw, zh_path, cfg, iid)
+            if sp:
+                out["subtitle_path"] = sp
         except Exception as e:
             log.warning("transcribe failed: %s", e)
     elif policy == "auto":                                  # 探测有语音才转写
@@ -408,10 +458,9 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
             if chk["speech"]:
                 progress.set_stage(iid, "转写中")
                 raw = _transcribe_full(video, cfg, iid)
-                if raw:
-                    progress.set_stage(iid, "翻译中")
-                if raw and _translate_srt(raw, zh_path, cfg, iid):
-                    out["subtitle_path"] = zh_path
+                sp = _zh_from_transcript(raw, zh_path, cfg, iid)
+                if sp:
+                    out["subtitle_path"] = sp
         except Exception as e:
             log.warning("speech check failed: %s", e)
     # subs_only: 没有官方字幕就直接跳过

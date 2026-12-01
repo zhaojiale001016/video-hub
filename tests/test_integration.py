@@ -388,3 +388,151 @@ def test_settings_cover_line_policy_validated(app_client, monkeypatch):
     assert webapp.downloader.cover_policy(webapp.cfg, "local") == "manual"
     assert c.put("/api/settings", json={
         "settings": {"cover_line_policy": {"local": "whatever"}}}).status_code == 400
+
+
+# ---------- 新增: 抖音源 / 配音与通知设置 / 测试推送 ----------
+
+def test_add_douyin_source_validation(app_client, monkeypatch, tmp_path):
+    c, _ = app_client
+    import web.app as webapp
+    from pipeline import config as C
+    monkeypatch.setattr(C, "OVERRIDES", tmp_path / "ov.json")
+    monkeypatch.setitem(webapp.cfg, "sources", [])
+    bad = c.post("/api/sources", json={"name": "dy", "kind": "douyin", "line": "vlog",
+                                       "url": "https://www.youtube.com/@x"})
+    assert bad.status_code == 400 and "douyin" in bad.json()["detail"]
+    ok = c.post("/api/sources", json={"name": "dy", "kind": "douyin", "line": "vlog",
+                                      "url": "https://www.douyin.com/user/MS4wLjAB"})
+    assert ok.status_code == 200
+    assert webapp.cfg["sources"][0]["kind"] == "douyin"
+    assert c.post("/api/sources", json={"name": "z", "kind": "rss", "line": "vlog",
+                                        "url": "https://x"}).status_code == 400
+
+
+def test_settings_dub_and_notify_roundtrip(app_client, monkeypatch, tmp_path):
+    c, _ = app_client
+    import web.app as webapp
+    from pipeline import config as C
+    monkeypatch.setattr(C, "OVERRIDES", tmp_path / "ov.json")
+    monkeypatch.setitem(webapp.cfg, "dub", {})
+    monkeypatch.setitem(webapp.cfg, "settings", dict(webapp.cfg.get("settings") or {}))
+    r = c.put("/api/settings", json={
+        "dub": {"enabled": True, "speed": 1.2, "max_speed": 1.8, "bg_volume": 0,
+                "backend": "edge", "lines": {"music": False}},
+        "settings": {"idle_window": "22:00-06:00", "cover_settle_s": 5,
+                     "notify": {"bark": "https://api.day.app/k/"}}})
+    assert r.status_code == 200, r.text
+    got = c.get("/api/settings").json()
+    assert got["dub"]["speed"] == 1.2 and got["dub"]["max_speed"] == 1.8   # >1 的浮点键放行
+    assert got["dub"]["bg_volume"] == 0 and got["dub"]["lines"] == {"music": False}
+    assert got["settings"]["idle_window"] == "22:00-06:00"
+    assert got["settings"]["cover_settle_s"] == 5
+    assert got["settings"]["notify"]["bark"] == "https://api.day.app/k/"
+    # 比例语义的键仍卡 0~1
+    assert c.put("/api/settings", json={"dub": {"bg_volume": 3}}).status_code == 400
+    saved = json.loads((tmp_path / "ov.json").read_text())
+    assert saved["dub"]["enabled"] is True
+
+
+def test_notify_test_endpoint(app_client, monkeypatch):
+    c, _ = app_client
+    from pipeline import notify
+    monkeypatch.setattr(notify, "push", lambda cfg, title, msg: {"bark": 1})
+    assert c.post("/api/notify/test").json() == {"sent": {"bark": 1}}
+    assert c.get("/api/notify/test").status_code == 405     # 有副作用的端点不接 GET
+
+
+# ---------- 本地原创线: 上传导入 / 来源筛选 / 不撞稿预检 / 不被积压清理 ----------
+
+def test_import_upload_roundtrip(app_client, monkeypatch, tmp_path):
+    c, db = app_client
+    import web.app as webapp
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    monkeypatch.setattr(webapp, "DATA_DIR", tmp_path)
+    monkeypatch.setitem(webapp.cfg, "settings",
+                        {**(webapp.cfg.get("settings") or {}), "download_dir": str(dl),
+                         "min_free_gb": 0, "trim_black_intro": False,
+                         "cover_line_policy": {"mine": "manual"}})
+    bad = c.post("/api/import/upload", params={"filename": "../../x.exe"}, content=b"x")
+    assert bad.status_code == 400
+    r = c.post("/api/import/upload", content=b"\x00" * 4096, params={
+        "filename": "../evil/我的片子.mp4", "line": "mine", "title": "我的标题",
+        "desc": "要点", "tags": "露营，vlog", "subtitle": "never", "process": "false"})
+    assert r.status_code == 200, r.text
+    it = db.get(r.json()["id"])
+    assert it["platform"] == "local" and it["title"] == "我的标题" and it["sub_policy"] == "never"
+    assert json.loads(it["tags"]) == ["露营", "vlog"] and it["copyright"] == 1
+    assert Path(it["file_path"]).parent.parent == dl          # 文件名里的路径段没被采信
+    assert not (tmp_path / "uploads").exists() or not any((tmp_path / "uploads").iterdir())
+    # 同内容再传: 文件还在 → 拒绝并指出是哪条
+    again = c.post("/api/import/upload", content=b"\x00" * 4096,
+                   params={"filename": "copy.mp4", "process": "false"})
+    assert again.status_code == 400 and f"#{it['id']}" in again.json()["detail"]
+    assert c.post("/api/import/upload", content=b"", params={"filename": "e.mp4"}).status_code == 400
+
+
+def test_items_origin_filter_and_local_counts(app_client):
+    c, db = app_client
+    _ins(db)
+    _ins(db, platform="local")
+    assert c.get("/api/items", params={"origin": "local"}).json()["total"] == 1
+    assert c.get("/api/items", params={"origin": "feed"}).json()["total"] == 1
+    assert c.get("/api/items").json()["total"] == 2
+    assert c.get("/api/items", params={"origin": "nope"}).status_code == 400
+    assert c.get("/api/stats").json()["local_counts"]["new"] == 1
+
+
+def test_stale_prune_spares_local_items(app_client):
+    c, db = app_client
+    import web.app as webapp
+    a, b = _ins(db), _ins(db, platform="local")
+    db.conn.execute("UPDATE items SET created_at=1")
+    db.conn.commit()
+    webapp._prune_stale_new(max_age_days=1)
+    assert db.get(a)["status"] == "skipped" and db.get(b)["status"] == "new"
+
+
+def test_publish_local_item_skips_collision_check(app_client, monkeypatch, tmp_path):
+    """本地原创稿不拿去撞稿预检(会被别人的相似标题误拦甚至自动删文件); 搬运稿照常检。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import precheck, uploader
+    v = tmp_path / "video.mp4"
+    v.write_bytes(b"x")
+    cover = tmp_path / "video.jpg"
+    cover.write_bytes(b"x")
+    calls = []
+    monkeypatch.setattr(precheck, "check_collision", lambda *a, **k: calls.append(1) or
+                        {"platform": "bilibili", "bvid": "BVx", "title": "t", "author": "a", "sim": 0.99})
+    monkeypatch.setattr(uploader._dl if hasattr(uploader, "_dl") else __import__("pipeline.downloader", fromlist=["x"]),
+                        "_frame_luminance", lambda p: 100)
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
+    ids = {}
+    for plat in ("local", "youtube"):
+        i = _ins(db, platform=plat)
+        db.update(i, status="ready", title=f"标题{plat}", file_path=str(v), cover_path=str(cover),
+                  pub_platforms='["kuaishou"]')
+        ids[plat] = i
+    for plat in ("local", "youtube"):
+        try:
+            uploader.publish(ids[plat], webapp.cfg, db, dry_run=True)
+        except uploader.PublishError:
+            pass
+    assert len(calls) == 1                     # 只有搬运稿走了撞稿预检
+    assert db.get(ids["local"])["status"] == "ready"
+    assert db.get(ids["youtube"])["status"] == "skipped"
+
+
+def test_process_endpoint_only_for_local(app_client, monkeypatch):
+    c, db = app_client
+    import web.app as webapp
+    started = []
+    monkeypatch.setattr(webapp, "_process_imported", lambda i: started.append(i) or "job1")
+    feed, loc = _ins(db), _ins(db, platform="local")
+    assert c.post(f"/api/items/{feed}/process").status_code == 400
+    assert c.post(f"/api/items/{loc}/process").json() == {"job_id": "job1"}
+    db.set_status(loc, "ready")
+    assert c.post(f"/api/items/{loc}/process").status_code == 400
+    assert c.post("/api/items/999999/process").status_code == 404
+    assert started == [loc]

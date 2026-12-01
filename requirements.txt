@@ -9,6 +9,8 @@ faster-whisper>=1.2.1
 pillow
 numpy
 qrcode>=8.0
+requests>=2.32          # vendor/douyindl 抖音解析链
+edge-tts>=7.0           # dub 配音默认后端(免费TTS)
 
 # 开发/测试
 pytest

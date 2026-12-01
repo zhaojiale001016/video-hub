@@ -225,7 +225,9 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                 raise PublishError(
                     f"标题与已发布 #{dup['id']} 高度相似(全平台拦截), 请改标题或跳过")
     check_daily_limit(db, cfg)      # 全局限额: sau-only 稿件同样受控
-    if not force and not done:      # 撞稿预检: 各目标平台逐平台搜
+    # 本地原创稿不做撞稿预检: 它防的是"搬别人搬过的稿", 拿自己的原创标题去搜
+    # 只会被别人的相似标题误拦(≥autoskip 还会自动删文件)。同名自查上面照常生效
+    if not force and not done and item.get("platform") != "local":      # 撞稿预检: 各目标平台逐平台搜
         from . import precheck
         hit = precheck.check_collision(
             cfg, item, db=db, targets=required_platforms(item, cfg),

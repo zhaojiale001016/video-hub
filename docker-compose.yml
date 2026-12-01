@@ -16,6 +16,11 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-}
       - LLM_MODEL=${LLM_MODEL:-}
+      # 可选: 抖音主页订阅 cookie / 配音付费后端密钥(用哪个配哪个)
+      - DOUYIN_COOKIE=${DOUYIN_COOKIE:-}
+      - MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
+      - DOUBAO_TTS_APP_ID=${DOUBAO_TTS_APP_ID:-}
+      - DOUBAO_TTS_ACCESS_TOKEN=${DOUBAO_TTS_ACCESS_TOKEN:-}
       - https_proxy=${https_proxy:-}
       - http_proxy=${http_proxy:-}
       - TZ=Asia/Shanghai

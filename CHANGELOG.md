@@ -1,54 +1,83 @@
 # Changelog
 
-## v2.5.9 (2025-11) — 去水印总开关(默认关)
+## v2.6.0 (2026-12-01) — 控制台重做 + 配音 / 抖音源 / 多渠道通知 / 闲时窗 / 本地原创线
+
+**新功能**
+
+- **feat(本地原创线)**: `platform=local` 的稿件全程按「原创」对待——控制台顶栏「新建稿件」浏览器直传(XHR 进度条)或填本机路径, `POST /api/import/upload` 流式落盘; LLM 以创作者第一人称口吻写元数据(无搬运腔/免责声明, 创作者填的标题简介标签原样保留); 发布不做撞稿预检(同名自查保留); `dub.enabled_for` 对 local 缺省 false 不盖原声; `new` 积压自动清理豁免; 独立 `import:<id>` 任务族 + `POST /api/items/{id}/process` 端点不占订阅源下载队; 队列新增「订阅搬运/本地原创」来源筛选(`/api/items?origin=`)与统计 `local_counts`
+
+- **feat(pipeline/dubbing)**: TTS 中文配音(可选, 默认关)。`subtitle` 模式逐条读译出的 `video.zh.srt`, 落在原字幕时间点, 超出间隙按比例压缩(上限 `max_speed`); `commentary` 模式由 LLM 读字幕写解说稿再配音, 原声压到 `bg_volume` 垫底。后端可插拔 `edge`(默认, 免费)/`minimax`/`doubao`/`kokoro`。烧录之后只换音轨(`-c:v copy`)出 `video_dub.mp4`; 任一环节失败跳过, 不阻塞流水线; `dub.lines` 可按内容线开关
+- **feat(sources/douyin)**: 订阅源新增 `kind: douyin`。单条视频/图集链接走 `vendor/douyindl` 的 F2 → DLPanda → HelloTik → PeanutDL 解析链, 免 cookie; 用户主页订阅需 `pip install f2` + `settings.douyin_cookie`(或环境变量 `DOUYIN_COOKIE`)。产物与 yt-dlp 线同布局, 后续流程完全复用
+- **feat(pipeline/notify)**: 多渠道推送 `settings.notify` — Bark / ntfy / Telegram / 钉钉 / 息知 / PushPlus / 邮件, 配哪个推哪个, 与桌面通知并行。新端点 `POST /api/notify/test` 发测试通知
+- **feat(scheduler)**: 闲时下载窗口 `settings.idle_window: "HH:MM-HH:MM"`(可跨零点) — 自动下载只在窗内跑; 手动下载/发布/轮询不受限
+- **feat(subtitle)**: whisper 资源策略 `subtitles.whisper_profile: eco|balanced|performance` — 控制转写线程数与进程优先级; 换档不用重启
+
+**控制台重做**
+
+- **feat(web)**: 前端从零重写, 去掉 tailwind 运行时编译器与 daisyUI, 改为手写设计系统(CSS 变量, 明暗主题, 零前端依赖)。hash 路由六个视图: 总览 / 内容队列 / 订阅源 / 平台 / 任务 / 设置
+- 总览页: 五态计数、今日配额、登录态、自动化开关、进行中任务, 常用与维护操作一键触发
+- 队列页: 卡片勾选批量(重试/恢复/跳过, 按 ids), 保留按筛选作用于全部命中条目的批量
+- 条目详情: 定时改为日期时间选择器; 可查看历次投递记录(`/api/items/{id}/attempts`); 左右键切换条目; 已清理文件的封面显示占位而不是裂图
+- 订阅源页: 启停/增删/轮询健康合并为一张表, 支持添加抖音源、分区与字幕策略
+- 设置页: 分组导航, 推送渠道为结构化表单; 补齐此前只能改配置文件的键(`line_icons`、`dub.*` 等)
+- **test**: 新增「设置页键 ↔ 后端 `SETTINGS_SCHEMA`」双向核对, 约定的三处同步不再靠人眼
+
+**修复**
+
+- **fix(settings)**: 浮点设置一律被卡在 0~1, `cover_settle_s`(默认 3)在设置页一保存就报 400。语速/压缩比/等待秒数类的键改按名放行
+- **fix(sources)**: `POST /api/sources` 的 `kind` 白名单补 `douyin`, 并校验其 url 域名
+- **fix(docker)**: 镜像补 `vendor/douyindl`; compose 透传 `DOUYIN_COOKIE` 与配音后端密钥环境变量
+- **docs**: CHANGELOG 各版本标题里的年月与 git tag 实际日期不符, 按 tag 日期更正; README / 官网 / llms.txt / SKILL 的平台数统一为 12(B站 + 11 个 sau 平台)
+
+## v2.5.9 (2026-11-30) — 去水印总开关(默认关)
 
 - **feat(settings)**: 新增 `watermark_enabled` 总开关(设置页「去水印总开关」, **默认关**)——关掉时源上配了 `watermark:` 也跳过、原视频一字节不动; 开=按源配置执行。两层门控: 全局开关 × 源级配置
 - **fix(watermark/detect)**: auto 检测补「小而紧簇」路径——细文字标边缘少达不到密度富集阈值, 但抱团成簇(bbox 密度≥10% 且不铺满检测区)同样可判; 实测右下 JUNGLE SURVIVAL 细字标检出
 
-## v2.5.8 (2025-11) — 源级水印抹除(delogo)
+## v2.5.8 (2026-11-30) — 源级水印抹除(delogo)
 
 - **feat(pipeline/watermark)**: 新模块——按源配置 `watermark` 抹原视频水印: 显式矩形列表(四角预设/比例/绝对坐标, 多段串一条 delogo 链) 或 `watermark: auto` 四角自动检测。处理时机: 剪片头黑段后、抽封面帧前, 封面拿到的是干净画面
 - **auto 检测**: 抽 10 帧→边缘跨帧持久性(半透明水印边缘不动)+角区密度富集(>3×全帧)+**像素值时间方差**(半透明叠层下场景在动 std>0, 静止画面边缘也"持久"但像素值冻死 std≈0 判场景不误报)。三关全过才动手, 宁缺毋滥
 - **代价明示**: delogo 必然重编码(H.264/crf20/veryfast)且抹除区留插值糊痕——仅在有水印的源上按源开启, `s_survival`/`s_junglebuild` 已启用 auto
 - **实测**: #14418(s_survival) 真实样本检出左上 BushcraftAdventure pill; 静态短片段不误报
 
-## v2.5.7 (2025-11) — 封面核验收紧(实战迭代)
+## v2.5.7 (2026-11-30) — 封面核验收紧(实战迭代)
 
 - **fix(快手/核验)**: 首跑实战报 unknown(缩略图 src 非直链取不到)——改 **img 元素截图算亮度**(所见即所得), 远程拉图兜底
 - **fix(快手/核验)**: 列表顶行文本含描述前缀才算关联到本稿(审核中/排序延迟会读错行), 未关联亮度正常也只报 unknown 不给假确认; suspect 时等 15s 刷新复测才定论(处理中缩略图不误判)
 - **实测**: v2.5.6 发布后补发的 #10 快手稿封面成功落账(落账等待生效)
 
-## v2.5.6 (2025-11) — 发布后封面结果级核验(不信 toast)
+## v2.5.6 (2026-11-30) — 发布后封面结果级核验(不信 toast)
 
 - **feat(快手/核验)**: 「封面应用成功」toast 实测会撒谎(确认后稿件仍挂首帧黑图)。发布成功后页面已跳作品管理列表, 新增 `_verify_live_cover`: 取最新稿缩略图带会话下载, 与预期封面文件比亮度——列表图接近纯黑(≈首帧)而预期封面亮时判 `suspect`, 打 `[SAU_COVER_LIVE] ok|suspect|unknown` 标记
 - **feat(记账)**: multipub 解析标记写入 `extra_pub.<pid>.cover_live`; suspect **不判腿失败**(稿已发出, 判失败会重发=重复发帖), 记 `cover_msg` 提示人工核对
 - **共享件**: `file_luminance`/`remote_luminance` 入 cover_guard, douyin/tencent/xhs 接核验协议时直接复用(其发布落点非作品列表, 待对照真实页面再接)
 
-## v2.5.5 (2025-11) — 封面落账等待
+## v2.5.5 (2026-11-30) — 封面落账等待
 
 - **feat(cover)**: 封面确认→点发布之间加 `SAU_COVER_SETTLE_S`(默认3s)落账等待, 四平台统一; 弹窗关只代表 UI 受理, 后端处理封面图还要时间, 太快发可能发出无封面稿。新设置 `cover_settle_s` 三处同步
 
-## v2.5.4 (2025-11) — 快手风控弹窗防御(无标题稿事故)
+## v2.5.4 (2026-11-30) — 快手风控弹窗防御(无标题稿事故)
 
 - **fix(快手/扫码验证)**: 风控「扫码验证」弹窗挡住发布页时, 上传停在 0% 空转超时、desc/话题键盘输入全落空——稿子以"无标题"发出。新增 `_wait_verify_modal_gone`: 检测到弹窗即等用户扫码(上限15min), 填描述循环和上传等待循环两处检查
 - **fix(快手/描述校验)**: 填描述改最多3次重试, 打完回读 `document.activeElement.innerText` 校验非空, 仍空抛错中止发布——不再把空标题稿发出去
 - **实测**: 4K AV1 原画质直传 53s 完成(编码非元凶, 纯弹窗遮挡)
 
-## v2.5.3 (2025-11) — 默认版权改自制
+## v2.5.3 (2026-11-30) — 默认版权改自制
 
 - **配置**: `default_copyright` 代码兜底 2(转载)→1(自制)——稿件均经过自有字幕/元数据加工, 按自制投递(用户定夺); settings 里显式配置不受影响
 
-## v2.5.2 (2025-11) — 封面钩子字回显
+## v2.5.2 (2026-11-30) — 封面钩子字回显
 
 - **fix(封面/回显)**: 压上图的钩子字从没入库, 抽屉重开主/副标题输入框总是空的。新列 `cover_text`(迁移 v3)在压字成功时记 `{main,sub}`——下载/本地导入/抽屉改字/发布前自愈四条路径都记账; 压字失败不记(防回显没压上去的字); 去字/上传清空。`_decorate` 解 JSON 下发, 封面面板输入框带 value 回显, 「压字/AI写」后保持新值
 - **数据回填**: 从 server.log 恢复 3 条已有钩字记录(#10/#10214/#10261)
 - **测试**: +4 例(记账/存清/压败不记/API持久化), 前端冒烟补回显断言 → 192/192
 
-## v2.5.1 (2025-11) — 前端缓存根治
+## v2.5.1 (2026-11-30) — 前端缓存根治
 
 - **fix(web)**: 旧 app.js 赖在浏览器启发式缓存里——页面是新的、脚本是旧的, 发版了用户端也不更新。index 现给 `/static/app.js|style.css` 引用拼文件 mtime 版本号(文件一改 URL 即变), `/static/*` 响应统一 `Cache-Control: no-cache`(每次带 ETag 校验, 未变回 304)。硬刷一次后不再复发
 
-## v2.5.0 (2025-11) — 健壮性/安全/可操作性一轮补齐
+## v2.5.0 (2026-11-30) — 健壮性/安全/可操作性一轮补齐
 
 - **fix(下载/熔断)**: 一次断网曾把 391 条待下载全判成 failed(失败不占日额度, 批量任务一路扫完整队)。现在网络类错误(`errfmt.is_transient`: DNS/超时/连接重置/5xx)不改状态留队待重试, 连续 3 条即熔断本轮; 单条累计 3 次才判 failed(新列 `retries`)。登录墙/下架/4xx 仍立即判失败
 - **fix(投递/逐腿落盘)**: `multipub.publish_all(on_result=)` 每条平台腿出结果立即写 `extra_pub`, B站腿成功立即落 `bvid`——原先全部投完才写一次, 进程死在中途会丢已成功平台的账, 重试重复发稿。新表 `pub_attempts` 记每次尝试(`GET /api/items/{id}/attempts`)
@@ -66,7 +95,7 @@
 - **插件**: dsh-video-hub 0.3.7(`hub_import` 增 `cover` 参数)
 - **测试**: +42 例 → 188/188; vendor/sau 测试环境补 pytest(其自带用例 124 过, 6 例既有失败与本次改动无关)
 
-## v2.4.0 (2025-11) — 封面重做: 竖版不裁主体 + 默认钩子字 + 多平台封面守卫
+## v2.4.0 (2026-11) — 封面重做: 竖版不裁主体 + 默认钩子字 + 多平台封面守卫
 
 - **fix(封面/竖版)**: 3:4 竖版由"中心裁"改为"整图等宽居中 + 自身模糊压暗作背景"——中心裁只留横图中间 42%, 主体偏置的封面(人脸在左/物体在右)被切得只剩边; 新增回归用例
 - **fix(封面/压字)**: 新增 `downloader.build_covers` 总装(替代 `_ai_cover`/`_apply_hook_text`): 先从无字底图出竖版, 再横竖**分别**压字(横版底部渐变条, 竖版顶部留白带且字号放大)——原先先压字再裁竖版, 超过 4~5 字的主标题在竖版被截断; 无字底图另存 `cover_src.jpg`
@@ -77,7 +106,7 @@
 - **fix(sau/小红书)**: 封面步骤异常不再吞掉继续发布(历史日志 6/6 次封面都没设上却照发), 交守卫重试/中止
 - **测试**: 净增 17 例(竖版/分版压字/build_covers 9 例替换旧 `_ai_cover`/`_apply_hook_text` 4 例, 封面守卫 5 例, multipub 封面记账 7 例) → 146/146
 
-## v2.3.1 (2025-11) — 全局审查修复
+## v2.3.1 (2026-11) — 全局审查修复
 
 - **security**: `/media` 静态挂载从整个 `data/` 收敛到 `data/downloads/`——原挂载把 `cookies.json`(B站会话)/`pipeline.db`/playwright storage state 暴露在本地 HTTP
 - **fix(uploader)**: `dry_run` 覆盖 sau-only 分支(原 `--dry` 对多平台稿件会真实投递+删文件); 条目级拦截(标题查重/日限额/撞稿预检)移到 sau-only 分支之前(原 sau-only 绕过全部拦截); 勾选平台全未启用且无成功腿时拒绝标 published(原会误标+删文件); biliup 读循环改 select 轮询——静默挂死时 3600s 上限真正生效
@@ -88,7 +117,7 @@
 - **fix(precheck)**: 探测词去重(单词不搜两遍)
 - **配置**: `min_free_gb` 10→15(4K 源瞬态磁盘余量)
 
-## v2.3.0 (2025-11) — 烧录崩溃修复 + AI封面兜底 + 小红书补丁
+## v2.3.0 (2026-11) — 烧录崩溃修复 + AI封面兜底 + 小红书补丁
 
 - **fix(字幕)**: `burn_subtitle` 重写为单 image2 序列输入 + split/select/eof_action=repeat 单遍烧录——原"每 cue 一个 -i 输入"在 ~280+ 输入时触发 ffmpeg `pthread_create EAGAIN`(rc=221)，长解说片烧录静默失败发出无中字稿件(#3664 56min/#3881 44min)；烧录全链路静默路径补日志
 - **AI 封面**：封面优先级=源站缩略图→AI封面(抽亮帧+LLM封面文案+底部渐变条压字，热门封面风格)→裸帧；LLM 纯文本模型无法生图，此方案等价复刻搬运号爆款封面套路。B站腿发布前封面自愈同步走 `_ai_cover`
@@ -100,11 +129,11 @@
 - **测试**：+14 例（AI封面×8、钩子字/质量门×3、小红书发布重试×3）→ 129/129；vendor xhs 测试 13/13，顺带修复既有 fill_meta 超时断言漂移
 - **插件**：dsh-video-hub 0.3.3(烧录+封面) / 0.3.4(小红书补丁)
 
-## v2.2.2 (2025-11) — 文档勘误
+## v2.2.2 (2026-11-30) — 文档勘误
 
 - AGENTS.md/README 计数勘误: hub_* 23 工具、测试 129 例、前端文件描述修正。与 v2.2.1 无代码差异
 
-## v2.2.1 (2025-11) — 控制台对账修复 + 默认调参
+## v2.2.1 (2026-11-27) — 控制台对账修复 + 默认调参
 
 - **fix**: doVerifyCode api() 参数序写反致验证码按钮失效；publish() 对 published 条目读表单崩溃(补投按钮失效)；PUT settings 白名单吞掉 extra_platforms 的 cover/offset_min/headed/declaration → 平台页封面下拉假生效，白名单扩全+非法值 400
 - **平台卡**：⚙ 参数区(cover/offset_min/headed 可视化) + 🖥 带登录态拉起创作中心
@@ -112,7 +141,7 @@
 - **UI**：管理台主色 B站粉→中性黑(对齐工程风)；官网补封面策略
 - **tests**：extra_platforms 持久化回归+3 → 118/118
 
-## v2.2.0 (2025-11) — 全平台化加固
+## v2.2.0 (2026-11-27) — 全平台化加固
 
 - **撞稿预检多平台化**：precheck 后端注册表（B站搜索 + YouTube ytsearch 免登录），按条目目标平台逐平台搜、hit 带 platform 标记；抖音/快手/小红书/视频号无公开搜索→本地防线兜底（source_id 唯一键+内容指纹+标题撞库）
 - **条目级拦截**：标题撞库/每日限额/撞稿预检从 B站腿专属升级为全平台生效（sau-only 稿件不再绕闸）；已有成功腿的补投不重检
@@ -120,30 +149,30 @@
 - **B站假设清理**：LLM 人设/schema 全平台化、设置文案修正、版权徽标仅 bvid 显示、login-ks/sph 兼容别名保留
 - **测试**：+7 例（平台预检×5、封面策略×2）→ 117/117
 
-## v2.1.3 (2025-11) — 整体审计过审版
+## v2.1.3 (2026-11-27) — 整体审计过审版
 
 前后端四层审计全绿：API 调用面/路由对账零悬空、10 端点实况全 200、服务日志零错误、JS 语法+内联 handler 全对上。无代码变更，标记当前完整一致状态。
 
-## v2.1.1 → v2.1.2 (2025-11) — 前端拆分回归修复
+## v2.1.1 → v2.1.2 (2026-11) — 前端拆分回归修复
 
 - **fix**: index.html 拆分残留 `<style>`/`<script>` 孤儿开标签吞掉后续 HTML → 页面空白/JS 不执行，已删
 - **tests**: 页面外壳完整性 + 静态资源可达性回归断言(110例)
 - **docs**: SKILL.md 工具表补平台登录/直达/验证码行
 
-## v2.1.1 (2025-11) — Agent 工具补齐 + 前端拆分
+## v2.1.1 (2026-11-27) — Agent 工具补齐 + 前端拆分
 
 - **hub_* 工具 20→23**：新增 `hub_platform_login`(拉起 sau 扫码登录) / `hub_platform_open`(登录态直达创作中心) / `hub_verify_code`(投喂验证码)——三个端点此前只通裸 API/前端，mcp+dsh 双端同步，dsh 插件发 0.3.0
 - **前端拆分**：index.html(标记)/app.js/style.css 三件套——单文件技术债清偿
 - **文档**：全站工具计数同步、官网 docker 部署行+错误归类、目录表对齐、AGENTS 技术债→设计约束
 
-## v2.1.0 (2025-11) — 工程化补强
+## v2.1.0 (2026-11-27) — 工程化补强
 
 - **Docker 化**：Dockerfile(ffmpeg+CJK字体+双venv+sau chromium) / docker-compose.yml / .dockerignore；数据全卷挂载、端口绑回环、`cli.py serve --host`
 - **集成测试层**：`test_integration.py` FastAPI TestClient 端点冒烟 + 状态机流转/保护分支 + extra_pub 逐腿记账（此前零 API 级测试）；`test_errfmt.py` 6 例 → 108/108
 - **错误归类**：新增 `pipeline/errfmt.py`，子进程/第三方报错按模式归类（登录失效/风控/超时/磁盘/限流/审核），UI 不再吃原始 stderr；接入 multipub/uploader/downloader 三处
 - **文档**：AGENTS.md 技术债清单、README Docker 部署小节
 
-## v2.0.0 (2025-06) — 终版
+## v2.0.0 (2026-11-27) — 终版
 
 完整功能集封板：订阅源→下载→字幕翻译烧录→LLM 中文元数据→审核→14 平台逐路投递，本地私有、五层防重、逐平台记账、agent 四通道接管。
 
@@ -156,16 +185,16 @@
 - **风控应对**：验证码 Web 通道 / 按平台有头模式 / 自主声明配置 / 登录态直达
 - **开源卫生**：私有配置全 gitignored、公共仓库零私有线名
 
-## v1.8.11 (2025-06)
+## v1.8.11 (2026-11-27)
 ### Fixed
 - **隐私清污**：公共仓库中泄入的真实私有内容线名(music/relax/adventure)清除——metagen `LINE_STYLE` 内置键删空(走 DEFAULT_LINE_STYLE)、`.b-line-*` 死CSS删除、example/README/测试示例线名全量中性化(vlog/food/tech)
 
-## v1.8.10 (2025-06)
+## v1.8.10 (2026-11-27)
 ### Docs
 - README 全面对齐：平台中枢页、分平台进阶配置(account/offset_min/headed/declaration)、验证码Web通道、封面与片头处理、墙钟到点调度、download_mix_lines、本地导入内容指纹判重、流程图投递模型修正
 - CHANGELOG 补 v1.8.5~v1.8.9 五版条目；AGENTS.md 模块清单修正
 
-## v1.8.9 (2025-06)
+## v1.8.9 (2026-11-27)
 ### Fixed
 - **本地导入重复导入→重复发布**：`source_id` 从 路径|大小|mtime 改为内容指纹（大小+头中尾各2MB采样哈希）——同视频换路径/改名/mtime变动/多副本原全部穿透去重，现按内容判重（已入库旧条目同文件最后一次穿透，之后永久判重）
 - **创作中心地址全量勘误**：B站 home `york/home`(404)→`platform/home`、manage→`platform/upload-manager/video`；快手 manage→sau 常量 `article/manage/video?status=2&from=publish`；小红书 manage→`new/note-manager`、publish 补全真实投稿参数
@@ -176,7 +205,7 @@
 - `POST /api/platforms/{pid}/login`（pid 校验防 glob 注入）与 `POST /api/platforms/{pid}/open`（sau storage_state 拉起带登录态浏览器；B站 biliup→playwright 转换；关窗回写 cookie 续命）
 - 导航栏删除单独「🔐 B站登录」按钮，全平台登录收口平台页
 
-## v1.8.8 (2025-06)
+## v1.8.8 (2026-11-27)
 ### Added
 - **平台中枢面板**：全部 14 个可投平台的启用态/登录态/发稿成败数/创作中心·作品管理·发布页直达一屏收齐（`PLATFORM_META` + `db.platform_pub_counts` + `/api/platforms` 富字段）
 
@@ -186,7 +215,7 @@
 - 抽屉 B站未勾选时 B站选项框自动灰掉禁点；平台勾选带图标+未登录警示；设置面板平台开关加登录态圆点
 - `vendor/sau/logs/` 证据截图纳入 gitignore
 
-## v1.8.7 (2025-06)
+## v1.8.7 (2026-11-27)
 ### Fixed
 - **抖音 4:3 横封面漏传**：竖版存在时横版槽被 `elif` 跳过→4:3 回落黑首帧，改横竖双槽各自上传
 - **抖音误标"内容由AI生成"**：上游补丁硬编码默认声明，所有稿件被强制标 AI——改为仅显式 `--declaration` 传入才设置；`extra_platforms.<p>.declaration` 配置透传
@@ -198,7 +227,7 @@
 - **验证码 Web 通道**：`POST /api/verify-code` + 顶栏📱按钮——抖音短信验证码喂给等待中的投递进程
 - `extra_platforms.<p>.offset_min` 分平台错峰——预约发布时间相对 B站后移 N 分钟，防同稿多平台同刻发布被风控画像
 
-## v1.8.5 ~ v1.8.6 (2025-06)
+## v1.8.5 ~ v1.8.6 (2026-11)
 ### Added
 - `trim_black_intro` 片头纯黑段自动修剪（blackdetect 0.4s~8s 才动防误伤，重编码精确剪除；下载/本地导入双入口，封面也从修剪后视频出帧）
 - `download_mix_lines` 每日下载跨内容线轮转均摊（每线轮流一条，耗尽让位），防单线吃满配额
@@ -207,28 +236,28 @@
 - **调度器墙钟到点制**：`time.sleep` 间隔制被 macOS 睡眠冻结、唤醒后推迟整间隔——改分小段比对 wall-clock deadline，错过的轮次立即补跑（配合 v1.8.4 启动补轮，重启/睡眠两类丢轮全覆盖）
 - 快手封面上传竞态：`set_input_files` 后固定 sleep(1) 即确认，大图还在传→封面静默丢弃回落黑首帧——改等上传预览出现+上传中指示消失才点确认，封面区截图存证
 
-## v1.8.4 (2025-06)
+## v1.8.4 (2026-11-27)
 ### Fixed
 - **调度器重启丢当轮**：启动后等满一个间隔才首轮轮询——现在启动 2 分钟先补一轮，之后正常间隔（修复反复重启导致当日自动下载不执行的问题）
 
-## v1.8.3 (2025-06)
+## v1.8.3 (2026-11-27)
 ### Fixed
 - `_smart_cover` 命中帧的日志漏记亮度分（纯显示修正，选帧逻辑本就正确）
 
-## v1.8.2 (2025-06)
+## v1.8.2 (2026-11-27)
 ### Fixed
 - **黑屏开场视频封面黑**：`_smart_cover` 智能抽帧——多候选时间点抽样+灰度亮度评分跳过黑帧(全黑兜底最亮帧)，全分辨率输出
   - 本地导入：替代死抽首帧
   - 下载：源缩略图过暗(<20)或缺失时自动重抽
   - publish 发布前：存量 ready 条目暗封面/缺失自动补救(横版+3:4竖版都重生成)
 
-## v1.8.1 (2025-06)
+## v1.8.1 (2026-11-27)
 ### Fixed
 - `extra_platforms` 示例全部默认关闭——全新安装只投 B站（原默认开快手/视频号会致未登录必失败、且造成"仅三平台"错觉）；启用路径：login-extra 扫码→enabled
 - README/仓库描述标语改为全平台定位：B站内置 + sau 13 平台可选，不再框死三平台
 - `dsh-index.json` 工具计数修正 19→20（hub_import 漏更）；dsh-video-hub 0.2.1
 
-## v1.8.0 (2025-06)
+## v1.8.0 (2026-11-27)
 ### Added
 - **Web 端 B站扫码登录**：顶栏「🔐 B站登录」弹二维码，B站APP 扫码确认即完成——复刻 BiliTV 登录流程，产出的 cookies.json 含完整 token_info，与 biliup login 格式完全兼容。**不依赖 biliup 二进制/终端**，Windows/服务器等无终端环境可登录
 - `settings.line_icons` 配置项：内容线图标/显示名/徽标配色全部配置驱动 `{slug: ["emoji","名称","badge样式(可选)"]}`，`/api/stats` 下发；未配置线名 🏷+哈希配色兜底
@@ -245,12 +274,12 @@
 - README：B站登录首选 Web 扫码；Windows 完整运行指引（exe/PATH/ffmpeg/任务计划程序）
 - `requirements.txt` 补 `qrcode>=8.0`
 
-## v1.7.4 (2025-06)
+## v1.7.4 (2026-11-27)
 ### Fixed
 - `submit_api`/`tencent_content_label` 补进 SETTINGS_SCHEMA——之前设置面板 PUT 会静默丢弃这两个键
 - 设置面板新增「📤 投稿」分组展示两键（B站接口 app|web 下拉 + 视频号标注文案）
 
-## v1.7.3 (2025-06)
+## v1.7.3 (2026-11-27)
 ### Added
 - **双封面体系**：每条稿件生成 16:9 横版（`video.jpg`，B站用）+ 中心裁剪 3:4 竖版（`cover_portrait.jpg`，ffmpeg 双向 min() 恒出 3:4）；新列 `cover_portrait_path` 自动迁移
 - tencent/douyin 双封面位全喂（`--thumbnail-landscape`+`--thumbnail-portrait`）；kuaishou/xiaohongshu 竖版信息流优先喂 3:4
@@ -258,17 +287,17 @@
 ### Fixed
 - vendored tencent uploader 封面对话框：`count>0` 即时检查→`wait_for(visible,8s)`（Vue 挂载慢会漏），上传后等待 5s→15s——之前「编辑封面」超时被静默跳过，稿件裸发无封面
 
-## v1.7.2 (2025-06)
+## v1.7.2 (2026-11-27)
 ### Fixed
 - **视频号不再自动勾「含AI生成内容」标注**：vendored sau 上游硬编码该标注（其内容是AI生成）；`apply_original_statement` 补丁支持 `SAU_TENCENT_CONTENT_LABEL` 环境变量，`none/off/skip` 整段跳过；multipub 由新设置项 `tencent_content_label`（默认 `none`）注入——已发出去的两条在视频号助手后台可手动改标
 - 已标记标注的稿件不受影响（标注是发布时动作，不可追溯改）
 
-## v1.7.1 (2025-06)
+## v1.7.1 (2026-11-27)
 ### Changed
 - **B站投稿默认走 `app` 接口**：B站已废弃客户端(web)提交接口，biliup 每次都先吃 WARN 再降级；新增 `submit_api` 设置项（默认 `app`，可改回 `web`）——实测 `app` 接口直接成功
 - 前端错误 toast 解析 FastAPI `detail` 字段，不再显示裸 JSON
 
-## v1.7.0 (2025-06)
+## v1.7.0 (2026-11-26)
 ### Added
 - **本地文件导入发布**：`downloader.import_local_file()` 把本机视频复制进 `download_dir/<id>/`（`video.<ext>` 归一化，可选封面同步导入 `.webp→.jpg`），`(platform=local, source_id=sha256)` 去重防重复导入；不占每日下载额度
 - `POST /api/import`：异步入库（`process=true` 直接进字幕+元数据流水线→ready 返回 job_id；`false` 只入库停 `new`）
@@ -280,18 +309,18 @@
 ### Fixed
 - `cli.py import` 文件不存在时输出可读错误而非 traceback
 
-## v1.6.0 (2025-06)
+## v1.6.0 (2026-11-26)
 ### Added
 - **DeepSeek Harness 原生插件**：`plugins/dsh-video-hub/` 标准 dsh bundle 包（`dsh.bundle.patch` + `cordis.patch.yml` + 纯 JS host entry），把 19 个 `hub_*` 工具注册进 dsh 原生 `tools` 服务（非外挂 MCP）；`dsh plugin --profile <p> add` 一条命令安装，config.api / `VIDEOHUB_API` 可换 API 地址
 - **插件市场索引**：`docs/dsh-index.json` + `docs/icons/` 随 GitHub Pages 发布——用户在 DSH 开「Custom plugin indexes」加源即可 Discover 一键安装（git 源指向 tag commit+子目录）；仓库加 `dsh-plugin`/`deepseek-harness` topic 进社区目录自动收录
 - `tests/test_dsh_plugin.py` 5 例：manifest/patch 结构、19 工具齐全、node 沙箱注册+离线错误兜底
 
-## v1.5.0 (2025-06)
+## v1.5.0 (2026-11-26)
 ### Added
 - **AI Agent 接入**：`mcp_server.py` 零依赖 stdio MCP server（19 个 `hub_*` 工具），`cli.py mcp` 启动；`skills/video-hub/SKILL.md` 通用 skill；`AGENTS.md` 仓库导引
 - README 新章「给 AI Agent 用」（MCP/Skill/裸 API 三选一）
 
-## v1.4.0 (2025-06)
+## v1.4.0 (2026-11-26)
 ### Added
 - **测试体系**：49 个 pytest 用例（uploader/multipub/db/precheck/config），CI 新增 pytest job
 - 跨平台：字幕字体补 Linux/Windows 候选、`_notify` 分流 notify-send、`_sau_py` 兼容 Windows、`deploy/video-hub.service.example` systemd 单元
@@ -302,7 +331,7 @@
 - precheck 相似度加 bigram Jaccard（抗语序重排）；uploader 标题查重复用归一化
 - `_next_slot_ts` 计入 failed 条目 dtime；`config` 空节（`settings: null`）不再 AttributeError
 
-## v1.3.7 (2025-06)
+## v1.3.7 (2026-11-26)
 ### Fixed
 - 启动调和误删文件：`delete_after_publish` 开启时，部分平台未投完的稿件文件在重启时被删，补投材料全毁。现仅 `all_selected_done` 才自动清理
 - 过期/临期 `dtime` 仍传 `--dtime` → B站 API 拒绝，定时稿失败后永远无法重试成功。已加 `>now+600s` 守卫
@@ -312,44 +341,44 @@
 ### Docs
 - README/官网 quickstart 补 sau 引擎安装（venv + `pip -e .` + `patchright install chromium`）
 
-## v1.3.6 (2025-06)
+## v1.3.6 (2026-11-26)
 - PATCH `pub_platforms` 白名单放开为 slug 校验（此前勾选新平台会被静默丢弃）
 - 无显式勾选的条目保存后不再固化成显式列表（保留"跟随启用集"语义）
 - `doctor` 动态输出全部已启用平台登录态；`fmtPoll` 整点显示修复
 - 抽屉分组：通用字段 → 平台勾选 → ⓑ B站专属（分区/版权/活动/定时）
 
-## v1.3.5 (2025-06)
+## v1.3.5 (2026-11-26)
 - sau 能力矩阵：`_NO_THUMB`/`_NO_TAGS`/`_NO_SCHEDULE`/`_LAND_THUMB` 按平台适配参数（知乎无 tags、微博等无定时）
 - 剔除纯图文平台 facebook/xueqiu（无 upload-video）；保留字拦截 bilibili/article
 - `stale_days=0` 修复为"关闭积压清理"（此前会瞬间判全部过期）
 - 抽屉 `sel` 作用域 bug 修复、`/api/platforms` 懒加载保底
 
-## v1.3.4 (2025-06)
+## v1.3.4 (2026-11-26)
 - 状态栏重排：登录态合并卡（彩点）+ 配额迷你进度条 + `5h55m` 人性化轮询显示
 
-## v1.3.3 (2025-06)
+## v1.3.3 (2026-11-26)
 - 设置面板重设计：toggle 开关、number 输入框、字段 hint 带后端默认值、卡片化分组、15 平台三列网格
 
-## v1.3.2 (2025-06)
+## v1.3.2 (2026-11-26)
 - 「启用多平台」改全量勾选列表：13 个 sau 视频平台中文名+id 直出，不用记 id
 
-## v1.3.1 (2025-06)
+## v1.3.1 (2026-11-26)
 - 前端观感与后端对齐：副标题/登录卡/补投判定全部走 `/api/platforms` 动态数据
 
-## v1.3.0 (2025-06)
+## v1.3.0 (2026-11-26)
 - 平台注册开放：`extra_platforms` 通配 schema、`/api/platforms` 端点、`cli.py login-extra <id>` 通用登录
 - 阈值参数化：`precheck_threshold`/`precheck_autoskip`/`stale_days`/`publish_slot_gap_h` 进设置面板
 
-## v1.2.0 (2025-06)
+## v1.2.0 (2026-11-26)
 - 内容线完全自定义：`line` 任意小写 slug，徽标哈希配色，字幕策略/活动匹配/LLM 风格按同名 key 联动
 
-## v1.1.0 (2025-05)
+## v1.1.0 (2026-11-26)
 - 逐平台投递留痕：`extra_pub` 记录各平台成败，已发平台不重复投
 - 抽屉「↻ 补投失败平台」「🗑 清理文件」入口；`DELETE /api/items/{id}/files`
 - 删除规则改为全平台成功才删文件（部分成功保留补投材料）
 
-## v1.0.1 (2025-05)
+## v1.0.1 (2026-11-26)
 - B站域失败（日限额/撞稿临界/biliup报错）不再阻断快手/视频号等其余勾选平台
 
-## v1.0.0 (2025-05)
+## v1.0.0 (2026-11-26)
 - 开源封板：五步流水线（轮询→下载+字幕→LLM元数据→审核→多平台投递）、五层防重、管理台、launchd 常驻

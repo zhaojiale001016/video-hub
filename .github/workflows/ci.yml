@@ -8,7 +8,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m compileall -q pipeline web cli.py mcp_server.py vendor/sau/utils/cover_guard.py
+      - run: python -m compileall -q pipeline web cli.py mcp_server.py vendor/douyindl vendor/sau/utils/cover_guard.py
       - name: JS syntax
         run: node --check web/static/app.js
       - name: DSH plugin syntax
@@ -22,8 +22,9 @@ jobs:
           python-version: "3.11"
       # ffmpeg: 封面/黑段测试要真跑(没有会整批 skip); CJK 字体: 封面压字不出豆腐块
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk
-      # 测试实际导入面: pipeline(yt_dlp/PIL/yaml/httpx/numpy) + web(fastapi)。不装 faster-whisper 等重依赖
-      - run: pip install pytest pyyaml httpx fastapi pillow yt-dlp numpy
+      # 测试实际导入面: pipeline(yt_dlp/PIL/yaml/httpx/numpy) + web(fastapi) + vendor/douyindl(requests)。
+      # 不装 faster-whisper / edge-tts 等重依赖或联网依赖(对应路径都是惰性导入)
+      - run: pip install pytest pyyaml httpx fastapi pillow yt-dlp numpy requests
       - run: python -m pytest tests/ -q
       - name: Frontend smoke
         run: node tests/frontend_smoke.mjs

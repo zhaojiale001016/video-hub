@@ -5,18 +5,20 @@
 [![Release](https://img.shields.io/github/v/release/zhaojiale001016/video-hub)](https://github.com/zhaojiale001016/video-hub/releases)
 [![CI](https://github.com/zhaojiale001016/video-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaojiale001016/video-hub/actions)
 
-外网优质视频 → 自动下载 → 字幕翻译烧录 → LLM 生成中文标题/简介 → Web 管理台审核 → 一键发布 **B站**（内置）→ 可选同步 **sau 全平台**（快手/视频号/抖音/小红书/微博/TikTok 等 13 个，逐平台独立投递互不影响）。
+外网优质视频（YouTube 等 yt-dlp 站点 / 抖音 / 本地文件）→ 自动下载 → 字幕翻译烧录 → 可选 TTS 中文配音 → LLM 生成中文标题/简介 → Web 控制台审核 → 一键发布 **B站**（内置）→ 可选同步 **sau 平台**（快手/视频号/抖音/小红书/微博/YouTube 等 11 个，逐平台独立投递互不影响）。
+
+官网：<https://zhaojiale001016.github.io/video-hub/> · 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ## 流程
 
 ```
-config/sources.yaml 订阅源(YouTube频道/搜索)
+config/sources.yaml 订阅源(YouTube频道/搜索 · 抖音主页/单条链接)
    │
 cli.py poll          轮询发现新视频 → 撞稿预检(相似≥85%直接跳过) → status=new
    │
-cli.py download      yt-dlp 下载 → 片头黑段修剪 → 语音探测/转写/翻译/烧字幕 → LLM元数据 → status=ready
+cli.py download      下载 → 片头黑段修剪 → 封面 → 语音探测/转写/翻译/烧字幕 → (可选)TTS配音 → LLM元数据 → status=ready
    │
-cli.py serve         Web管理台: 预览、编辑标题标签、选发布平台、一键发布
+cli.py serve         Web控制台: 预览、编辑标题标签、调封面、选发布平台、一键发布
    │
 cli.py publish <id>  勾选平台逐路投递(B站走 biliup, 其余走 sau)——每路独立成败记 extra_pub
 ```
@@ -50,7 +52,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.videohub.pipeline.pl
 .venv/bin/python3 cli.py import ~/V/x.mp4 --cover ~/V/cover.png       # 自带封面(不给则自动用同目录同名图 x.jpg/png/webp)
 
 # ── 登录态 ──
-# B站首选: 管理台「🌐 平台」页 → B站卡片「扫码登录」弹二维码, B站APP扫(无需终端/
+# B站首选: 控制台「平台」页 → B站卡片「扫码登录」弹二维码, B站APP扫(无需终端/
 # 二进制, Windows/服务器也能登; 写 cookies.json 与 biliup 格式完全兼容)。
 # 其他平台同页「扫码登录」直接拉起扫码浏览器, 与下方 CLI 等价
 .venv/bin/python3 cli.py login         # B站扫码(终端版, 需已装 biliup)
@@ -61,7 +63,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.videohub.pipeline.pl
 .venv/bin/python3 cli.py missions      # 查看可参加的投稿活动
 ```
 
-管理台：**http://127.0.0.1:8600**
+控制台：**http://127.0.0.1:8600**
 
 ## 快速开始
 
@@ -71,7 +73,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 # 2. 配置文件
 cp config/sources.example.yaml config/sources.yaml   # 首启缺省时也会自动复制
-#   改配置建议全程走 Web「⚙ 设置」→ 写入 config/overrides.json,
+#   改配置建议全程走控制台「设置」页 → 写入 config/overrides.json,
 #   sources.yaml 保持出厂便于升级；两边都做深合并(源列表为整体替换)
 
 # 3. 安装 biliup（B站投稿器, 第三方二进制不入库）
@@ -79,12 +81,12 @@ cp config/sources.example.yaml config/sources.yaml   # 首启缺省时也会自�
 #   放到 bin/ 下: bin/biliup (mac/Linux, chmod +x) 或 bin/biliup.exe (Windows)
 #   也会自动找 PATH 里的 biliup; 自定义路径可在设置 biliup_bin 里改
 
-# 4. sau 投递引擎（快手/抖音/视频号等13平台; 只用B站可跳过）
+# 4. sau 投递引擎（快手/抖音/视频号等 11 个平台; 只用B站可跳过）
 cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
   && .venv/bin/patchright install chromium && cd ../..
 #   国内拉浏览器慢可加镜像: PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 
-# 5. 登录（扫码，终端跑）
+# 5. 登录（扫码; 也可以先起服务, 在控制台「平台」页点扫码登录）
 .venv/bin/python3 cli.py login                  # B站
 .venv/bin/python3 cli.py login-extra douyin     # 任意 sau 平台(快手 kuaishou / 视频号 tencent ...)
 #   login-ks / login-sph 是快手/视频号的兼容别名
@@ -103,12 +105,15 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 | whisper.cpp / faster-whisper | 语音探测+转写 | `pip install` 随 requirements |
 | bin/biliup | B站投稿 | biliup-rs releases 手动放 bin/ |
 | vendor/sau + 其 .venv | 快手/视频号投递 | 见 vendor/sau/README(上游 social-auto-upload) |
-| LLM | 标题/简介/标签 | 默认 kscc CLI；或 api 后端 + `export LLM_API_KEY` |
+| LLM | 标题/简介/标签/封面钩子字/解说稿 | 默认 kscc CLI；或 api 后端 + `export LLM_API_KEY` |
+| edge-tts | 配音默认后端（可选功能） | 随 requirements；minimax/doubao 后端另配密钥环境变量 |
+| requests | 抖音解析链 `vendor/douyindl` | 随 requirements |
+| f2 | 抖音**用户主页**订阅（可选） | `.venv/bin/pip install f2`；单条链接不需要 |
 | 中文字体 | 烧录字幕 | macOS 自带 PingFang；Linux `fonts-noto-cjk`；Windows 自带 msyh |
 | 代理 | YouTube 下载 | `settings.proxy` 或 `https_proxy` |
 
 > **平台支持**：macOS/Linux/Windows 均可运行。
-> **Windows 注意**：① B站登录走 Web 顶栏「🔐 B站登录」扫码(无需终端)；② biliup 放 `bin/biliup.exe` 或 PATH 或设置 `biliup_bin`；③ ffmpeg/ffprobe 需装好加入 PATH；④ 常驻用任务计划程序(Task Scheduler)跑 `python cli.py serve`，或直接前台跑；⑤ `cli.py doctor` 会逐项体检二进制解析是否成功。
+> **Windows 注意**：① B站登录走控制台「平台」页 B站卡片的「扫码登录」(无需终端)；② biliup 放 `bin/biliup.exe` 或 PATH 或设置 `biliup_bin`；③ ffmpeg/ffprobe 需装好加入 PATH；④ 常驻用任务计划程序(Task Scheduler)跑 `python cli.py serve`，或直接前台跑；⑤ `cli.py doctor` 会逐项体检二进制解析是否成功。
 
 ## 目录
 
@@ -119,30 +124,31 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 | `config/overrides.json` | **本地私有**（gitignore）：UI 写入的覆盖层，与 yaml 深合并 |
 | `config/tids.json` | B站分区号映射 |
 | `bin/biliup` | biliup-rs 投稿工具(B站) |
-| `pipeline/` | 轮询/下载/字幕/元数据/投稿/多平台投递/错误归类模块 |
+| `pipeline/` | 轮询/下载/字幕/配音/元数据/投稿/多平台投递/通知/错误归类模块 |
 | `pipeline/errfmt.py` | 子进程/第三方报错归类器(登录失效/风控/超时等→UI单行原因) |
-| `vendor/sau/` | social-auto-upload(sau 13平台投递引擎,独立venv) |
-| `web/` | FastAPI 管理台 |
+| `vendor/sau/` | social-auto-upload(sau 11 平台投递引擎,独立venv; 本地补丁见 PATCHES.md) |
+| `vendor/douyindl/` | 抖音解析链(F2→DLPanda→HelloTik→PeanutDL; 来源与补丁见 PATCHES.md) |
+| `web/` | FastAPI 控制台(`web/static/` 原生 JS + 手写 CSS, 无构建链) |
 | `Dockerfile` / `docker-compose.yml` | 全栈容器化部署(可选) |
-| `tests/` | 单测+FastAPI 集成测试(188例) + 前端冒烟 |
+| `tests/` | 单测+FastAPI 集成测试 + 前端冒烟(node) |
 | `data/` | sqlite 队列 + 下载文件 + cookies + server.log |
 
 ## 多平台发布（平台平等 + 可扩展）
 
 - **B站 + extra_platforms 里启用的所有平台是平等的可选目标**；抽屉勾选框按 `/api/platforms` 动态生成，无写死平台
-- **🌐 平台中枢页**：管理台顶栏入口——全部 14 平台一屏收齐：登录态/启用开关/发稿成败数/创作中心·作品管理·发布页直达(浏览器新tab) + 扫码登录(B站QR / sau平台拉扫码浏览器)，开新平台不用碰配置文件
+- **平台页**：控制台侧栏入口——全部 12 个平台（B站 + 11 个 sau 平台）一屏收齐：登录态/启用开关/发稿成败数/创作中心·作品管理·发布页直达(浏览器新tab) + 扫码登录(B站QR / sau平台拉扫码浏览器)，开新平台不用碰配置文件
 - `extra_platforms` 支持 **sau 视频平台**（11 个）：`kuaishou` 快手 / `tencent` 视频号 / `douyin` 抖音 / `xiaohongshu` 小红书 / `baijiahao` 百家号 / `weibo` 微博 / `youtube` / `facebook-page` Facebook主页 / `instagram` / `alipay` 支付宝 / `hupu` 虎扑。新增平台：设置面板或平台页勾选 → `cli.py login-extra <平台id>` 扫码登录。各平台能力有差异（封面/定时参数按 sau 支持自动适配，FB主页不支持封面，微博/小红书…不支持定时）。知乎/大鱼号暂不收录——其 sau 命令必填参数（`--originality`/`--category`/`--source`）未注入，注册即必败
 - `pub_platforms` 语义：空/`""`=启用平台全发；`["kuaishou"]`=只发快手(B站完全不碰)；`[]`=拒绝发布
 - 不勾 B站的稿件跳过全部 B站域流程（活动匹配/biliup/bvid），只走 sau 多平台投递；≥1 成功即 `published`。撞稿预检/同名拦截/每日限额是**条目级**——全平台腿都生效
 - 每条 `extra_pub` JSON 记录**逐平台结果**（含B站），抽屉里以徽标展示成功/失败/未勾选；重试/补投自动跳过已成功平台，文件在全平台成功前保留
 - `sources.yaml` 的 `extra_platforms` 里 `enabled` 为总开关；条目勾选是在启用平台上的过滤
-- **分平台进阶配置**（`extra_platforms.<平台id>.<key>`，设置面板暂无 UI 走 yaml/设置接口）：
+- **分平台配置**（`extra_platforms.<平台id>.<key>`，在「平台」页每张平台卡上直接改）：
   - `account` 账号槽（cookie 文件名后缀，多账号隔离）
   - `offset_min` 该平台预约时间相对 B站后移 N 分钟——同稿五平台同刻发布易被风控画像
   - `headed: true` 该平台投递走有头浏览器——抖音类严风控弹验证码时可人工过码
   - `declaration` 抖音等平台"自主声明"文本（不显式配置则不设声明）
-- **验证码 Web 通道**：抖音等投递触发短信验证时，顶栏「📱验证码」输入收到的码即可喂给等待中的投递进程（`POST /api/verify-code`）；快手/视频号/小红书无验证码检测，被挑战时先给该平台配 `headed: true` 人工过
-- sau 引擎独立 venv 隔离，快手上传超时已调 1500s（vendored 改动，`git pull` 会被覆盖需重补）
+- **验证码 Web 通道**：抖音等投递触发短信验证时，总览页「投喂验证码」输入收到的码即可喂给等待中的投递进程（`POST /api/verify-code`）；快手/视频号/小红书无验证码检测，被挑战时先给该平台配 `headed: true` 人工过
+- sau 引擎独立 venv 隔离；本仓对它的全部改动（快手上传超时 3600s、封面守卫等）登记在 `vendor/sau/PATCHES.md`
 
 ## 版权类型（重要）
 
@@ -170,7 +176,7 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 ```
 biliup -u data/cookies.json upload video.mp4 \
   --copyright 1 --tid 29 \
-  --title "标题" --desc "简介" --tag a,b,c --cover cover.jpg --submit web
+  --title "标题" --desc "简介" --tag a,b,c --cover cover.jpg --submit app
 # 转载稿: --copyright 2 --source <原链接> (不可加 --mission-id)
 # 自制稿可附带: --mission-id <活动id>
 ```
@@ -196,12 +202,84 @@ subtitles:
 - 烧录样式：底部居中白字黑边，字幕组惯例字号≈画面高1/18、距底≈7.5%高度，`margin_v`/`font_size` 可覆盖
 - 注意：硬字幕不可逆；whisper 对唱歌/纯音乐不可靠（音乐线默认只翻官方字幕）
 
+## 控制台
+
+`cli.py serve` 起服后打开 <http://127.0.0.1:8600>。六个视图，明暗主题跟随系统可手动切换：
+
+| 视图 | 用来做什么 |
+|---|---|
+| 总览 | 队列五态计数、今日配额、平台登录态、自动化开关、进行中任务；轮询/下载/发布全部/错峰定时/导入本地/投喂验证码、巡检/调和/清理 |
+| 内容队列 | 按状态分页、按内容线筛选、全库搜索；卡片勾选批量；点卡片进条目详情（预览、改元数据、封面面板、勾平台、定时、投递记录） |
+| 订阅源 | 启停/增删源，查看每个源最近一轮的发现/新增/跳过数与报错 |
+| 平台 | 登录态、启用开关、扫码登录、创作中心直达、分平台参数 |
+| 任务 | 进行中任务的实时日志与进度；跨重启的任务历史 |
+| 设置 | 全部可热更新配置，保存即生效并写入 `config/overrides.json` |
+
+快捷键：`/` 聚焦搜索框，`Esc` 关闭条目详情，`←`/`→` 在详情里切换上一条/下一条。
+
+## 中文配音（可选）
+
+```yaml
+dub:
+  enabled: true
+  mode: "subtitle"       # subtitle=逐条中字配音 | commentary=LLM 写解说稿再配音
+  backend: "edge"        # edge(免费默认) | minimax | doubao | kokoro(本地)
+  voice: ""              # 留空=后端默认(edge: zh-CN-YunxiNeural)
+  speed: 1.0
+  bg_volume: 0.10        # 原声垫底音量 0~1; 0=全静
+  max_speed: 1.6         # 配音超出字幕间隙时的最大加速倍率, 再超则截断
+  lines: {music: false}  # 按内容线开关, 缺省全开
+```
+
+- 时机在字幕烧录之后：只换音轨不重编码画面，产出 `video_dub.mp4` 并替换为发布文件
+- `subtitle` 模式只认**译出来的** `video.zh.srt`（它存在说明原片是外语）；原片本就是中文、或翻译没成功时不配音
+- `commentary` 模式需要启用 LLM；`mute_orig: true` 可让原声全静只留解说
+- 配音是增强项：TTS 不可用、网络失败、混音失败都只是跳过这一步，条目照常进入待发布
+- minimax / doubao 的密钥走环境变量（`MINIMAX_API_KEY`、`DOUBAO_TTS_APP_ID` + `DOUBAO_TTS_ACCESS_TOKEN`），配置里只存变量名
+
+## 抖音源
+
+```yaml
+sources:
+  - name: dy_someone
+    kind: douyin
+    url: "https://www.douyin.com/user/MS4wLjAB..."   # 用户主页 → 轮询新作品
+    line: vlog
+    tid: 21
+    limit: 10
+```
+
+- **用户主页订阅**需要 `pip install f2` 和抖音 cookie（设置页「抖音源」或环境变量 `DOUYIN_COOKIE`）
+- `url` 也可以直接填**单条视频/图集链接**：每轮只入队这一条，不需要 cookie 和 f2，走 F2 → DLPanda → HelloTik → PeanutDL 解析链
+- 下载产物与 yt-dlp 线同布局，黑段修剪/封面/字幕/配音流程完全复用；也可在控制台「订阅源」页添加
+- 状态：解析链依赖第三方站点与抖音接口，随对方改版可能失效——失败会按普通下载失败处理并留原因
+
+## 本地原创线（自己拍/剪的视频）
+
+自己的视频走同一条 字幕→元数据→审核→多平台投递 流水线，但全程按「原创」区别对待：
+
+- **入口**：控制台顶栏「新建稿件」——浏览器直接上传（大文件带进度条）或填本机路径；`cli.py import`；`hub_import`；`POST /api/import`（路径）/ `POST /api/import/upload`（浏览器上传，流式落盘）
+- **入库**：复制进 `download_dir/<id>/` 统一管理，`platform=local`、版权默认**自制**、不占每日下载额度；走独立 `import:<id>` 任务族，不排在订阅源下载后面
+- **判重**：按**内容指纹**（大小+头中尾采样哈希），同视频换路径/改名/多副本都挡
+- **元数据**：你填的标题/简介/标签**原样保留**，没填的才交给 LLM——以**创作者第一人称口吻**写，不出现搬运/转载/原作者字样，不加搬运稿的固定免责声明
+- **防线**：不拿你的标题去做撞稿预检（那道防的是"搬别人搬过的稿"，对原创只会误拦）；与自己已发布稿件的同名自查照常——防你自己重投
+- **配音**：默认不启用（你的原声就是成片）；要配解说可在 `dub.lines` 把该内容线显式开 `true`
+- **字幕**：导入时可按条覆盖策略（如纯画面/音乐类选「不加字幕」），空则跟随内容线
+- **队列**：内容队列可按「订阅搬运 / 本地原创」筛选；`new` 积压自动清理解免本地稿
+- 发布走同一套勾选/逐平台记账/补投；全部勾选平台成功后同样按 `delete_after_publish` 清文件
+
+## 通知、闲时窗口与资源策略
+
+- **多渠道推送** `settings.notify`：Bark / ntfy / Telegram / 钉钉 / 息知 / PushPlus / 邮件，配哪个推哪个，与桌面通知并行。任务完成/失败、巡检发现稿件下架时推送。设置页可「发送测试通知」（`POST /api/notify/test`）
+- **闲时下载窗口** `settings.idle_window: "02:00-07:00"`：自动下载（连带转写/烧录/配音这些重活）只在窗内跑，支持跨零点（`22:00-06:00`）。轮询、发布、手动下载不受限；窗口内已经开跑的任务不会因为出窗被打断
+- **转写资源策略** `subtitles.whisper_profile`：`eco`（30% CPU + 最低优先级）/ `balanced`（50%，默认）/ `performance`（80%）。注意优先级是对整个服务进程降的，且只降不升——从 eco 切回 performance 要重启服务才恢复优先级
+
 ## 健壮性与安全
 
 - **断网不判死**：下载遇到网络类错误（DNS/超时/连接重置/5xx）条目留在原状态待重试，连续 3 条即中止本轮；单条累计 3 次才标失败。登录墙/下架等确定性失败仍立即标失败
 - **投递逐平台落盘**：每个平台投完立即记账（含 B站 bvid），进程中途被杀后重试只补投没成功的平台，不会重复发稿；每次尝试另记 `pub_attempts` 历史
 - **来源守卫**：只接受本机 `Host`，写请求拒绝跨站 `Origin`——浏览器里其他网页无法借你的登录态触发发布/删文件。CLI/MCP/插件不受影响
-- **批量与搜索**：失败/已跳过页「全部重试/全部恢复」按当前线+搜索词作用于全部命中条目；搜索框走后端全库搜索（标题/原标题/UP主/BV号）
+- **批量与搜索**：失败/已跳过页「全部重试/全部恢复」按当前线+搜索词作用于全部命中条目；卡片勾选后可对点名条目批量重试/恢复/跳过；搜索框走后端全库搜索（标题/原标题/UP主/BV号）
 - **数据库**：版本化迁移（`PRAGMA user_version`）；每日快照用 sqlite 在线备份 API；被重启打断的任务会在任务历史里标 `interrupted`
 - **B站数据回流**：每日巡检顺带记录播放/点赞/收藏/评论，卡片上直接看
 
@@ -215,7 +293,7 @@ subtitles:
 - **本地导入的封面**：导入时可指定封面图；不指定则自动用视频同目录的同名图片（`foo.mp4` 旁的 `foo.jpg/png/webp`），自带封面原样使用不压字；都没有才按该线策略处理
 - **内容线封面策略**：`settings.cover_line_policy`，如 `{"local": "manual", "music": "plain"}`——`auto`(默认) 取图+压钩子字；`plain` 取图不压字；`manual` 不自动抽帧，没封面就留空等你在封面面板上传，发布前会拦下
 - **封面面板**（条目抽屉）：横/竖版预览，改钩子字、AI 重写、换一帧、去字、上传自定义图；改完横竖版一起重出并立即生效
-- **封面必须设上**：`settings.cover_strict`（默认开）——快手/视频号/抖音/小红书设封面失败先收弹窗重试（共 3 次），仍失败则在点「发布」前中止该平台腿（稿件未发出，可重投），不再带着平台首帧发出去；关掉则照发，投递结果里标 `cover:false`（管理台徽标变黄带 🖼）。成功/失败留证截图落 `data/debug/<平台>_cover_ok|failed_*.png`。视频号 4:3 横版位入口时有时无，只记"部分未设上"不拦截。某平台封面流程因改版持续失败时，平台卡把封面切到「平台推荐」即可绕开
+- **封面必须设上**：`settings.cover_strict`（默认开）——快手/视频号/抖音/小红书设封面失败先收弹窗重试（共 3 次），仍失败则在点「发布」前中止该平台腿（稿件未发出，可重投），不再带着平台首帧发出去；关掉则照发，投递结果里标 `cover:false`（控制台里该平台徽标变黄并标「封面」）。成功/失败留证截图落 `data/debug/<平台>_cover_ok|failed_*.png`。视频号 4:3 横版位入口时有时无，只记"部分未设上"不拦截。某平台封面流程因改版持续失败时，平台卡把封面切到「平台推荐」即可绕开
 
 ## 发布前自动校验
 
@@ -244,7 +322,7 @@ docker compose up -d --build          # 镜像内含 ffmpeg/CJK字体/双venv/sa
 - 端口只绑 `127.0.0.1:8600`（管理台无鉴权，公网需自加反代+鉴权）
 - **容器内跑不了有头浏览器**：sau 平台扫码登录先在宿主机 `cli.py login-extra <pid>` 生成 cookie 再挂载；B站 QR 登录走 API 不受限
 - 备选常驻方式仍是 macOS `launchd` / Linux `deploy/video-hub.service.example` systemd
-- `delete_after_publish` — **全部勾选平台投递成功**才删本地视频；部分成功保留文件供补投，也可在抽屉里手动「🗑 清理文件」（跳过条目总是删文件、留去重记录）
+- `delete_after_publish` — **全部勾选平台投递成功**才删本地视频；部分成功保留文件供补投，也可在条目详情里手动「清理本地文件」（跳过条目总是删文件、留去重记录）
 - `cli.py doctor` — 体检：cookie/登录态/活动数/队列/今日已投
 
 ## 防重复 & 每日额度
@@ -273,7 +351,7 @@ docker compose up -d --build          # 镜像内含 ffmpeg/CJK字体/双venv/sa
 
 ## 给 AI Agent 用（DSH 插件 / MCP / Skill / 裸 API 四选一）
 
-video-hub 不止有 Web 管理台——四种方式让 AI 工具直接驱动整条流水线：
+video-hub 不止有 Web 控制台——四种方式让 AI 工具直接驱动整条流水线：
 
 **1. DeepSeek Harness 原生插件（dsh 用户首选）**
 
@@ -320,7 +398,9 @@ agent 可自行生成调用；CLI 全功能 `cli.py --help`。给 coding agent �
 ## 测试与发布
 
 ```bash
-.venv/bin/python -m pytest tests/ -q     # 核心逻辑单测(平台选择/命令构造/DB/相似度)
+.venv/bin/python -m pytest tests/ -q                          # 单测 + FastAPI 集成测试(含前端冒烟与设置键双向核对)
+.venv/bin/python -m compileall -q pipeline web cli.py mcp_server.py vendor/douyindl
+node tests/frontend_smoke.mjs                                  # 前端冒烟(node vm + 假 DOM)
 ```
 
 发布流程：`git tag vX.Y.Z && git push --tags` → `gh release create`。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
@@ -338,5 +418,7 @@ agent 可自行生成调用；CLI 全功能 `cli.py --help`。给 coding agent �
 ## 隐私与安全
 
 - 所有 cookie/凭证存于 `data/`（已 gitignore），**绝不入库**；代理串里的账密在 API 回显时自动打码
+- 推送渠道的 token/webhook 与 `douyin_cookie` 经设置页保存后以**明文**写入 `config/overrides.json`（已 gitignore），注意文件权限与备份去向
+- **会联网到第三方的可选功能**：配音在线后端（edge/minimax/doubao）会把字幕或解说稿文本发给对应 TTS 服务；抖音兜底解析器（DLPanda/HelloTik/PeanutDL）会把视频链接发给这些第三方站点；LLM `api` 后端会把标题与字幕片段发给你配置的接口。介意就用本地方案（kokoro / kscc）或不开对应功能
 - 管理台无鉴权——**仅监听 127.0.0.1**；如需暴露到局域网请先自行加反代鉴权
 - `config/sources.yaml`、`config/overrides.json`、`data/` 整目录均为本地私有

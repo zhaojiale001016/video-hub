@@ -62,6 +62,8 @@ MIGRATIONS = [
        CREATE INDEX IF NOT EXISTS idx_attempt_item ON pub_attempts(item_id);""",
     # v3: 封面钩子字入库——此前只压在图上没存, 抽屉重开主/副标题输入框无法回显
     """ALTER TABLE items ADD COLUMN cover_text TEXT DEFAULT '';""",
+    # v4: 条目级字幕策略覆盖——本地原创稿导入时可单独指定(不加/强制转写), 优先于源与内容线
+    """ALTER TABLE items ADD COLUMN sub_policy TEXT DEFAULT '';""",
 ]
 
 
@@ -122,21 +124,32 @@ class DB:
         row = self.conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         return dict(row) if row else None
 
+    def find_source(self, platform: str, source_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM items WHERE platform=? AND source_id=?",
+                                (platform, source_id)).fetchone()
+        return dict(row) if row else None
+
     def list_items(self, status: str | None = None, line: str | None = None,
-                   limit: int = 200, offset: int = 0, q: str | None = None) -> list[dict]:
-        """q: 标题/原标题/UP主/bvid 子串搜索(全库, 不受分页已加载范围限制)。"""
-        sql, args = self._filter(status, line, q)
+                   limit: int = 200, offset: int = 0, q: str | None = None,
+                   origin: str | None = None) -> list[dict]:
+        """q: 标题/原标题/UP主/bvid 子串搜索(全库, 不受分页已加载范围限制)。
+        origin: local=本地导入(原创线) | feed=订阅源(搬运线) | None=全部。"""
+        sql, args = self._filter(status, line, q, origin)
         sql = "SELECT * FROM items" + sql + " ORDER BY id DESC LIMIT ? OFFSET ?"
         return [dict(r) for r in self.conn.execute(sql, [*args, limit, offset]).fetchall()]
 
     def count_items(self, status: str | None = None, line: str | None = None,
-                    q: str | None = None) -> int:
-        sql, args = self._filter(status, line, q)
+                    q: str | None = None, origin: str | None = None) -> int:
+        sql, args = self._filter(status, line, q, origin)
         return self.conn.execute("SELECT COUNT(*) c FROM items" + sql, args).fetchone()["c"]
 
     @staticmethod
-    def _filter(status, line, q) -> tuple[str, list]:
+    def _filter(status, line, q, origin=None) -> tuple[str, list]:
         sql, args = " WHERE 1=1", []
+        if origin == "local":
+            sql += " AND platform='local'"
+        elif origin == "feed":
+            sql += " AND platform!='local'"
         if status:                              # 支持 "a,b" 多状态合并查询
             sts = status.split(",")
             sql += f" AND status IN ({','.join('?' * len(sts))})"

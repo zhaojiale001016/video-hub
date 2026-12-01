@@ -28,6 +28,8 @@ RUN python -m venv vendor/sau/.venv \
     && vendor/sau/.venv/bin/pip install --no-cache-dir -e ./vendor/sau \
     && vendor/sau/.venv/bin/patchright install chromium
 
+# 抖音解析链(纯 Python, 依赖已在 requirements.txt)
+COPY vendor/douyindl ./vendor/douyindl
 COPY pipeline ./pipeline
 COPY web ./web
 COPY mcp_server.py cli.py ./

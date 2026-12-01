@@ -1,136 +1,335 @@
-const TABS = [["new","待下载","#00a1d6"],["ready","待发布","#22c55e"],["published","已发布","#a78bfa"],["failed","失败","#f43f5e"],["skipped","已跳过","#94a3b8"]];
-// 内容线图标/配色: 全部由 settings.line_icons 配置 {slug:["emoji","显示名","badge样式(可选)"]},
-// stats 下发; 未配置的线名 🏷兜底, 颜色按哈希
-const lineIcons = {};
-function lineIcon(l){return (lineIcons[l]||["🏷",l||""])[0]}
-function lineName(l){return (lineIcons[l]||["🏷",l||""])[1]}
-const linesSeen = new Set();   // 只收真实数据里出现过的线名, 不预置示例名
-function lineBadge(l){  // 线名哈希给柔和底色(line_icons 第三元素可覆盖)
-  if (lineIcons[l] && lineIcons[l][2]) return lineIcons[l][2];
-  let h=0; for (const c of String(l||"")) h=(h*31+c.charCodeAt(0))%360;
-  return `background:hsl(${h} 65% 92%);color:hsl(${h} 45% 30%)`;
-}
-const TABQ = {new: "new,downloaded"};
-const STNAME = {new:"待下载",downloaded:"处理中",ready:"待发布",published:"已发布",failed:"失败",skipped:"已跳过"};
-const STCOLOR = {new:"#00a1d6",downloaded:"#00a1d6",ready:"#22c55e",published:"#a78bfa",failed:"#f43f5e",skipped:"#94a3b8"};
-let cur = "ready", curLine = "", tids = {}, counts = {};
-let curItems = [], hasMore = false, dwItem = null, dwDirty = false;
-let curTotal = 0, _qTimer = null, _loadSeq = 0;
+/* Video Hub 控制台 — 原生 JS, 无构建。
+   结构: 工具 → 状态/路由 → 外壳(侧栏/顶栏) → 总览 → 队列 → 抽屉 → 订阅源 → 平台 → 任务 → 设置 → 弹层 → 启动 */
 
-async function api(path, method="GET", body) {
+/* ═══ 工具 ═══ */
+const $ = id => document.getElementById(id);
+// HTML 转义: 文本节点与单/双引号属性值里都安全(标题/UP主名是站外输入)
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// 内容没变就不重写 DOM: 4s 一次的轮询不打断滚动/选中/悬停
+function setHtml(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
+function fmtDur(s) { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); }
+function fmtNum(n) { return n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1) + "万" : String(n || 0); }
+function fmtDtime(t) { return new Date(t * 1000).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}); }
+function fmtAgo(t) { const d = Date.now() / 1000 - t;
+  return d < 60 ? "刚刚" : d < 3600 ? Math.floor(d / 60) + " 分钟前" : d < 86400 ? Math.floor(d / 3600) + " 小时前" : fmtDtime(t); }
+function fmtPoll(sec) { return sec == null ? "未启用" : sec >= 3600
+  ? `${Math.floor(sec / 3600)} 小时${Math.round(sec % 3600 / 60) ? " " + Math.round(sec % 3600 / 60) + " 分" : ""}` : `${Math.ceil(sec / 60)} 分钟`; }
+function toLocalInput(ts) { if (!ts) return ""; const d = new Date(ts * 1000), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
+
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
+  rss: '<path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
+  play: '<path d="m7 4 13 8-13 8Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  shield: '<path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6Z"/><path d="m9 12 2 2 4-4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  ext: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 15v4M17 17h4"/>',
+  msg: '<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>',
+  tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4Z"/>',
+  check: '<path d="m5 12 5 5L20 7"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6Z"/>',
+  left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>',
+  save: '<path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 3v6h8M8 21v-7h8v7"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 21h4"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/>',
+};
+function ic(name, cls = "") { return `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`; }
+
+async function api(path, method = "GET", body) {
   // Blob/File 原样发(封面上传); 其余按 JSON
   const raw = body instanceof Blob;
-  const r = await fetch(path, {method, headers: raw ? {} : {"Content-Type":"application/json"},
+  const r = await fetch(path, {method, headers: raw ? {} : {"Content-Type": "application/json"},
     body: raw ? body : body ? JSON.stringify(body) : undefined});
-  if (!r.ok) { const t = await r.text(); let d; try { d = JSON.parse(t).detail; } catch {} throw new Error(d || t); }
+  if (!r.ok) { const t = await r.text(); let d; try { d = JSON.parse(t).detail; } catch {} throw new Error(typeof d === "string" ? d : t); }
   return r.json();
 }
+let _toasts = [], _toastSeq = 0;
 function toast(msg, kind) {
-  const t = document.getElementById("toast");
-  const cls = kind === "ok" ? "alert-success" : kind === "err" ? "alert-error" : "alert-info";
-  t.innerHTML = `<div class="alert ${cls} text-sm py-2.5 shadow-lg">${esc(msg)}</div>`;
-  t.classList.remove("hidden");
-  setTimeout(() => t.classList.add("hidden"), 3200);
+  const id = ++_toastSeq;
+  _toasts.push({id, msg, kind});
+  if (_toasts.length > 4) _toasts.shift();
+  const draw = () => { const t = $("toast"); if (t) t.innerHTML = _toasts.map(x =>
+    `<div class="toast ${x.kind || ""}"><i class="dot"></i>${esc(x.msg)}</div>`).join(""); };
+  draw();
+  setTimeout(() => { _toasts = _toasts.filter(x => x.id !== id); draw(); }, kind === "err" ? 5200 : 3200);
 }
-function busy(btn, on) { btn.classList.toggle("busy", on); btn.disabled = on; }
-function fmtDur(s) { s = Math.round(s||0); return Math.floor(s/60) + ":" + String(s%60).padStart(2,"0"); }
-// HTML 转义: 文本节点与单/双引号属性值里都安全(标题/UP主名是站外输入)
-function esc(s){ return String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
-// 内容没变就不重写 DOM: 4s 一次的轮询不再打断滚动/选中/悬停
-function setHtml(el, html){ if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
-function fmtNum(n){ return n >= 1e4 ? (n/1e4).toFixed(n >= 1e5 ? 0 : 1) + "万" : String(n||0); }
-function fmtDtime(t) { return new Date(t*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
+function busy(btn, on) { if (!btn) return; btn.classList.toggle("busy", on); btn.disabled = on; }
+// 包一层: 按钮转圈 + 统一报错, 少写 try/catch
+async function act(btn, fn) { busy(btn, true); try { return await fn(); } catch (e) { toast(e.message, "err"); } finally { busy(btn, false); } }
+function closeModal(id) { $(id).close(); }
 
-async function loadStats() {
-  const s = await api("/api/stats");
-  counts = s.counts || {};
-  Object.assign(lineIcons, s.line_icons || {});
+/* ═══ 状态 ═══ */
+const TABS = [["new", "待下载"], ["ready", "待发布"], ["published", "已发布"], ["failed", "失败"], ["skipped", "已跳过"]];
+const TABQ = {new: "new,downloaded"};      // 待下载页同时含处理到一半的条目
+const ST = {new: ["待下载", "info"], downloaded: ["处理中", "info"], ready: ["待发布", "ok"],
+            published: ["已发布", "vio"], failed: ["失败", "err"], skipped: ["已跳过", ""]};
+const VIEWS = {dashboard: ["总览", "流水线实时状态"], queue: ["内容队列", ""], sources: ["订阅源", "轮询健康与增删"],
+               platforms: ["平台", "投递矩阵 · 登录态 · 创作中心直达"], jobs: ["任务", "进行中与历史"], settings: ["设置", "保存即热更新, 写入 config/overrides.json"]};
+// 内容线图标/配色: 由 settings.line_icons 配置 {slug:["emoji","显示名","badge样式(可选)"]}, stats 下发
+const lineIcons = {};
+const linesSeen = new Set();               // 只收真实数据里出现过的线名
+function lineIcon(l) { return (lineIcons[l] || ["", l || ""])[0]; }
+function lineName(l) { return (lineIcons[l] || ["", l || ""])[1] || l || "未分线"; }
+function lineBadge(l) {                    // 线名哈希给柔和底色(line_icons 第三元素可覆盖)
+  if (lineIcons[l] && lineIcons[l][2]) return lineIcons[l][2];
+  let h = 0; for (const c of String(l || "")) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `background:hsl(${h} 60% 92%);color:hsl(${h} 45% 28%)`;
+}
+let view = "", cur = "ready", curLine = "", tids = {}, counts = {}, S = {};
+let curItems = [], hasMore = false, curTotal = 0, _qTimer = null, _loadSeq = 0, curQ = "";
+let dwItem = null, dwDirty = false, dwSel = null, dwDt0 = "";
+let platsInfo = {bilibili: {name: "B站", enabled: true}}, platsReady = false;
+let selIds = new Set();
+let curOrigin = "";                        // ""全部 | feed 订阅搬运 | local 本地原创
+const ORIGINS = [["", "全部来源"], ["feed", "订阅搬运"], ["local", "本地原创"]];
+function isLocal(it) { return it.platform === "local"; }
+let J = {running: [], recent: [], progress: {}}, _hist = [], _histAt = 0, _prevProg = new Set(), wasActive = false;
+let _cfg = null, _auto = null, _autoAt = 0;
+
+/* ═══ 路由 ═══ */
+function parseHash() {
+  const [v, a] = String((typeof location !== "undefined" && location.hash) || "").replace(/^#\/?/, "").split("/");
+  return [VIEWS[v] ? v : "dashboard", a || ""];
+}
+function go(v, arg) {
+  const h = "#/" + v + (arg ? "/" + arg : "");
+  if (typeof location !== "undefined" && location.hash !== h) location.hash = h;
+  route(v, arg || "");
+}
+function route(v, arg) {
+  if (v === undefined) [v, arg] = parseHash();
+  if (v === "queue") { if (TABS.some(t => t[0] === arg)) cur = arg; arg = cur; }
+  const key = v + "/" + arg;
+  if (route._k === key) return;
+  route._k = key; view = v;
+  closeDrawer(); selIds = new Set();
+  $("title").textContent = VIEWS[v][0];
+  $("crumb").textContent = v === "queue" ? (TABS.find(t => t[0] === cur) || [])[1] || "" : VIEWS[v][1];
   renderNav();
-  const stat = (icon, label, val, color, bar) =>
-    `<div class="flex items-center gap-2.5 bg-base-100 border border-base-300 rounded-lg px-3.5 py-2 min-w-[118px]">
-      <span class="text-[17px]" ${color?`style="color:${color}"`:""}>${icon}</span>
-      <div class="min-w-[52px]">
-        <div class="text-[10px] text-base-content/45 leading-none">${label}</div>
-        <div class="text-[13.5px] font-bold mt-1 leading-none" ${color?`style="color:${color}"`:""}>${val}</div>
-        ${bar?`<div class="h-[3px] rounded-full bg-base-300 mt-1.5 overflow-hidden"><div class="h-full rounded-full" style="width:${Math.min(100,bar)}%;background:${bar>=100?"#f43f5e":"#00a1d6"}"></div></div>`:""}
-      </div>
-    </div>`;
-  const logins = [["bilibili", s.login_ok], ...Object.entries(s.extra_login || {})];
-  const loginDots = logins.map(([p, ok]) =>
-    `<span class="inline-flex items-center gap-1 mr-2" title="${esc(platsInfo[p]?.name||p)}${ok===true?" 已登录":ok===false?" 未登录":" 未知"}">
-      <i class="inline-block w-[7px] h-[7px] rounded-full" style="background:${ok===true?"#22c55e":ok===false?"#f43f5e":"#94a3b8"}"></i><span class="text-[11.5px]">${esc(platsInfo[p]?.name||p)}</span></span>`).join("");
-  const fmtPoll = sec => sec==null ? "—" : sec>=3600
-    ? `${Math.floor(sec/3600)}h${Math.round(sec%3600/60)?Math.round(sec%3600/60)+"m":""}`
-    : `${Math.ceil(sec/60)}分钟`;
-  const pubPct = s.daily_limit ? s.published_today/s.daily_limit*100 : 0;
-  const dlPct = s.daily_download_limit ? s.downloaded_today/s.daily_download_limit*100 : 0;
-  document.getElementById("stats").innerHTML = [
-    `<div class="flex items-center gap-2.5 bg-base-100 border border-base-300 rounded-lg px-3.5 py-2">
-      <span class="text-[17px]">🔑</span>
-      <div>
-        <div class="text-[10px] text-base-content/45 leading-none">登录态</div>
-        <div class="mt-1.5 leading-none">${loginDots||'<span class="text-[11px] opacity-50">无启用平台</span>'}</div>
-      </div>
-    </div>`,
-    stat("📤", "今日发布", `${s.published_today}/${s.daily_limit||"∞"}`,
-         s.published_today>=s.daily_limit?"#f43f5e":null, pubPct),
-    stat("⬇️", "今日下载", `${s.downloaded_today}/${s.daily_download_limit||"∞"}`,
-         s.downloaded_today>=s.daily_download_limit?"#f43f5e":null, dlPct),
-    stat("⏰", "下轮轮询", fmtPoll(s.next_poll_in)),
-    stat("💾", "磁盘可用", `${s.disk_free_gb}G`, s.disk_free_gb<15?"#f59e0b":null),
-    stat("🤖", "LLM", s.llm_enabled?"开启":"关闭", s.llm_enabled?"#22c55e":"#94a3b8"),
-  ].join("");
-  document.getElementById("foot").innerHTML = `队列占用 ${s.downloads_gb}G<br>${new Date().toLocaleDateString()} 周${"日一二三四五六"[new Date().getDay()]}`;
+  ({dashboard: renderDash, queue: renderQueue, sources: renderSources, platforms: renderPlatPage,
+    jobs: renderJobsView, settings: renderSettingsView})[v]();
+  const vw = $("view"); if (vw) vw.scrollTop = 0;
 }
 
+/* ═══ 外壳: 侧栏 / 脚注 ═══ */
+function tabCount(k) { return (TABQ[k] || k).split(",").reduce((a, s) => a + (counts[s] || 0), 0); }
 function renderNav() {
-  document.getElementById("nav").innerHTML = TABS.map(([k,n,c]) => {
-    const cnt = (TABQ[k]||k).split(",").reduce((a,s)=>a+(counts[s]||0),0);
-    return `<div class="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer text-[13px]
-      ${k===cur ? "nav-act font-semibold" : "text-base-content/60 hover:bg-base-200"}"
-      onclick="switchTab('${k}')">
-      <span class="w-1.5 h-1.5 rounded-full" style="background:${c}"></span>
-      <span class="flex-1">${n}</span>
-      ${cnt?`<span class="badge badge-xs ${k===cur?"":"badge-ghost"}" ${k===cur?'style="background:#111;color:#fff;border:0"':""}>${cnt}</span>`:""}
-    </div>`;
-  }).join("");
-  const lineOpts = [["","全部"], ...[...linesSeen].sort().map(l => [l, `${lineIcon(l)} ${lineName(l)}`])];
-  document.getElementById("lines").innerHTML = lineOpts.map(([v,n]) =>
-    `<div class="px-3 py-1.5 rounded-lg cursor-pointer text-[12.5px]
-      ${v===curLine ? "nav-act font-semibold" : "text-base-content/60 hover:bg-base-200"}"
-      onclick="setLine('${v}')">${n}</div>`).join("");
+  const link = (v, icon, name, n) =>
+    `<a class="${view === v ? "on" : ""}" onclick="go('${v}')">${ic(icon)}<span>${name}</span>${n ? `<span class="n">${n}</span>` : ""}</a>`;
+  const active = J.running.length + Object.keys(J.progress).length;
+  setHtml($("nav"), link("dashboard", "grid", "总览") +
+    `<div class="nav-h">内容队列</div>` +
+    TABS.map(([k, n]) => `<a class="sub ${view === "queue" && cur === k ? "on" : ""}" onclick="go('queue','${k}')">
+      <i class="dot ${ST[k][1]}"></i><span>${n}</span><span class="n">${tabCount(k) || ""}</span></a>`).join("") +
+    `<div class="nav-h">运营</div>` +
+    link("sources", "rss", "订阅源") + link("platforms", "send", "平台") + link("jobs", "pulse", "任务", active || "") +
+    `<div class="nav-h">系统</div>` + link("settings", "sliders", "设置"));
 }
-function switchTab(k) { cur = k; renderNav(); closeDrawer(); loadItems(); }
-function setLine(v) { curLine = v; renderNav(); loadItems(); }
+function loginList() { return [["bilibili", S.login_ok], ...Object.entries(S.extra_login || {})]; }
+function renderFoot() {
+  const ls = loginList(), bad = ls.filter(([, ok]) => ok === false).length;
+  setHtml($("foot"),
+    `<div class="kv"><span>登录态</span><b style="${bad ? "color:var(--err)" : ""}">${bad ? bad + " 个失效" : ls.length + " 个正常"}</b></div>
+     <div class="kv"><span>磁盘可用</span><b style="${S.disk_free_gb < 15 ? "color:var(--warn)" : ""}">${S.disk_free_gb ?? "—"} GB</b></div>
+     <div class="kv"><span>下轮轮询</span><b>${fmtPoll(S.next_poll_in)}</b></div>`);
+}
+async function loadStats() {
+  S = await api("/api/stats");
+  counts = S.counts || {};
+  Object.assign(lineIcons, S.line_icons || {});
+  Object.keys(S.line_icons || {}).forEach(l => linesSeen.add(l));
+  renderNav(); renderFoot();
+  if (view === "dashboard") drawDash();
+  if (view === "queue") drawQueueBar();
+}
+async function loadAll(btn) {
+  await act(btn, async () => {
+    await loadStats();
+    if (view === "queue") await loadItems();
+    else if (view === "sources") await renderSources();
+    else if (view === "platforms") await renderPlatPage();
+    else if (view === "jobs") { _histAt = 0; await pollJobs(); }
+  });
+}
+function toggleTheme() {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("vh-theme", t); } catch (e) {}
+  drawTopIcons();
+}
+function drawTopIcons() {
+  $("refreshBtn").innerHTML = ic("refresh");
+  $("themeBtn").innerHTML = ic(document.documentElement.dataset.theme === "dark" ? "sun" : "moon");
+}
 
-function curQuery() { return (document.getElementById("q")?.value || "").trim(); }
-// 搜索走后端全库查询(原先只在已加载的 100 条里筛); 输入防抖 250ms
-function onSearch() { clearTimeout(_qTimer); _qTimer = setTimeout(() => loadItems(), 250); }
+/* ═══ 总览 ═══ */
+function renderDash() {
+  $("view").innerHTML = `<div class="page">
+    <div class="kpis" id="kpis"></div>
+    <div class="dash">
+      <div class="col">
+        <div class="card"><div class="card-h">快捷操作</div><div class="card-b"><div class="acts">
+          <button class="act hot" onclick="doPublishAll(false,this)">${ic("play")}<b>发布全部</b><span>把待发布队列按每日限额立即投出</span></button>
+          <button class="act" onclick="doPublishAll(true,this)">${ic("clock")}<b>错峰定时</b><span>按定时档位给待发布条目排期</span></button>
+          <button class="act" onclick="doDownload(this)">${ic("download")}<b>下载全部</b><span>下载 → 字幕 → 配音 → 元数据</span></button>
+          <button class="act" onclick="doPoll(this)">${ic("rss")}<b>轮询订阅源</b><span>拉取全部启用源的新视频</span></button>
+          <button class="act" onclick="openImport()">${ic("folder")}<b>新建本地稿件</b><span>上传自己的原创视频, 按原创线处理</span></button>
+          <button class="act" onclick="doVerifyCode()">${ic("msg")}<b>投喂验证码</b><span>平台短信验证时送给投递进程</span></button>
+        </div></div></div>
+        <div class="card"><div class="card-h">进行中 <span class="sub" id="dashJobsSub"></span><div class="grow"></div>
+          <a class="btn ghost sm" onclick="go('jobs')">全部任务</a></div><div id="dashJobs"></div></div>
+        <div class="card"><div class="card-h">维护</div><div class="card-b"><div class="row wrap">
+          <button class="btn" onclick="doVerify(this)" title="核对已发稿件是否仍在线, 下架/退回会标出">${ic("shield")}巡检存活</button>
+          <button class="btn" onclick="doReconcile(this)" title="清理已发布残留文件, 报告卡在中途态的条目">${ic("tool")}调和残留</button>
+          <button class="btn" onclick="doCleanup(this)" title="清理孤儿目录 / 已跳过 / 超期失败条目的本地文件">${ic("trash")}清理文件</button>
+        </div></div></div>
+      </div>
+      <div class="col">
+        <div class="card"><div class="card-h">今日配额与资源</div><div class="card-b" id="dashQuota"></div></div>
+        <div class="card"><div class="card-h">平台登录态<div class="grow"></div><a class="btn ghost sm" onclick="go('platforms')">管理</a></div>
+          <div class="card-b" id="dashLogin"></div></div>
+        <div class="card"><div class="card-h">自动化<div class="grow"></div><a class="btn ghost sm" onclick="go('settings')">设置</a></div>
+          <div class="card-b" id="dashAuto"></div></div>
+      </div>
+    </div></div>`;
+  drawDash(); drawDashJobs(); loadAuto();
+}
+function drawDash() {
+  if (view !== "dashboard") return;
+  const kpi = (k, sub) => `<div class="card kpi" onclick="go('queue','${k}')">
+    <div class="k"><i class="dot ${ST[k][1]}"></i>${ST[k][0]}</div><div class="v">${tabCount(k)}</div><div class="s">${sub}</div></div>`;
+  setHtml($("kpis"),
+    kpi("new", counts.downloaded ? `其中 ${counts.downloaded} 条处理中` : "等待下载加工") +
+    kpi("ready", S.local_counts?.ready ? `其中本地原创 ${S.local_counts.ready} 条` : "审核后可投递") + kpi("published", `今日 ${S.published_today ?? 0} 条`) +
+    kpi("failed", "可重试或补投") + kpi("skipped", "保留去重记录"));
+  const meter = (label, used, limit) => { const pct = limit ? Math.min(100, used / limit * 100) : 0;
+    return `<div class="m"><div class="t"><span>${label}</span><b>${used ?? 0} / ${limit || "不限"}</b></div>
+      <div class="bar ${limit && used >= limit ? "full" : ""}"><i style="width:${pct}%"></i></div></div>`; };
+  setHtml($("dashQuota"), `<div class="meter">${meter("今日发布", S.published_today, S.daily_limit)}${meter("今日自动下载", S.downloaded_today, S.daily_download_limit)}</div>
+    <div class="facts" style="margin-top:12px">
+      <div class="f"><span>下轮轮询</span><b>${fmtPoll(S.next_poll_in)}</b></div>
+      <div class="f"><span>磁盘可用</span><b style="${S.disk_free_gb < 15 ? "color:var(--warn)" : ""}">${S.disk_free_gb ?? "—"} GB</b></div>
+      <div class="f"><span>队列占用</span><b>${S.downloads_gb ?? "—"} GB</b></div>
+      <div class="f"><span>外网代理</span><b class="truncate" title="${esc(S.proxy || "")}">${S.proxy ? esc(S.proxy) : "未设置"}</b></div>
+    </div>`);
+  setHtml($("dashLogin"), `<div class="row wrap">${loginList().map(([p, ok]) =>
+    `<span class="badge ${ok === true ? "ok" : ok === false ? "err" : ""}" title="${ok === true ? "已登录" : ok === false ? "未登录, 投递会失败" : "状态未知"}">
+      <i class="dot ${ok === true ? "ok" : ok === false ? "err" : ""}"></i>${esc(platsInfo[p]?.name || p)}</span>`).join("") || '<span class="faint">无启用平台</span>'}</div>`);
+}
+async function loadAuto() {
+  if (!_auto || Date.now() - _autoAt > 60000) { try { _auto = await api("/api/settings"); _autoAt = Date.now(); } catch (e) { return; } }
+  if (view !== "dashboard") return;
+  const s = _auto.settings || {}, on = v => v ? '<span class="badge ok">开</span>' : '<span class="badge">关</span>';
+  const f = (k, v) => `<div class="f"><span>${k}</span><b>${v}</b></div>`;
+  setHtml($("dashAuto"), `<div class="facts">
+    ${f("自动轮询", s.auto_poll_interval_min ? `每 ${s.auto_poll_interval_min} 分钟` : "关")}
+    ${f("轮询后自动下载", on(s.auto_download_after_poll))}
+    ${f("闲时下载窗口", s.idle_window ? esc(s.idle_window) : "不限")}
+    ${f("仅工作日", on(s.auto_workdays_only))}
+    ${f("中文字幕", on(_auto.subtitles?.enabled))}
+    ${f("TTS 配音", _auto.dub?.enabled ? `<span class="badge ok">${esc(_auto.dub.mode || "subtitle")} · ${esc(_auto.dub.backend || "edge")}</span>` : on(false))}
+    ${f("LLM 元数据", on(S.llm_enabled))}
+    ${f("发布后删文件", on(s.delete_after_publish))}</div>`);
+}
+
+/* ═══ 队列 ═══ */
+function renderQueue() {
+  $("view").innerHTML = `<div class="q-bar">
+      <div class="row wrap"><div class="seg" id="qtabs"></div><div class="grow"></div>
+        <div class="search" style="width:290px">${ic("search")}<input id="q" class="input" placeholder="搜索标题 / UP主 / BV号（全库）" oninput="onSearch()"></div></div>
+      <div class="row wrap l2"><div class="chips" id="origins"></div><i class="vsep"></i><div class="chips" id="lines"></div><div class="grow"></div>
+        <span id="cnt" class="faint" style="font-size:12px"></span><span id="bulkbar" class="row"></span></div>
+    </div><div class="grid" id="list"></div>`;
+  $("q").value = curQ;
+  drawQueueBar(); loadItems().catch(e => toast(e.message, "err"));
+}
+function drawQueueBar() {
+  setHtml($("qtabs"), TABS.map(([k, n]) =>
+    `<a class="${k === cur ? "on" : ""}" onclick="go('queue','${k}')"><i class="dot ${ST[k][1]}"></i>${n}<span class="n">${tabCount(k) || ""}</span></a>`).join(""));
+  setHtml($("origins"), ORIGINS.map(([v, n]) =>
+    `<a class="chip ${v === curOrigin ? "on" : ""}" onclick="setOrigin('${v}')">${n}${v === "local" && S.local_counts ? ` <span style="opacity:.6">${(TABQ[cur] || cur).split(",").reduce((a, k) => a + (S.local_counts[k] || 0), 0) || ""}</span>` : ""}</a>`).join(""));
+  const ls = [...linesSeen].sort();
+  setHtml($("lines"), ls.length ? [["", "全部"], ...ls.map(l => [l, `${lineIcon(l)} ${lineName(l)}`.trim()])].map(([v, n]) =>
+    `<a class="chip ${v === curLine ? "on" : ""}" onclick="setLine('${esc(v)}')">${esc(n)}</a>`).join("") : "");
+}
+function switchTab(k) { go("queue", k); }
+function setLine(v) { curLine = v; selIds = new Set(); drawQueueBar(); loadItems(); }
+function setOrigin(v) { curOrigin = v; selIds = new Set(); drawQueueBar(); loadItems(); }
+function curQuery() { const el = $("q"); return ((el && el.value) || "").trim(); }
+// 搜索走后端全库查询; 输入防抖 250ms
+function onSearch() { curQ = curQuery(); clearTimeout(_qTimer); _qTimer = setTimeout(() => loadItems(), 250); }
 
 async function loadItems(append) {
   const offset = append ? curItems.length : 0;
   const seq = ++_loadSeq, q = curQuery();
-  const {items, total} = await api(`/api/items?status=${TABQ[cur]||cur}&limit=100&offset=${offset}` +
-    (curLine ? "&line=" + encodeURIComponent(curLine) : "") + (q ? "&q=" + encodeURIComponent(q) : ""));
-  if (seq !== _loadSeq) return;           // 慢请求晚到: 丢弃, 不覆盖更新的结果
+  const {items, total} = await api(`/api/items?status=${TABQ[cur] || cur}&limit=100&offset=${offset}` +
+    (curLine ? "&line=" + encodeURIComponent(curLine) : "") + (q ? "&q=" + encodeURIComponent(q) : "") +
+    (curOrigin ? "&origin=" + curOrigin : ""));
+  if (seq !== _loadSeq) return;            // 慢请求晚到: 丢弃, 不覆盖更新的结果
   curItems = append ? curItems.concat(items) : items;
   curTotal = total ?? curItems.length;
+  const before = linesSeen.size;
   items.forEach(i => i.line && linesSeen.add(i.line));
+  if (linesSeen.size !== before) drawQueueBar();
   hasMore = curItems.length < curTotal;
   renderList();
 }
 
-// 批量: 作用于当前标签页+当前线+当前搜索词命中的全部条目(不止已加载的)
+// 批量(筛选范围): 作用于当前标签页+当前线+当前搜索词命中的全部条目(不止已加载的)
 async function bulkAct(action, label) {
   const q = curQuery();
-  const scope = [curLine ? `「${lineName(curLine)}」线` : "", q ? `搜索"${q}"` : ""].filter(Boolean).join(" + ");
+  const scope = [curOrigin ? ORIGINS.find(o => o[0] === curOrigin)[1] : "", curLine ? `「${lineName(curLine)}」线` : "", q ? `搜索"${q}"` : ""].filter(Boolean).join(" + ");
   if (!confirm(`${label} ${curTotal} 条${scope ? `（${scope}）` : ""}？`)) return;
   try {
-    const r = await api("/api/items/bulk", "POST",
-      {action, filter: {line: curLine || undefined, q: q || undefined}});
+    const r = await api("/api/items/bulk", "POST", {action, filter: {line: curLine || undefined, q: q || undefined, origin: curOrigin || undefined}});
     toast(`${label}: ${r.done} 条${r.skipped ? `，跳过 ${r.skipped} 条(处理中)` : ""}`, "ok");
     loadAll();
-  } catch(e) { toast(e.message, "err"); }
+  } catch (e) { toast(e.message, "err"); }
+}
+// 批量(勾选范围): 显式点名 ids
+async function bulkSel(action, label) {
+  const ids = [...selIds];
+  if (!ids.length) return;
+  if (!confirm(`${label}已勾选的 ${ids.length} 条？${action === "skip" ? "（会删除本地文件, 保留去重记录）" : ""}`)) return;
+  try {
+    const r = await api("/api/items/bulk", "POST", {action, ids});
+    toast(`${label}: ${r.done} 条${r.skipped ? `，跳过 ${r.skipped} 条` : ""}`, "ok");
+    selIds = new Set(); loadAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+function togglePick(id, on) {
+  on ? selIds.add(id) : selIds.delete(id);
+  const c = $("card-" + id); if (c) c.classList.toggle("sel", on);
+  drawBulkBar();
+}
+function clearPick() { selIds = new Set(); renderList(); }
+function drawBulkBar() {
+  const ALL = {failed: ["retry", "全部重试"], skipped: ["unskip", "全部恢复"]}[cur];
+  const SEL = {failed: [["retry", "重试"], ["skip", "跳过"]], skipped: [["unskip", "恢复"]],
+               new: [["skip", "跳过"]], ready: [["skip", "跳过"]]}[cur] || [];
+  let h = "";
+  if (selIds.size) h = `<span class="badge info">已选 ${selIds.size}</span>` +
+    SEL.map(([a, l]) => `<button class="btn sm ${a === "skip" ? "danger" : ""}" onclick="bulkSel('${a}','${l}')">${l}</button>`).join("") +
+    `<button class="btn sm ghost" onclick="clearPick()">取消</button>`;
+  else if (ALL && curTotal) h = `<button class="btn sm" onclick="bulkAct('${ALL[0]}','${ALL[1]}')"
+    title="作用于当前筛选命中的全部 ${curTotal} 条">${ALL[1]}（${curTotal}）</button>`;
+  setHtml($("bulkbar"), h);
 }
 
 // 封面守卫结论 → 提示文案(""=封面确认设上或未知, 不提示)
@@ -138,880 +337,924 @@ function coverNote(r) {
   if (r.cover === false) return "封面未设上" + (r.cover_msg ? `(${r.cover_msg})` : "");
   return r.cover_msg || "";
 }
-
+function pubResults(it) { try { return Object.entries(JSON.parse(it.extra_pub || "{}")); } catch (e) { return []; } }
 function extraBadges(it) {
-  try {
-    return Object.entries(JSON.parse(it.extra_pub||"{}")).map(([p,r]) => {
-      const ok = r.ok === true ? ["badge-success text-white","✓", r.bvid||""]
-             : r.ok === false ? ["badge-error text-white","✗", r.msg||"失败"]
-             : ["badge-ghost","−", r.msg||"未投递"];
-      const cv = coverNote(r);
-      return `<span class="badge badge-xs ${cv&&r.ok===true?"badge-warning":ok[0]}" title="${esc([ok[2],cv].filter(Boolean).join(" · "))}">${ok[1]} ${esc(r.name||p)}${cv&&r.ok===true?" 🖼":""}</span>`;
-    }).join("");
-  } catch(e) { return ""; }
+  return pubResults(it).map(([p, r]) => {
+    const cv = r.ok === true ? coverNote(r) : "";
+    const cls = cv ? "warn" : r.ok === true ? "ok" : r.ok === false ? "err" : "";
+    const mark = r.ok === true ? "✓" : r.ok === false ? "✗" : "–";
+    const tip = [r.ok === true ? (r.bvid || "投递成功") : (r.msg || (r.ok === false ? "失败" : "未投递")), cv].filter(Boolean).join(" · ");
+    return `<span class="badge ${cls}" title="${esc(tip)}">${mark} ${esc(r.name || p)}${cv ? " · 封面" : ""}</span>`;
+  }).join("");
 }
-// B站数据回流(每日巡检时顺带抓): 播放/点赞/收藏
+// B站数据回流(每日巡检时顺带抓): 播放/点赞/收藏/评论
 function statsLine(it) {
   const s = it.stats || {};
   if (s.view == null) return "";
-  return `<div class="text-[11px] text-base-content/55 mt-1.5" title="B站数据 · ${s.t ? fmtDtime(s.t) : ""} 更新">▶ ${fmtNum(s.view)} · 👍 ${fmtNum(s.like)} · ⭐ ${fmtNum(s.favorite)} · 💬 ${fmtNum(s.reply)}</div>`;
+  return `<div class="stats" title="B站数据 · ${s.t ? fmtDtime(s.t) : ""} 更新">▶ ${fmtNum(s.view)} · 赞 ${fmtNum(s.like)} · 藏 ${fmtNum(s.favorite)} · 评 ${fmtNum(s.reply)}</div>`;
 }
 function subBadge(it) {
-  if ((it.file_path||"").includes("_sub")) return `<span class="badge badge-xs badge-success text-white">烧录中字</span>`;
-  if (it.subtitle_path) return `<span class="badge badge-xs badge-warning">外挂字幕</span>`;
-  if (it.status==="ready") return `<span class="badge badge-xs b-nosub">无字幕</span>`;
+  const f = it.file_path || "";
+  if (f.includes("video_dub")) return `<span class="badge vio">中文配音</span>`;
+  if (f.includes("_sub")) return `<span class="badge ok">烧录中字</span>`;
+  if (it.subtitle_path) return `<span class="badge warn">外挂字幕</span>`;
+  if (it.status === "ready") return `<span class="badge">无字幕</span>`;
   return "";
 }
+function itemTags(it) {
+  return `<span class="badge" style="${esc(lineBadge(it.line))}">${esc(`${lineIcon(it.line)} ${lineName(it.line)}`.trim())}</span>` +
+    (isLocal(it) ? `<span class="badge info" title="本地导入, 按原创线处理">原创</span>` : "") + subBadge(it) + extraBadges(it) + (it.dtime ? `<span class="badge vio">定时 ${fmtDtime(it.dtime)}</span>` : "");
+}
+// 已发布条目按策略删了本地文件, 封面 URL 会 404: 换成占位而不是裂图
+function imgFail(el) { el.outerHTML = `<div class="nocover">${ic("image", "lg")}<span>封面文件已清理</span></div>`; }
+function nocover(it) { return `<div class="nocover">${ic("image", "lg")}<span>${ST[it.status]?.[0] || esc(it.status)} · 无封面</span></div>`; }
 
 function renderList() {
-  const q = curQuery();
-  const shown = curItems;
-  document.getElementById("cnt").textContent =
-    curTotal > shown.length ? `已加载 ${shown.length} / 共 ${curTotal} 条` : `${shown.length} 条`;
-  const BULK = {failed: ["retry", "↻ 全部重试"], skipped: ["unskip", "↩ 全部恢复"]}[cur];
-  setHtml(document.getElementById("bulkbar"), BULK && curTotal
-    ? `<button class="btn btn-xs btn-outline" onclick="bulkAct('${BULK[0]}','${BULK[1].slice(2)}')"
-         title="作用于当前筛选命中的全部 ${curTotal} 条">${BULK[1]}（${curTotal}）</button>` : "");
-  const el = document.getElementById("list");
-  const wrap = document.getElementById("gridwrap"), sy = wrap.scrollTop;
+  const el = $("list");
+  if (!el) return;
+  const q = curQuery(), shown = curItems;
+  $("cnt").textContent = curTotal > shown.length ? `已加载 ${shown.length} / 共 ${curTotal} 条` : `${shown.length} 条`;
+  drawBulkBar();
+  const wrap = $("view"), sy = wrap.scrollTop;
   if (!shown.length) {
-    el.innerHTML = `<div class="col-span-full text-center py-20 text-base-content/40">
-      <div class="text-4xl mb-3 opacity-50">📭</div>${q?"没有匹配条目":"暂无条目"}</div>`;
+    el.innerHTML = `<div class="full empty">${ic("inbox")}${q ? "没有匹配的条目" : curOrigin === "local" ? "还没有本地稿件" : "这里暂时是空的"}
+      ${curOrigin === "local" && !q ? `<div style="margin-top:12px"><button class="btn primary" onclick="openImport()">新建本地稿件</button></div>` : ""}</div>`;
     return;
   }
   el.innerHTML = shown.map(it => `
-    <div class="gcard st-${it.status} card bg-base-100 border border-base-300 cursor-pointer
-      hover:shadow-lg hover:-translate-y-0.5 transition-all" id="card-${it.id}" onclick="openDrawer(${it.id})">
-      <figure class="relative aspect-video overflow-hidden rounded-t-xl">
-        ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" id="cimg-${it.id}" loading="lazy" class="w-full h-full object-cover">`
-          : `<div class="no-cover w-full h-full"><span style="font-size:26px;opacity:.5">📺</span><span>${STNAME[it.status]||it.status} · 无封面</span></div>`}
-        <span class="absolute right-1.5 bottom-1.5 bg-black/75 text-white text-[10px] px-1.5 py-0.5 rounded">${fmtDur(it.duration)}</span>
-      </figure>
-      <div class="p-3">
-        <div class="line-clamp-2 text-[13px] font-semibold leading-snug min-h-[37px]">${esc(it.title||it.orig_title||"未命名")}</div>
-        <div class="text-[11px] text-base-content/45 mt-1 truncate">📺 ${esc(it.uploader||"")}${it.bvid?` · ${esc(it.bvid)}`:""}</div>
-        <div class="flex gap-1 mt-2 flex-wrap">
-          <span class="badge badge-xs" style="${lineBadge(it.line)}">${esc(lineName(it.line))}</span>
-          ${subBadge(it)}${extraBadges(it)}
-          ${it.dtime?`<span class="badge badge-xs b-dtime">⏰${fmtDtime(it.dtime)}</span>`:""}
-        </div>
+    <div class="vcard st-${it.status} ${selIds.has(it.id) ? "sel" : ""}" id="card-${it.id}" onclick="openDrawer(${it.id})">
+      <div class="thumb">
+        ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" id="cimg-${it.id}" loading="lazy" alt="" onerror="imgFail(this)">` : nocover(it)}
+        ${it.status === "downloaded" ? `<span class="st"><i class="dot live"></i>处理中</span>` : ""}
+        ${it.status !== "published" ? `<label class="pick" onclick="event.stopPropagation()" title="勾选后可批量操作">
+          <input type="checkbox" ${selIds.has(it.id) ? "checked" : ""} onchange="togglePick(${it.id},this.checked)"></label>` : ""}
+        <span class="dur">${fmtDur(it.duration)}</span>
+      </div>
+      <div class="b">
+        <div class="ti clamp2">${esc(it.title || it.orig_title || "未命名")}</div>
+        <div class="me truncate">${esc(it.uploader || (isLocal(it) ? "本地原创" : "未知来源"))}${it.bvid ? ` · ${esc(it.bvid)}` : ""}</div>
+        <div class="tags">${itemTags(it)}</div>
         ${statsLine(it)}
-        <div class="text-[11px] text-info mt-2 hidden" id="prog-${it.id}"></div>
-        <progress class="progress progress-primary w-full h-1 mt-1.5 hidden" id="pb-${it.id}" value="0" max="100"></progress>
+        <div class="prog hidden" id="prog-${it.id}"></div>
+        <div class="bar hidden" id="pb-${it.id}"></div>
       </div>
     </div>`).join("") +
-    (hasMore ? `<div class="col-span-full text-center pb-6"><button class="btn btn-sm btn-outline" onclick="loadItems(true)">加载更多（${shown.length}/${curTotal}）</button></div>` : "");
+    (hasMore ? `<div class="full" style="text-align:center;padding:6px 0 10px"><button class="btn" onclick="loadItems(true)">加载更多（${shown.length}/${curTotal}）</button></div>` : "");
   wrap.scrollTop = sy;
+  drawProgress();
 }
 
-/* ═══ 抽屉 ═══ */
-let platsReady = false;
-let dwSel = null;   // 当前抽屉条目的平台勾选集(供 save 保留未渲染平台)
+/* ═══ 抽屉: 条目详情 / 编辑 ═══ */
 async function ensurePlats() {
   if (platsReady) return;
-  try { platsInfo = await api("/api/platforms"); platsReady = true; renderPlatSub(); } catch(e) {}
+  try { platsInfo = await api("/api/platforms"); platsReady = true; } catch (e) {}
 }
+function enabledPlats() { return Object.entries(platsInfo).filter(([, c]) => c.enabled); }
 async function openDrawer(id) {
   await ensurePlats();          // 平台表未就绪时先拉, 防止勾选框缺平台导致保存误删
-  const it = curItems.find(x => x.id === id);
-  if (!it) return;
+  const idx = curItems.findIndex(x => x.id === id), it = curItems[idx];
+  if (!it) { closeDrawer(); return; }
   dwItem = it;
-  const dw = document.getElementById("drawer");
   const editable = it.status !== "published";
   let sel = null;
-  try { sel = it.pub_platforms ? new Set(JSON.parse(it.pub_platforms)) : null; } catch(e) {}
-  dwSel = sel;
-  dw.innerHTML = `
-    <div class="flex items-center gap-2 px-4 py-3 border-b border-base-300">
-      <span class="text-[13px] font-bold" style="color:${STCOLOR[it.status]}">#${it.id} · ${STNAME[it.status]||it.status}</span>
-      <button class="btn btn-xs btn-ghost btn-circle ml-auto" onclick="closeDrawer()">✕</button>
+  try { sel = it.pub_platforms ? new Set(JSON.parse(it.pub_platforms)) : null; } catch (e) {}
+  dwSel = sel; dwDt0 = toLocalInput(it.dtime);
+  const biliOn = !sel || sel.has("bilibili");
+  const st = ST[it.status] || [it.status, ""];
+  const head = `<div class="dw-h">
+      <span class="badge ${st[1]}"><i class="dot ${st[1]}"></i>${st[0]}</span><b>#${it.id}</b>
+      <div class="grow"></div>
+      <button class="btn ghost icon sm" title="上一条" ${idx <= 0 ? "disabled" : ""} onclick="dwNav(-1)">${ic("left")}</button>
+      <button class="btn ghost icon sm" title="下一条" ${idx >= curItems.length - 1 ? "disabled" : ""} onclick="dwNav(1)">${ic("right")}</button>
+      <button class="btn ghost icon sm" title="关闭 (Esc)" onclick="closeDrawer()">${ic("x")}</button></div>`;
+  const media = it.cover_path_url
+    ? `<div class="player" onclick="openLb('${esc(it.file_path_url || "")}')"><img src="${esc(it.cover_path_url)}" id="dwCover" alt="" onerror="imgFail(this)">
+        ${it.file_path_url ? `<div class="play"><span>${ic("play", "lg")}</span></div>` : ""}</div>`
+    : `<div class="player" style="cursor:${it.file_path_url ? "pointer" : "default"}" onclick="openLb('${esc(it.file_path_url || "")}')">${nocover(it)}</div>`;
+  const src = `<div>
+      ${isLocal(it) || !it.source_url ? `<div style="font-weight:600;word-break:break-all">${esc(it.orig_title || "")}</div>`
+        : `<a href="${esc(it.source_url)}" target="_blank" rel="noopener" class="link" style="word-break:break-all">${esc(it.orig_title || it.source_url)}</a>`}
+      <div class="faint" style="font-size:12px;margin-top:3px">${esc(it.uploader || (isLocal(it) ? "本地原创" : "未知来源"))} · ${fmtDur(it.duration)} · ${esc(it.source_name || "")}
+        ${it.bvid ? ` · <a href="https://www.bilibili.com/video/${esc(it.bvid)}" target="_blank" rel="noopener" class="link">${esc(it.bvid)}</a>` : ""}</div>
+      <div class="row wrap" style="gap:4px;margin-top:8px">${itemTags(it)}</div>${statsLine(it)}</div>`;
+  const form = !editable ? `<div class="sec ro">
+      <div><div class="k">标题</div><div class="v" style="font-weight:650;font-size:14px">${esc(it.title || it.orig_title || "")}</div></div>
+      <div><div class="k">简介</div><div class="v muted">${esc(it.description || "—")}</div></div>
+      <div><div class="k">标签</div><div class="row wrap" style="gap:4px">${(it.tags || []).map(t => `<span class="badge line">${esc(t)}</span>`).join("") || "—"}
+        ${it.bvid ? `<span class="badge">${it.copyright === 1 ? "自制" : "转载"}</span>` : ""}</div></div></div>` : `
+    <label class="field"><span class="lab">标题 <small id="dwtc">${(it.title || it.orig_title || "").length}/80</small></span>
+      <input id="dwt" maxlength="80" class="input" style="font-weight:600" value="${esc(it.title || it.orig_title || "")}"
+        oninput="$('dwtc').textContent=this.value.length+'/80'"></label>
+    <label class="field"><span class="lab">简介</span>
+      <textarea id="dwd" rows="5" class="textarea">${esc(it.description || "")}</textarea></label>
+    <label class="field"><span class="lab">标签 <small>逗号分隔, 最多 12 个</small></span>
+      <input id="dwg" class="input" value="${esc((it.tags || []).join(", "))}"></label>
+    <div class="sec"><div class="sh">发布平台 <small>至少勾一个</small></div>
+      <div class="row wrap" style="gap:6px 16px">${enabledPlats().map(([p, c]) =>
+        `<label class="check" title="${c.logged_in === false ? "该平台未登录, 投递会失败" : ""}">
+          <input type="checkbox" class="dwpl" data-pl="${esc(p)}" ${(!sel || sel.has(p)) ? "checked" : ""}
+            ${p === "bilibili" ? 'onchange="toggleBiliOpts(this.checked)"' : ""}>${esc(c.icon || "")} ${esc(c.name)}${c.logged_in === false ? ' <span class="badge warn">未登录</span>' : ""}</label>`).join("")}</div>
+      <label class="field"><span class="lab">定时发布 <small>留空 = 立即</small></span>
+        <div class="row"><input type="datetime-local" id="dwdt" class="input" value="${dwDt0}"
+          title="B站定时投稿; 支持定时的多平台(快手/抖音/视频号等)同步预约">
+          <button class="btn sm" type="button" onclick="$('dwdt').value='';dwDirty=true">清空</button></div></label>
     </div>
-    <div class="flex-1 overflow-y-auto p-4">
-      ${it.cover_path_url ? `
-        <figure class="relative aspect-video bg-black rounded-xl overflow-hidden cursor-pointer group" onclick="openLb('${esc(it.file_path_url||"")}')">
-          <img src="${esc(it.cover_path_url)}" id="dwCover" class="w-full h-full object-cover">
-          ${it.file_path_url?`<span class="absolute inset-0 flex items-center justify-center text-white text-4xl bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity">▶</span>`:""}
-        </figure>` :
-        `<div class="no-cover aspect-video rounded-xl"><span style="font-size:26px;opacity:.5">📺</span><span>${STNAME[it.status]||it.status} · 无封面</span></div>`}
-      ${coverBox(it)}
-      <div class="text-[11.5px] text-base-content/50 mt-2.5 leading-relaxed break-all">
-        <a href="${esc(it.source_url||"#")}" target="_blank" class="link link-primary">${esc(it.orig_title||"")}</a><br>
-        ${esc(it.uploader||"")} · ${fmtDur(it.duration)}
-        ${it.bvid ? ` · <a href="https://bilibili.com/video/${esc(it.bvid)}" target="_blank" class="link link-primary">${esc(it.bvid)}</a>` : ""}
-        ${statsLine(it)}
-        <div class="flex gap-1 mt-1.5 flex-wrap">
-          <span class="badge badge-xs" style="${lineBadge(it.line)}">${esc(lineName(it.line))}</span>
-          ${subBadge(it)}${extraBadges(it)}
-          ${it.dtime?`<span class="badge badge-xs b-dtime">⏰ ${fmtDtime(it.dtime)}</span>`:""}
-        </div>
+    <div class="sec" id="dwbiliBox" style="opacity:${biliOn ? 1 : .45};pointer-events:${biliOn ? "auto" : "none"}">
+      <div class="sh">B站选项 <small>分区 / 版权 / 活动仅投 B站时生效</small></div>
+      <div class="g2">
+        <label class="field"><span class="lab">分区</span><select id="dwp" class="select">${Object.entries(tids).map(([v, n]) =>
+          `<option value="${v}" ${+v === it.tid ? "selected" : ""}>${esc(n)} (${v})</option>`).join("")}</select></label>
+        <label class="field"><span class="lab">版权</span><select id="dwcr" class="select" title="自制可参加活动; 转载需来源且不能参加活动">
+          <option value="1" ${it.copyright === 1 ? "selected" : ""}>自制</option>
+          <option value="2" ${it.copyright !== 1 ? "selected" : ""}>转载</option></select></label>
       </div>
-      ${it.status==="published" ? `
-        <div class="mt-4">
-          <div class="text-[11px] text-base-content/40 mb-1">标题</div>
-          <div class="font-bold text-[14.5px] leading-snug">${esc(it.title||it.orig_title||"")}</div>
-          <div class="text-[11px] text-base-content/40 mt-3 mb-1">简介</div>
-          <div class="text-[12.5px] text-base-content/70 whitespace-pre-line leading-relaxed">${esc(it.description||"")}</div>
-          <div class="text-[12px] text-base-content/45 mt-3">🏷 ${(it.tags||[]).map(t=>esc(t)).join(" · ")}${it.bvid?` · ${it.copyright===1?"自制":"转载"}`:""}</div>
-        </div>` : `
-        <div class="mt-4 space-y-3">
-          <div>
-            <div class="flex justify-between text-[11px] text-base-content/40 mb-1">
-              <span>标题</span><span id="dwtc">${(it.title||it.orig_title||"").length}/80</span></div>
-            <input type="text" id="dwt" maxlength="80" class="input input-sm input-bordered w-full font-semibold"
-              value="${esc(it.title||it.orig_title||"")}"
-              oninput="document.getElementById('dwtc').textContent=this.value.length+'/80'">
-          </div>
-          <div>
-            <div class="text-[11px] text-base-content/40 mb-1">简介</div>
-            <textarea id="dwd" rows="5" class="textarea textarea-bordered w-full text-[12.5px]">${esc(it.description||"")}</textarea>
-          </div>
-          <div>
-            <div class="text-[11px] text-base-content/40 mb-1">标签（逗号分隔）</div>
-            <input type="text" id="dwg" class="input input-sm input-bordered w-full" value="${esc((it.tags||[]).join(", "))}">
-          </div>
-          <div>
-            <div class="text-[11px] text-base-content/40 mb-1.5">发布平台（至少勾一个）</div>
-            <div class="flex gap-4 flex-wrap">${Object.entries(platsInfo).filter(([,c])=>c.enabled).map(([p,c])=>
-              `<label class="flex items-center gap-1.5 text-[12.5px] cursor-pointer" title="${c.logged_in===false?"该平台未登录, 投递会失败":""}">
-                <input type="checkbox" class="checkbox checkbox-primary checkbox-sm dwpl" data-pl="${p}" ${(!sel||sel.has(p))?"checked":""}
-                  ${p==="bilibili"?'onchange="toggleBiliOpts(this.checked)"':""}>${esc(c.icon||"")}${esc(c.name)}${c.logged_in===false?'<span class="text-warning text-[10px]">未登录</span>':""}</label>`).join("")}
-            </div>
-          </div>
-          <div id="dwbiliBox" class="rounded-lg border border-base-300/60 bg-base-200/40 p-2.5 transition-opacity" style="opacity:${(!sel||sel.has("bilibili"))?1:.4};pointer-events:${(!sel||sel.has("bilibili"))?"auto":"none"}">
-            <div class="text-[10px] font-bold text-base-content/45 mb-2">ⓑ B站选项 <span class="font-normal">（分区/版权/活动仅投B站生效）</span></div>
-            <div class="grid grid-cols-2 gap-2">
-              <div>
-                <div class="text-[11px] text-base-content/40 mb-1">分区</div>
-                <select id="dwp" class="select select-sm select-bordered w-full">${Object.entries(tids).map(([v,n]) =>
-                  `<option value="${v}" ${+v===it.tid?"selected":""}>${n}(${v})</option>`).join("")}</select>
-              </div>
-              <div>
-                <div class="text-[11px] text-base-content/40 mb-1">版权</div>
-                <select id="dwcr" class="select select-sm select-bordered w-full"
-                  title="自制可参加活动;转载需来源但禁活动">
-                  <option value="1" ${it.copyright===1?"selected":""}>自制</option>
-                  <option value="2" ${it.copyright!==1?"selected":""}>转载</option>
-                </select>
-              </div>
-            </div>
-            <div class="grid grid-cols-2 gap-2 mt-2">
-              <div>
-                <div class="text-[11px] text-base-content/40 mb-1">活动ID(空=自动)</div>
-                <input type="text" id="dwm" list="missionlist" class="input input-sm input-bordered w-full" value="${it.mission_id||""}"
-                  placeholder="输入或选择活动" title="仅自制稿生效;转载稿B站禁止参加活动"
-                  onfocus="loadMissions()">
-              </div>
-              <div>
-                <div class="text-[11px] text-base-content/40 mb-1">定时(如19:30)</div>
-                <input type="text" id="dwdt" class="input input-sm input-bordered w-full"
-                  value="${it.dtime?new Date(it.dtime*1000).toTimeString().slice(0,5):""}" placeholder="留空=立即"
-                  title="B站定时投稿; 支持定时的多平台(快手/抖音/视频号等)也会同步预约">
-              </div>
-            </div>
-          </div>
-        </div>`}
-      ${(()=>{ let pr={}; try{pr=JSON.parse(it.extra_pub||"{}")}catch(e){};
-        const chips=Object.entries(pr).map(([p,r])=>{
-          const icon=r.ok===true?"✅":r.ok===false?"❌":"➖";
-          const cv=r.ok===true?coverNote(r):"";
-          const tip=[r.ok===false?(r.msg||"失败"):(r.bvid||r.msg||""),cv].filter(Boolean).join(" · ");
-          return `<span class="badge badge-xs ${cv?"badge-warning":r.ok===true?"badge-success":r.ok===false?"badge-error":"badge-ghost"} gap-1" title="${esc(tip)}">${icon}${esc(r.name||p)}${cv?" 🖼":""}</span>`;
-        }).join("");
-        return chips?`<div class="flex flex-wrap gap-1.5 mt-3"><span class="text-[11px] text-base-content/40">投递:</span>${chips}</div>`:"";})()}
-      ${it.fail_reason ? `<div class="alert ${/撞稿|相似/.test(it.fail_reason)?"alert-warning":"alert-error"} text-xs mt-3 py-2.5" title="${esc(it.fail_reason)}">⚠ ${esc(it.fail_reason)}</div>` : ""}
-      <div class="text-[12px] text-info mt-3" id="dprog-${it.id}"></div>
-      <progress class="progress progress-primary w-full h-1.5 mt-1.5 hidden" id="dpb-${it.id}" value="0" max="100"></progress>
-    </div>
-    <div class="flex gap-2 p-3.5 border-t border-base-300 bg-base-100">
-      ${editable ? `<button class="btn btn-sm btn-outline flex-1" onclick="save(${it.id})">💾 保存</button>
-                    <button class="btn btn-sm btn-outline flex-1" onclick="regen(${it.id})" title="LLM重新生成标题/简介/标签">✨ 重生成</button>` : ""}
-      ${it.status==="new" ? `<button class="btn btn-sm btn-primary flex-1" onclick="downloadOne(${it.id},this)">下载</button>` : ""}
-      ${it.status==="downloaded" ? `<button class="btn btn-sm btn-primary flex-1" onclick="downloadOne(${it.id},this)">续处理</button>` : ""}
-      ${it.status==="ready" ? `<button class="btn btn-sm btn-primary flex-1" onclick="publish(${it.id},false,this)">▶ 发布</button>` : ""}
-      ${it.status==="published" ? (()=>{ let pr={}; try{pr=JSON.parse(it.extra_pub||"{}")}catch(e){}
-        const done={bilibili:!!it.bvid}; for(const[p,r]of Object.entries(pr)) if(r.ok===true) done[p]=true;
-        const req=sel||new Set(Object.keys(platsInfo).filter(p=>platsInfo[p].enabled));
-        return [...req].some(p=>!done[p])
-          ? `<button class="btn btn-sm btn-primary flex-1" onclick="publish(${it.id},false,this)" title="只补投未成功平台，已成功平台自动跳过">↻ 补投失败平台</button>`
-          : (it.file_path?`<button class="btn btn-sm btn-ghost flex-1" onclick="cleanFiles(${it.id})" title="全部平台已投递，删除本地视频/封面/字幕文件">🗑 清理文件</button>`:""); })() : ""}
-      ${it.status==="failed" && /撞稿/.test(it.fail_reason||"") ? `<button class="btn btn-sm btn-primary flex-1" onclick="publish(${it.id},true,this)">强制发</button>` : ""}
-      ${it.status==="failed" ? `<button class="btn btn-sm btn-outline flex-1" onclick="retryItem(${it.id})">重试</button>` : ""}
-      ${it.status==="skipped" ? `<button class="btn btn-sm btn-outline flex-1" onclick="unskip(${it.id})">恢复</button>` : ""}
-      ${editable && it.status!=="skipped" ? `<button class="btn btn-sm btn-error btn-outline flex-1" onclick="skip(${it.id})">跳过</button>` : ""}
+      <label class="field"><span class="lab">活动 ID <small>留空 = 自动匹配; 仅自制稿生效</small></span>
+        <input id="dwm" list="missionlist" class="input" value="${it.mission_id || ""}" placeholder="输入或选择活动" onfocus="loadMissions()"></label>
     </div>`;
-  dw.classList.add("open");
+  const fail = it.fail_reason ? `<div class="alert ${/撞稿|相似/.test(it.fail_reason) ? "warn" : ""}">${esc(it.fail_reason)}</div>` : "";
+  const res = pubResults(it).length ? `<div class="sec"><div class="sh">投递结果<div class="grow"></div>
+      <a class="btn ghost sm" onclick="loadAttempts(${it.id})">查看历次记录</a></div>
+      <div class="row wrap" style="gap:4px">${extraBadges(it)}</div><div id="dwAtt"></div></div>` : "";
+  // 底栏动作按状态给
+  const B = (cls, on, label, tip) => `<button class="btn block ${cls}" onclick="${on}" ${tip ? `title="${tip}"` : ""}>${label}</button>`;
+  let foot = "";
+  if (editable) foot += B("", `save(${it.id},this).catch(()=>{})`, ic("save") + "保存") + B("", `regen(${it.id},this)`, ic("spark") + "重生成", "LLM 重新生成标题/简介/标签");
+  if (it.status === "new") foot += B("primary", `downloadOne(${it.id},this)`, isLocal(it) ? "开始处理" : "下载");
+  if (it.status === "downloaded") foot += B("primary", `downloadOne(${it.id},this)`, "续处理");
+  if (it.status === "ready") foot += B("accent", `publish(${it.id},false,this)`, ic("play") + "发布");
+  if (it.status === "published") {
+    const done = {bilibili: !!it.bvid}; for (const [p, r] of pubResults(it)) if (r.ok === true) done[p] = true;
+    const req = sel || new Set(enabledPlats().map(([p]) => p));
+    if ([...req].some(p => !done[p])) foot += B("accent", `publish(${it.id},false,this)`, "补投未成功平台", "已成功平台自动跳过");
+    else if (it.file_path) foot += B("", `cleanFiles(${it.id})`, ic("trash") + "清理本地文件", "全部平台已投递, 删除本地视频/封面/字幕");
+  }
+  if (it.status === "failed" && /撞稿/.test(it.fail_reason || "")) foot += B("accent", `publish(${it.id},true,this)`, "强制发布", "跳过撞稿预检");
+  if (it.status === "failed") foot += B("", `retryItem(${it.id})`, "重试");
+  if (it.status === "skipped") foot += B("primary", `unskip(${it.id})`, "恢复");
+  if (editable && it.status !== "skipped") foot += B("danger", `skip(${it.id})`, "跳过");
+  const dw = $("drawer");
+  dw.innerHTML = head + `<div class="dw-b">${media}${coverBox(it)}${src}${fail}
+      <div class="prog hidden" id="dprog-${it.id}"></div><div class="bar hidden" id="dpb-${it.id}"></div>
+      ${form}${res}</div>` + (foot ? `<div class="dw-f">${foot}</div>` : "");
+  dw.classList.add("open"); $("scrim").classList.add("open");
   dwDirty = false;
   // 抽屉内任何输入都标脏: 任务结束时的自动刷新不得覆盖未保存编辑
   // (封面区的输入不算: 它不进「保存」表单, 改完即时生效)
   dw.oninput = dw.onchange = e => { if (!e.target.closest?.("#coverBox")) dwDirty = true; };
+  drawProgress();
+}
+function dwNav(d) {
+  if (!dwItem) return;
+  if (dwDirty && !confirm("有未保存的修改, 确定切换？")) return;
+  const n = curItems[curItems.findIndex(x => x.id === dwItem.id) + d];
+  if (n) openDrawer(n.id);
+}
+function closeDrawer() {
+  const dw = $("drawer"); if (dw) dw.classList.remove("open");
+  const sc = $("scrim"); if (sc) sc.classList.remove("open");
+  dwItem = null; dwDirty = false; dwSel = null;
+}
+function toggleBiliOpts(on) {
+  const box = $("dwbiliBox");
+  if (box) { box.style.opacity = on ? 1 : .45; box.style.pointerEvents = on ? "auto" : "none"; }
+}
+async function loadAttempts(id) {
+  try {
+    const {attempts} = await api(`/api/items/${id}/attempts`);
+    setHtml($("dwAtt"), attempts.length ? attempts.map(a =>
+      `<div class="att"><span class="w">${fmtDtime(a.ts)}</span>
+        <span class="badge ${a.ok === 1 ? "ok" : a.ok === 0 ? "err" : ""}">${a.ok === 1 ? "✓" : a.ok === 0 ? "✗" : "–"} ${esc(platsInfo[a.platform]?.name || a.platform)}</span>
+        <span class="muted grow" style="word-break:break-all">${esc(a.msg || "")}${a.cover === 0 ? " · 封面未设上" : ""}</span></div>`).join("")
+      : '<div class="faint" style="font-size:12px">暂无记录</div>');
+  } catch (e) { toast(e.message, "err"); }
 }
 
-/* ═══ 封面面板: 横/竖版预览 + 改字/AI重写/换帧/去字/上传 ═══ */
+/* 封面面板: 横/竖版预览 + 改字 / AI 重写 / 换帧 / 去字 / 上传 */
 function coverBox(it) {
   if (!it.file_path && !it.cover_path) return "";     // 文件已清理的条目没法改
   const b = (mode, label, tip) =>
-    `<button class="btn btn-xs btn-outline" title="${tip}" onclick="setCover(${it.id},'${mode}',this)">${label}</button>`;
+    `<button class="btn sm" title="${tip}" onclick="setCover(${it.id},'${mode}',this)">${label}</button>`;
   const ct = it.cover_text || {};            // 已压在图上的钩子字回显, 便于微调而不是重敲
-  return `
-    <div id="coverBox" class="mt-2.5 rounded-lg border border-base-300/60 bg-base-200/40 p-2.5 flex gap-2.5">
+  return `<div id="coverBox" class="sec"><div class="sh">封面 <small>改完横版 + 竖版一起重出, 立即生效</small></div>
+    <div class="cover-box">
       ${it.cover_portrait_path_url
-        ? `<img src="${esc(it.cover_portrait_path_url)}" id="dwPortrait" class="w-[78px] h-[104px] rounded object-cover border border-base-300 cursor-zoom-in"
+        ? `<img src="${esc(it.cover_portrait_path_url)}" id="dwPortrait" class="pt" alt="竖版封面"
              title="3:4 竖版封面(快手/抖音/视频号竖封位) · 点击看大图" onclick="window.open(this.src,'_blank')">`
-        : `<div id="dwPortraitNone" class="w-[78px] h-[104px] rounded border border-dashed border-base-300 text-[10px] text-base-content/40 flex items-center justify-center text-center">无竖版</div>`}
-      <div class="flex-1 min-w-0 space-y-1.5">
-        <div class="text-[10px] font-bold text-base-content/45">🖼 封面 <span class="font-normal">（改完横版+竖版一起重出，立即生效）</span></div>
-        <input type="text" id="cvMain" maxlength="10" class="input input-xs input-bordered w-full" placeholder="主标题（≤8字最佳）" value="${esc(ct.main || "")}">
-        <input type="text" id="cvSub" maxlength="16" class="input input-xs input-bordered w-full" placeholder="副标题（可空）" value="${esc(ct.sub || "")}">
-        <div class="flex gap-1 flex-wrap">
-          ${b("text","压字","用上面两行文字重压钩子字")}
-          ${b("llm","✨ AI写","LLM 重写钩子字并压上")}
-          ${b("frame","换一帧","从视频里重新抽一帧当底图")}
-          ${b("plain","去字","恢复无字封面")}
-          <label class="btn btn-xs btn-outline" title="上传自己的封面图(宽≥480px), 原样使用不压字">上传
+        : `<div id="dwPortraitNone" class="pt none">无竖版</div>`}
+      <div class="grow col" style="gap:7px">
+        <input id="cvMain" maxlength="10" class="input sm" placeholder="主标题（≤8 字最佳）" value="${esc(ct.main || "")}">
+        <input id="cvSub" maxlength="16" class="input sm" placeholder="副标题（可空）" value="${esc(ct.sub || "")}">
+        <div class="row wrap" style="gap:5px">
+          ${b("text", "压字", "用上面两行文字重压钩子字")}
+          ${b("llm", "AI 写", "LLM 重写钩子字并压上")}
+          ${b("frame", "换一帧", "从视频里重新抽一帧当底图")}
+          ${b("plain", "去字", "恢复无字封面")}
+          <label class="btn sm" title="上传自己的封面图(宽≥480px), 原样使用不压字">上传
             <input type="file" accept="image/*" class="hidden" onchange="setCover(${it.id},'upload',this.parentElement,this.files[0]); this.value=''"></label>
         </div>
       </div>
-    </div>`;
+    </div></div>`;
 }
 async function setCover(id, mode, btn, file) {
-  const g = n => document.getElementById(n);
   const qs = new URLSearchParams({mode});
   if (mode === "text") {
-    if (!g("cvMain").value.trim()) { toast("先填主标题", "err"); return; }
-    qs.set("main", g("cvMain").value.trim()); qs.set("sub", g("cvSub").value.trim());
+    if (!$("cvMain").value.trim()) { toast("先填主标题", "err"); return; }
+    qs.set("main", $("cvMain").value.trim()); qs.set("sub", $("cvSub").value.trim());
   }
   if (mode === "upload" && !file) return;
-  btn.classList.add("busy"); toast(mode === "llm" || mode === "frame" ? "生成中…" : "处理中…");
+  btn.classList.add("busy");
   try {
     const r = await api(`/api/items/${id}/cover?${qs}`, "POST", file);
     const it = curItems.find(x => x.id === id);
-    if (it) Object.assign(it, {cover_path_url: r.cover_path_url,
-      cover_portrait_path_url: r.cover_portrait_path_url, updated_at: r.updated_at,
-      cover_text: r.cover_text || null});
-    for (const [el, url] of [["dwCover", r.cover_path_url], [`cimg-${id}`, r.cover_path_url],
-                             ["dwPortrait", r.cover_portrait_path_url]])
-      if (g(el) && url) g(el).src = url;
-    if (dwItem && dwItem.id === id && !g("dwPortrait") && r.cover_portrait_path_url && !dwDirty)
-      openDrawer(id);                      // 之前没有竖版: 重画抽屉把预览补出来
-    if (g("cvMain")) { g("cvMain").value = r.text?.main || ""; g("cvSub").value = r.text?.sub || ""; }
+    if (it) Object.assign(it, {cover_path_url: r.cover_path_url, cover_portrait_path_url: r.cover_portrait_path_url,
+      updated_at: r.updated_at, cover_text: r.cover_text || null});
+    for (const [el, url] of [["dwCover", r.cover_path_url], [`cimg-${id}`, r.cover_path_url], ["dwPortrait", r.cover_portrait_path_url]])
+      if ($(el) && url) $(el).src = url;
+    if (dwItem && dwItem.id === id && (!$("dwPortrait") || !$("dwCover")) && !dwDirty) openDrawer(id);   // 之前缺图: 重画抽屉补出预览
+    if ($("cvMain")) { $("cvMain").value = r.text?.main || ""; $("cvSub").value = r.text?.sub || ""; }
     toast("封面已更新", "ok");
-  } catch(e) { toast(e.message, "err"); }
+  } catch (e) { toast(e.message, "err"); }
   btn.classList.remove("busy");
 }
-function closeDrawer() { document.getElementById("drawer").classList.remove("open"); dwItem = null; dwDirty = false; dwSel = null; }
-function toggleBiliOpts(on) {
-  const box = document.getElementById("dwbiliBox");
-  if (box) { box.style.opacity = on ? 1 : .4; box.style.pointerEvents = on ? "auto" : "none"; }
-}
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { closeDrawer(); document.getElementById("lb").close(); }
-});
-
 function openLb(url) {
   if (!url) return;
-  const v = document.getElementById("lbv");
-  v.src = url; document.getElementById("lb").showModal(); v.play();
+  const v = $("lbv");
+  v.src = url; $("lb").showModal(); v.play().catch(() => {});
 }
-document.getElementById("lb").addEventListener("close", () => {
-  const v = document.getElementById("lbv"); v.pause(); v.src = "";
-});
 
-async function save(id) {
-  const g = n => document.getElementById(n);
-  const dt = g("dwdt").value.trim();
-  const m = dt.match(/^(\d{1,2}):(\d{2})$/);
+// 已 toast 过的错误: 上层(发布前自动保存)据此不重复提示
+function shown(msg) { toast(msg, "err"); const e = new Error(msg); e.shown = true; return e; }
+async function save(id, btn) {
+  const dt = $("dwdt").value;
   let dtime;
-  if (m) {
-    const d = new Date(); d.setHours(+m[1], +m[2], 0, 0);
-    if (d.getTime() - Date.now() < 4*3600*1000) d.setDate(d.getDate()+1);
-    dtime = Math.floor(d.getTime()/1000);
-  } else if (!dt) dtime = 0;
+  if (dt !== dwDt0) {                      // 只在用户动过定时框时才写 dtime
+    if (!dt) dtime = 0;
+    else {
+      dtime = Math.floor(new Date(dt).getTime() / 1000);
+      if (!(dtime > Date.now() / 1000 + 4 * 3600)) throw shown("定时需在 4 小时之后, 或清空 = 立即发布");
+    }
+  }
   const dwplAll = [...document.querySelectorAll(".dwpl")];
-  const plats = dwplAll.filter(e=>e.checked).map(e=>e.dataset.pl)
+  const plats = dwplAll.filter(e => e.checked).map(e => e.dataset.pl)
     // 保留未渲染平台(已禁用/不在平台表)的旧勾选, 防静默丢配置
-    .concat(dwSel ? [...dwSel].filter(p => !dwplAll.some(e=>e.dataset.pl===p)) : []);
+    .concat(dwSel ? [...dwSel].filter(p => !dwplAll.some(e => e.dataset.pl === p)) : []);
+  if (dwplAll.length && !dwplAll.some(e => e.checked)) throw shown("至少勾选一个发布平台");
   const body = {
-    title: g("dwt").value,
-    description: g("dwd").value,
-    tags: g("dwg").value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),
-    tid: +g("dwp").value,
-    mission_id: +(g("dwm").value||0),
-    copyright: +g("dwcr").value || undefined,
+    title: $("dwt").value, description: $("dwd").value,
+    tags: $("dwg").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    tid: +$("dwp").value, mission_id: +($("dwm").value || 0), copyright: +$("dwcr").value || undefined,
   };
   // 原本无显式勾选(null=跟随启用集)且现在全勾 → 不写字段, 保留动态语义
-  if (!(dwSel === null && plats.length === dwplAll.length))
-    body.pub_platforms = plats;
-  if (dtime !== undefined) body.dtime = dtime;   // 非法时间格式则保留原值
-  await api(`/api/items/${id}`, "PATCH", body);   // 单请求原子保存
-  dwDirty = false;
-  toast("已保存", "ok");
-}
-
-async function regen(id) {
-  toast("LLM 生成中…");
-  let m;
-  try { m = await api(`/api/items/${id}/regen`, "POST"); }
-  catch(e) { toast(e.message, "err"); return; }
-  document.getElementById("dwt").value = m.title;
-  document.getElementById("dwd").value = m.desc;
-  document.getElementById("dwg").value = m.tags.join(", ");
-  document.getElementById("dwtc").textContent = m.title.length + "/80";
-  toast("已重新生成，记得保存", "ok");
-}
-
-async function publish(id, force, btn) {
-  if (btn) busy(btn, true);
+  if (!(dwSel === null && plats.length === dwplAll.length)) body.pub_platforms = plats;
+  if (dtime !== undefined) body.dtime = dtime;
+  busy(btn, true);
   try {
-    if (document.getElementById("dwt")) await save(id);   // published 抽屉只读无表单
-    await api(`/api/items/${id}/publish${force?"?force=1":""}`, "POST");
-    toast("投稿任务已提交");
-  } catch(e) { toast(e.message, "err"); }
-  if (btn) busy(btn, false);
+    await api(`/api/items/${id}`, "PATCH", body);   // 单请求原子保存
+    const it = curItems.find(x => x.id === id);
+    if (it) Object.assign(it, {title: body.title, description: body.description, tags: body.tags, tid: body.tid,
+      mission_id: body.mission_id, copyright: body.copyright || it.copyright,
+      ...(body.pub_platforms ? {pub_platforms: JSON.stringify(body.pub_platforms)} : {}),
+      ...(dtime !== undefined ? {dtime} : {})});
+    if (body.pub_platforms) dwSel = new Set(body.pub_platforms);
+    dwDt0 = dt; dwDirty = false;
+    if (btn) toast("已保存", "ok");
+  } catch (e) { throw shown(e.message); }
+  finally { busy(btn, false); }
 }
-
+async function regen(id, btn) {
+  await act(btn, async () => {
+    const m = await api(`/api/items/${id}/regen`, "POST");
+    $("dwt").value = m.title; $("dwd").value = m.desc; $("dwg").value = m.tags.join(", ");
+    $("dwtc").textContent = m.title.length + "/80";
+    dwDirty = true;
+    toast("已重新生成, 确认后记得保存", "ok");
+  });
+}
+async function publish(id, force, btn) {
+  busy(btn, true);
+  try {
+    if ($("dwt")) await save(id);          // published 抽屉只读无表单
+    await api(`/api/items/${id}/publish${force ? "?force=1" : ""}`, "POST");
+    toast("投稿任务已提交, 进度见任务中心", "ok");
+    pollJobs();
+  } catch (e) { if (!e.shown) toast(e.message, "err"); }
+  busy(btn, false);
+}
 async function skip(id) {
   if (!confirm("跳过此条并删除本地文件？（保留去重记录）")) return;
-  try { await api(`/api/items/${id}/skip`, "POST"); closeDrawer(); loadAll(); } catch(e){ toast(e.message, "err"); }
+  try { await api(`/api/items/${id}/skip`, "POST"); closeDrawer(); loadAll(); } catch (e) { toast(e.message, "err"); }
 }
-async function unskip(id) { try { await api(`/api/items/${id}/unskip`, "POST"); toast("已恢复，将重新下载","ok"); closeDrawer(); loadAll(); } catch(e){ toast(e.message, "err"); } }
+async function unskip(id) {
+  try { await api(`/api/items/${id}/unskip`, "POST"); toast("已恢复到待下载", "ok"); closeDrawer(); loadAll(); } catch (e) { toast(e.message, "err"); }
+}
+async function retryItem(id) {
+  try { await api(`/api/items/${id}/retry`, "POST"); toast("已回到队列", "ok"); closeDrawer(); loadAll(); } catch (e) { toast(e.message, "err"); }
+}
+async function cleanFiles(id) {
+  if (!confirm("删除该稿件的本地视频/封面/字幕文件？（不可恢复, 之后无法再补投）")) return;
+  try { await api(`/api/items/${id}/files`, "DELETE"); toast("文件已清理", "ok"); closeDrawer(); loadAll(); } catch (e) { toast(e.message, "err"); }
+}
+async function downloadOne(id, btn) {
+  const it = curItems.find(x => x.id === id), local = it && isLocal(it);
+  // 本地稿走独立的 import 任务族, 不排在订阅源下载后面
+  await act(btn, async () => { await api(`/api/items/${id}/${local ? "process" : "download"}`, "POST");
+    toast(local ? "已开始处理" : "已加入下载任务", "ok"); pollJobs(); });
+}
 let _missions = null;
 async function loadMissions() {
   if (_missions) return;
   try {
     const {missions} = await api("/api/missions");
     _missions = missions || [];
-    document.getElementById("missionlist").innerHTML =
-      _missions.map(m => `<option value="${m.mission_id}">${esc(m.name||"")}</option>`).join("");
-  } catch(e) {}
+    $("missionlist").innerHTML = _missions.map(m => `<option value="${esc(m.mission_id)}">${esc(m.name || "")}</option>`).join("");
+  } catch (e) {}
 }
-async function doVerify() {
-  try {
-    const r = await api("/api/verify","POST");
-    const dead = (r.results||[]).filter(x => x.alive === false).length;
-    toast(`巡检完成: ${dead} 条失效`, dead ? "err" : "ok"); loadAll();
-  } catch(e){ toast(e.message, "err"); }
+
+/* ═══ 全局动作 ═══ */
+async function doPoll(btn) { await act(btn, async () => { await api("/api/poll", "POST"); toast("轮询已启动", "ok"); pollJobs(); }); }
+async function doDownload(btn) { await act(btn, async () => { await api("/api/download", "POST"); toast("批量下载已启动", "ok"); pollJobs(); }); }
+async function doPublishAll(schedule, btn) {
+  if (!confirm(schedule ? `按错峰档位给全部待发布条目（${counts.ready || 0} 条）定时发布？` : `立即发布全部待发布条目（${counts.ready || 0} 条, 受每日限额约束）？`)) return;
+  await act(btn, async () => { await api(`/api/publish-all?schedule=${schedule}`, "POST"); toast(schedule ? "错峰发布已启动" : "批量发布已启动", "ok"); pollJobs(); });
 }
-async function doReconcile() {
-  try {
-    const r = await api("/api/reconcile","POST");
-    toast(`调和完成: 清残留${(r.orphans||[]).length} · 中途态${(r.stuck_downloaded||[]).length}`,"ok");
-    loadAll();
-  } catch(e){ toast(e.message,"err"); }
+async function doVerify(btn) {
+  await act(btn, async () => {
+    const r = await api("/api/verify", "POST");
+    const dead = (r.results || []).filter(x => x.alive === false).length;
+    toast(`巡检完成: ${(r.results || []).length} 条, ${dead} 条失效`, dead ? "err" : "ok"); loadAll();
+  });
 }
-/* ═══ 设置面板 ═══
-   [key, label, type, hint]  hint=字段级小字(常为后端默认值/语义) */
-const SGROUPS = [
- ["⚙️ 基础", [
-  ["settings.proxy","外网代理","","留空读环境变量, 如 http://127.0.0.1:7890"],
-  ["settings.cookies_file","yt-dlp cookies","","cookies.txt 路径, YouTube 风控时填"],
-  ["settings.max_height","清晰度上限(px)","int","默认 1080"],
-  ["settings.poll_limit","每源轮询量","int","默认 15"],
-  ["settings.per_source_poll_cap","单源发现封顶","int","默认 8"],
-  ["settings.min_free_gb","磁盘水位 GB","int","默认 10, 低于则暂停下载"],
- ]],
- ["📊 限额与调度", [
-  ["settings.daily_download_limit","每日自动下载","int","默认 10, 0=不限"],
-  ["settings.daily_upload_limit","每日投稿","int","默认 5, 防 21566 风控"],
-  ["settings.auto_poll_interval_min","轮询间隔(分钟)","int","默认 360"],
-  ["settings.auto_workdays_only","仅工作日自动","bool","周末暂停自动轮询/下载"],
-  ["settings.auto_download_after_poll","轮询后自动下载","bool"],
-  ["settings.precheck_before_download","下载前撞检","bool","按目标平台搜(B站/YouTube可搜), 撞稿不下载"],
-  ["settings.delete_after_publish","发布后删文件","bool","全平台成功才删"],
-  ["settings.default_copyright","默认版权(仅B站腿)","copy","转载禁参加活动"],
-  ["settings.publish_slots","定时档位","csv","逗号分隔, 如 12:00,18:00,21:00"],
-  ["settings.publish_slot_gap_h","定时间隔下限(h)","int","默认 4, B站要求≥4h后"],
-  ["settings.stale_days","积压老化天数","int","默认 14, 超时自动跳过"],
-  ["settings.precheck_threshold","撞稿阈值","float","默认 0.72, 命中即拦截"],
-  ["settings.precheck_autoskip","自动跳过阈值","float","默认 0.85, 命中即跳过+清理"],
-  ["extra_platforms","发布平台","platforms","勾选即启用; 新平台先 cli.py login-extra <id> 扫码"],
-  ["missions.enabled","自动参加B站活动","bool"],
-  ["missions.match","活动匹配关键词","dict","JSON: 线名 → 关键词数组"],
- ]],
- ["📤 投稿", [
-  ["settings.submit_api","B站投稿接口","sel:app|web","默认 app; web接口已被B站废弃(会WARN降级)"],
-  ["settings.tencent_content_label","视频号标注","","none=不勾任何标注; 可填如 含AI生成内容"],
-  ["settings.cover_hook_text","封面钩子字","bool","默认开: 给源封面压中文钩子标题(横版压底部/竖版压顶栏); 抽帧兜底封面恒压字"],
-  ["settings.cover_line_policy","内容线封面策略","dict","JSON: 线名 → auto(默认:取图+压钩子字) | plain(取图不压字) | manual(不自动抽帧, 无封面时等人工上传, 发布前会拦)。例 {\"local\":\"manual\"}"],
-  ["settings.cover_strict","封面必须设上","bool","默认开: 多平台设封面重试3次仍失败则发布前中止该腿(可重投); 关=照发并标记封面未设上"],
-  ["settings.cover_settle_s","封面落账等待秒","float","默认3: 封面确认后到点「发布」的等待, 给平台后端处理封面图留时间; 太快发可能赶在封面落账前发出无封面稿"],
-  ["settings.watermark_enabled","去水印总开关","bool","默认关: 关掉时源上配了 watermark 也跳过(delogo 会重编码一次, 抹除区留插值糊痕); 开=按源配置执行"],
- ]],
- ["💬 字幕", [
-  ["subtitles.enabled","启用中文字幕","bool"],
-  ["subtitles.whisper_model","whisper 模型","sel:tiny|base|small|medium","small 平衡速度/质量"],
-  ["subtitles.whisper_device","转写设备","sel:cpu|mps","mps=Apple芯片加速"],
-  ["subtitles.burn","烧录进画面","bool","关则只存 .srt 文件"],
-  ["subtitles.font_size","字号","int","0=自适应(默认)"],
-  ["subtitles.margin_v","下边距","int","0=自适应(默认)"],
-  ["subtitles.policy","各内容线策略","policy","线名自定义, 与 sources 里 line 对应"],
- ]],
- ["🤖 LLM", [
-  ["llm.enabled","启用 LLM","bool"],
-  ["llm.backend","后端","sel:kscc|api","kscc=本地, api=OpenAI兼容"],
-  ["llm.model","模型/别名","","如 qwen2.5-7b"],
-  ["llm.timeout","超时(秒)","int","默认 120"],
-  ["llm.base_url","API base_url","","backend=api 时必填"],
-  ["llm.api_key_env","API key 环境变量","","存环境变量名, 不存密钥本体"],
-  ["llm.line_styles","内容线风格","dict","JSON: 线名 → 风格描述, 未知线走通用风格"],
- ]],
- ["📁 路径", [
-  ["settings.biliup_bin","biliup 二进制","","默认 bin/biliup"],
-  ["settings.biliup_cookie","B站 cookie","","默认 data/cookies.json"],
-  ["settings.download_dir","下载目录","","默认 data/downloads"],
-  ["settings.archive_file","去重存档","","默认 data/archive.txt"],
- ]],
- ["🚫 屏蔽名单", [
-  ["blacklist.uploaders","UP主屏蔽","lines","每行一个, 命中即跳过"],
-  ["blacklist.keywords","关键词屏蔽","lines","每行一个, 命中即跳过"],
- ]],
-];
-let _cfg = null;
-let platsInfo = {"bilibili":{name:"B站",enabled:true}};   // /api/platforms 缓存(抽屉/设置共用)
-function _cfgVal(key) {
-  const [sec, ...rest] = key.split(".");
-  let v = _cfg?.[sec];
-  for (const k of rest) v = v?.[k];
-  return v;
+async function doReconcile(btn) {
+  await act(btn, async () => {
+    const r = await api("/api/reconcile", "POST");
+    toast(`调和完成: 清残留 ${(r.orphans || []).length} · 中途态 ${(r.stuck_downloaded || []).length}`, "ok"); loadAll();
+  });
 }
-function _fieldId(key) { return "cfg-" + key; }
-function renderSettings(cfg) {
-  _cfg = cfg;
-  const lab = (label, hint) =>
-    `<div class="flex items-baseline gap-1.5 mb-1"><span class="text-[11px] font-medium text-base-content/55">${label}</span>${hint?`<span class="text-[10px] text-base-content/35 leading-snug">${hint}</span>`:""}</div>`;
-  const inp = (key, label, type, hint) => {
-    const id = _fieldId(key), v = _cfgVal(key);
-    if (type === "bool")
-      return `<div>${lab(label,hint)}
-        <label class="flex items-center h-8 cursor-pointer">
-        <input type="checkbox" id="${id}" class="toggle toggle-primary toggle-sm" ${v?"checked":""}></label></div>`;
-    if (type === "copy")
-      return `<div>${lab(label,hint)}
-        <select id="${id}" class="select select-sm select-bordered w-full">
-          <option value="1" ${v===1?"selected":""}>自制（可参加活动）</option>
-          <option value="2" ${v===2?"selected":""}>转载（需来源，禁活动）</option></select></div>`;
-    if (type?.startsWith("sel:")) {
-      const opts = type.slice(4).split("|");
-      return `<div>${lab(label,hint)}
-        <select id="${id}" class="select select-sm select-bordered w-full">${opts.map(o =>
-          `<option value="${o}" ${v===o?"selected":""}>${o}</option>`).join("")}</select></div>`;
+async function doCleanup(btn) {
+  if (!confirm("清理孤儿目录 / 已跳过 / 超过 7 天的失败条目的本地文件？")) return;
+  await act(btn, async () => { const r = await api("/api/cleanup?days=7", "POST"); toast(`清理完成: 释放 ${r.freed_gb} GB`, "ok"); loadAll(); });
+}
+/* 新建本地稿件(原创线): 浏览器上传 或 本机路径 */
+let impMode = "upload", impFile = null;
+function openImport() {
+  impFile = null; impTab("upload");
+  for (const id of ["impPath", "impCover", "impTitle", "impDesc", "impTags", "impCoverFile"]) if ($(id)) $(id).value = "";
+  $("impFileName").textContent = "点击选择视频，或把文件拖到这里";
+  $("impFileHint").textContent = "mp4 / mov / mkv / webm / flv / avi / ts / m4v";
+  $("impDrop").classList.remove("has"); $("impBar").classList.add("hidden"); $("impStat").textContent = "";
+  drawLineList(); $("impModal").showModal();
+}
+function impTab(m) {
+  impMode = m;
+  $("impUpload").classList.toggle("hidden", m !== "upload");
+  $("impPathBox").classList.toggle("hidden", m !== "path");
+  $("impTabs").querySelectorAll("a").forEach(a => a.classList.toggle("on", a.dataset.m === m));
+}
+function fmtSize(n) { return n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + " GB" : (n / (1 << 20)).toFixed(1) + " MB"; }
+function impPick(f) {
+  if (!f) return;
+  impFile = f;
+  $("impFileName").textContent = f.name; $("impFileHint").textContent = fmtSize(f.size) + " · 点击可重选";
+  $("impDrop").classList.add("has");
+}
+// fetch 拿不到上传进度, 大文件用 XHR
+function xhrUpload(url, file, onProg) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", url);
+    x.upload.onprogress = e => e.lengthComputable && onProg(e.loaded / e.total);
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch (e) {}
+      x.status >= 200 && x.status < 300 ? resolve(d) : reject(new Error(typeof d.detail === "string" ? d.detail : x.responseText || `HTTP ${x.status}`)); };
+    x.onerror = () => reject(new Error("上传中断(网络或服务不可达)"));
+    x.send(file);
+  });
+}
+function importOpts() {
+  return {line: $("impLine").value.trim() || "local", title: $("impTitle").value.trim(), desc: $("impDesc").value.trim(),
+          tags: $("impTags").value.trim(), subtitle: $("impSub").value};
+}
+async function doImport(btn) {
+  const opts = importOpts(), proc = $("impProc").checked;
+  if (!/^[a-z0-9][a-z0-9_-]{0,19}$/.test(opts.line)) { toast("内容线需小写字母/数字/_/-, ≤20 字符", "err"); return; }
+  if (impMode === "path" ? !$("impPath").value.trim() : !impFile) { toast(impMode === "path" ? "请填文件路径" : "请先选择视频文件", "err"); return; }
+  await act(btn, async () => {
+    let r;
+    if (impMode === "path") {
+      r = await api("/api/import", "POST", {path: $("impPath").value.trim(), cover: $("impCover").value.trim(), ...opts, process: proc});
+    } else {
+      const cover = $("impCoverFile").files?.[0];
+      $("impBar").classList.remove("hidden");
+      // 自带封面: 先只入库 → 传封面 → 再开始处理(处理中的条目不能改封面)
+      r = await xhrUpload("/api/import/upload?" + new URLSearchParams({filename: impFile.name, ...opts, process: proc && !cover}), impFile, p => {
+        $("impBar").innerHTML = `<i style="width:${Math.round(p * 100)}%"></i>`;
+        $("impStat").textContent = p < 1 ? `上传中 ${Math.round(p * 100)}%` : "上传完成, 入库中…"; });
+      if (cover) {
+        $("impStat").textContent = "设置封面…";
+        try { await api(`/api/items/${r.id}/cover?mode=upload`, "POST", cover); r.cover = "own"; }
+        catch (e) { toast("封面没设上: " + e.message + "（稿件已创建, 可在详情里重传）", "err"); }
+        if (proc) r.job_id = (await api(`/api/items/${r.id}/process`, "POST")).job_id;
+      }
     }
-    if (type === "platforms") {
-      const rows = Object.entries(platsInfo).filter(([p])=>p!=="bilibili").map(([p,c]) =>
-        `<label class="flex items-center gap-1.5 text-[12px] cursor-pointer py-0.5" data-pl="${esc(p)}" title="${c.logged_in===true?"已登录":c.logged_in===false?"未登录":""}"><input type="checkbox"
-          class="checkbox checkbox-primary checkbox-xs plat-sel"
-          ${c.enabled?"checked":""}><i class="inline-block w-[6px] h-[6px] rounded-full" style="background:${c.logged_in===true?"#22c55e":c.logged_in===false?"#f43f5e":"#94a3b8"}"></i><span class="whitespace-nowrap">${esc(c.name)}</span><code class="text-[9.5px] opacity-40">${esc(p)}</code></label>`).join("");
-      return `<div class="col-span-2" id="${id}">${lab(label,hint)}
-        <div class="grid grid-cols-3 gap-x-4 rounded-lg bg-base-100/60 border border-base-300/40 p-2.5">${rows}</div></div>`;
-    }
-    if (type === "dict")
-      return `<div class="col-span-2">${lab(label,hint)}
-        <textarea id="${id}" rows="3" class="textarea textarea-bordered textarea-sm w-full font-mono text-[11px] leading-relaxed">${esc(JSON.stringify(v||{},null,1))}</textarea></div>`;
-    if (type === "policy") {
-      const pol = _cfgVal("subtitles.policy") || {}, OPTS = ["always","auto","subs_only","never"];
-      const rows = Object.entries(pol).map(([ln,p]) =>
-        `<div class="flex gap-2 items-center" data-pl="${esc(ln)}">
-          <span class="text-[12px] w-28 truncate">${lineIcon(ln)} ${esc(ln)}</span>
-          <select class="select select-xs select-bordered flex-1 pol-sel">${OPTS.map(o=>`<option ${o===p?"selected":""}>${o}</option>`).join("")}</select></div>`).join("");
-      return `<div class="col-span-2" id="${id}">${lab(label,hint)}
-        <div class="space-y-1.5 rounded-lg bg-base-100/60 border border-base-300/40 p-2.5">${rows}</div>
-        <div class="flex gap-1.5 mt-1.5"><input id="${id}-new" class="input input-xs input-bordered w-36" placeholder="新线名(如 cooking)">
-        <button type="button" class="btn btn-xs btn-outline" onclick="polAdd('${id}')">＋加线策略</button></div></div>`;
-    }
-    if (type === "lines")
-      return `<div>${lab(label,hint)}
-        <textarea id="${id}" rows="3" class="textarea textarea-bordered textarea-sm w-full text-[12px] font-mono" placeholder="每行一个">${esc((v||[]).join("\n"))}</textarea></div>`;
-    if (type === "int" || type === "float")
-      return `<div>${lab(label,hint)}
-        <input type="number" id="${id}" min="0" ${type==="float"?'step="0.01"':'step="1"'}
-          class="input input-sm input-bordered w-full" value="${v??""}" placeholder="${esc(hint||"")}"></div>`;
-    const val = type === "csv" ? (v||[]).join(",") : (v ?? "");
-    return `<div>${lab(label,hint)}
-      <input type="text" id="${id}" class="input input-sm input-bordered w-full" value="${esc(String(val))}" placeholder="${esc(hint||"")}"></div>`;
-  };
-  document.getElementById("setbody").innerHTML = SGROUPS.map(([t, items]) =>
-    `<div class="rounded-xl border border-base-300/50 bg-base-200/30 px-4 py-3 mb-3">
-      <div class="text-[12px] font-bold text-primary mb-2.5 flex items-center gap-1.5">${t}</div>
-      <div class="grid grid-cols-2 gap-x-4 gap-y-3">${items.map(([k,l,ty,h]) => inp(k,l,ty,h)).join("")}</div></div>`).join("") +
-    `<div class="rounded-xl border border-base-300/50 bg-base-200/30 px-4 py-3">
-      <div class="text-[12px] font-bold text-primary mb-2.5">📡 源管理</div><div id="srcadmin" class="text-[12px]"></div></div>`;
+    $("impModal").close();
+    const cv = {own: "用自带封面", auto: "自动封面", none: "暂无封面, 请在详情的封面面板上传"}[r.cover] || "";
+    toast(`${r.revived ? "已恢复" : "已创建"} #${r.id}${r.job_id ? ", 处理中…" : ""}${cv ? " · " + cv : ""}`, "ok");
+    curOrigin = "local"; go("queue", "new");
+    loadAll(); pollJobs();
+  });
+  $("impBar").classList.add("hidden"); $("impStat").textContent = "";
 }
-async function openSettings() {
+function doVerifyCode() { $("vcCode").value = ""; $("vcModal").showModal(); setTimeout(() => $("vcCode").focus(), 80); }
+async function submitVerifyCode() {
   try {
-    const [s, src] = await Promise.all([api("/api/settings"), api("/api/sources")]);
-    renderSettings(s);
-    renderSrcAdmin(src.sources);
-    document.getElementById("setModal").showModal();
-  } catch(e) { toast(e.message, "err"); }
+    const r = await api("/api/verify-code", "POST", {code: $("vcCode").value.trim()});
+    if (r.ok) { $("vcModal").close(); toast("验证码已送达投递进程", "ok"); }
+    else toast(r.error || "验证码格式不对", "err");
+  } catch (e) { toast(e.message, "err"); }
 }
-function renderSrcAdmin(list) {
-  list.forEach(s => s.line && linesSeen.add(s.line));
-  document.getElementById("srcadmin").innerHTML =
-    list.map(s => `<div class="flex items-center gap-2 py-1 border-b border-base-300/50">
-      <input type="checkbox" class="checkbox checkbox-primary checkbox-xs" ${s.enabled?"checked":""}
-        onchange="srcToggle('${s.name}',this.checked)" title="启用">
-      <span class="font-medium">${esc(s.name)}</span>
-      <span class="text-base-content/40">${lineIcon(s.line)}${s.kind||""}</span>
-      <span class="text-base-content/35 truncate flex-1 text-[11px]">${esc(s.url||"")}</span>
-      <button class="btn btn-xs btn-ghost text-error" onclick="srcDelete('${s.name}')">删</button></div>`).join("") +
-    `<div class="flex gap-1.5 mt-2 items-center">
-      <input id="newsrc-name" class="input input-xs input-bordered w-24" placeholder="名称">
-      <input id="newsrc-url" class="input input-xs input-bordered flex-1" placeholder="URL(频道或搜索词)">
-      <select id="newsrc-kind" class="select select-xs select-bordered"><option value="channel">channel</option><option value="search">search</option></select>
-      <input id="newsrc-line" list="linelist" class="input input-xs input-bordered w-20" placeholder="内容线">
-      <datalist id="linelist">${[...linesSeen].map(l=>`<option value="${l}">${lineName(l)}</option>`).join("")}</datalist>
-      <input id="newsrc-limit" class="input input-xs input-bordered w-14" placeholder="限量">
-      <button class="btn btn-xs btn-primary" onclick="srcAdd()">＋加源</button></div>`;
-}
-async function srcToggle(name, on) {
-  try { await api(`/api/sources/${name}/toggle?enabled=${on}`, "POST"); toast(`${name} ${on?"启用":"停用"}`,"ok"); }
-  catch(e) { toast(e.message, "err"); const {sources}=await api("/api/sources"); renderSrcAdmin(sources); }
-}
-async function srcDelete(name) {
-  if (!confirm(`删除源 ${name}？(已入库条目不受影响)`)) return;
-  try { await api(`/api/sources/${name}`, "DELETE");
-    const {sources} = await api("/api/sources"); renderSrcAdmin(sources); toast("已删除","ok");
-  } catch(e) { toast(e.message, "err"); }
-}
-async function srcAdd() {
-  const g = id => document.getElementById(id).value.trim();
+let _biliAuth = "", _biliTimer = null;
+function stopBiliTimer() { if (_biliTimer) { clearInterval(_biliTimer); _biliTimer = null; } }
+async function openBiliLogin() {
+  const st = $("biliQrStatus");
+  if (!$("biliModal").open) $("biliModal").showModal();
+  st.textContent = "生成中…"; $("biliQr").removeAttribute("src");
+  stopBiliTimer();
   try {
-    await api("/api/sources", "POST", {
-      name: g("newsrc-name"), url: g("newsrc-url"), kind: g("newsrc-kind"),
-      line: g("newsrc-line"), limit: g("newsrc-limit") ? +g("newsrc-limit") : ""});
-    const {sources} = await api("/api/sources"); renderSrcAdmin(sources); toast("已添加","ok");
-  } catch(e) { toast(e.message, "err"); }
+    const r = await api("/api/bili/qrcode");
+    _biliAuth = r.auth_code; $("biliQr").src = r.img; st.textContent = "等待扫码…";
+    _biliTimer = setInterval(async () => {
+      try {
+        const p = await api("/api/bili/qrcode/poll?auth_code=" + encodeURIComponent(_biliAuth));
+        if (p.status === "done") {
+          stopBiliTimer(); st.textContent = "登录成功"; toast("B站登录成功", "ok");
+          setTimeout(() => { $("biliModal").close(); platsReady = false; loadAll(); }, 800);
+        } else if (p.status === "scanned") st.textContent = "已扫码, 请在 APP 上确认";
+        else if (p.status === "expired") { stopBiliTimer(); st.textContent = "二维码已过期, 点「重新生成」"; }
+        else if (p.status === "error") { stopBiliTimer(); st.textContent = "登录失败: " + (p.msg || ""); }
+      } catch (e) {}
+    }, 2000);
+  } catch (e) { st.textContent = "生成失败: " + e.message; }
 }
-function polAdd(id) {
-  const inp = document.getElementById(id + "-new"), ln = (inp.value || "").trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{0,19}$/.test(ln)) { toast("线名需小写字母/数字/_/-, ≤20字符", "err"); return; }
-  const box = document.getElementById(id);
-  if (box.querySelector(`[data-pl="${ln}"]`)) { toast("该线已存在", "err"); return; }
-  const OPTS = ["always","auto","subs_only","never"];
-  const row = document.createElement("div");
-  row.className = "flex gap-2 items-center"; row.dataset.pl = ln;
-  row.innerHTML = `<span class="text-[12px] w-28 truncate">🏷 ${ln}</span>
-    <select class="select select-xs select-bordered flex-1 pol-sel">${OPTS.map(o=>`<option>${o}</option>`).join("")}</select>`;
-  box.querySelector(".space-y-1\\.5").appendChild(row); inp.value = "";
-}
-async function saveSettings() {
-  const body = {};
-  for (const [, items] of SGROUPS) for (const [key,,type] of items) {
-    const [sec, ...rest] = key.split("."), last = rest[rest.length-1];
-    const el = document.getElementById(_fieldId(key));
-    if (!el) continue;
-    let v;
-    if (type === "bool") v = el.checked;
-    else if (type === "int" || type === "float") { if (el.value.trim()==="") continue; v = +el.value; }
-    else if (type === "copy") v = +el.value;
-    else if (type === "csv") v = el.value.split(",").map(s=>s.trim()).filter(Boolean);
-    else if (type === "lines") v = el.value.split("\n").map(s=>s.trim()).filter(Boolean);
-    else if (type === "dict") { try { v = JSON.parse(el.value || "{}"); } catch(e) { toast(`${key} JSON 格式错误`, "err"); continue; } }
-    else if (type === "policy") { v = {}; el.querySelectorAll("[data-pl]").forEach(r =>
-      v[r.dataset.pl] = r.querySelector(".pol-sel").value); }
-    else if (type === "platforms") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => {
-      const p = r.dataset.pl, on = r.querySelector(".plat-sel")?.checked ?? false, old = _cfg?.extra_platforms?.[p];
-      if (on || old) v[p] = {enabled: on, account: old?.account || "main"}; }); }
-    else if (type?.startsWith("sel:")) v = el.value;
-    else v = el.value;
-    body[sec] = body[sec] || {};
-    if (!rest.length) { body[sec] = v; continue; }   // 顶层字段(extra_platforms等)
-    let t = body[sec];
-    for (let i = 0; i < rest.length - 1; i++) t = t[rest[i]] = t[rest[i]] || {};
-    t[last] = v;
-  }
-  try {
-    const r = await api("/api/settings", "PUT", body);
-    try { platsInfo = await api("/api/platforms"); platsReady = true; renderPlatSub(); } catch(e) {}
-    toast(`已保存 ${Object.keys(r.applied||{}).length} 项，即时生效`, "ok");
-  } catch(e) { toast(e.message, "err"); }
-}
-async function showSources() {
+
+/* ═══ 订阅源 ═══ */
+async function renderSources() {
+  if (!$("srcBody")) $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>频道 / 搜索词 / 抖音主页。轮询把新视频入库到「待下载」。</p></div><div class="grow"></div>
+      <button class="btn primary" onclick="doPoll(this)">${ic("rss")}立即轮询全部</button></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">添加源</div><div class="card-b">
+      <div class="g2" style="grid-template-columns:150px 130px minmax(0,1fr)">
+        <label class="field"><span class="lab">名称</span><input id="newsrc-name" class="input" placeholder="字母/数字/_"></label>
+        <label class="field"><span class="lab">类型</span><select id="newsrc-kind" class="select" onchange="srcKindHint()">
+          <option value="channel">频道 channel</option><option value="search">搜索 search</option><option value="douyin">抖音 douyin</option></select></label>
+        <label class="field"><span class="lab">URL</span><input id="newsrc-url" class="input" placeholder="https://www.youtube.com/@channel/videos"></label>
+      </div>
+      <div class="g2" style="grid-template-columns:150px 130px 130px minmax(0,1fr) auto;margin-top:10px;align-items:end">
+        <label class="field"><span class="lab">内容线</span><input id="newsrc-line" list="linelist" class="input" placeholder="如 relax"></label>
+        <label class="field"><span class="lab">每轮限量</span><input id="newsrc-limit" type="number" min="1" class="input" placeholder="默认"></label>
+        <label class="field"><span class="lab">B站分区</span><input id="newsrc-tid" type="number" min="0" class="input" placeholder="可空"></label>
+        <label class="field"><span class="lab">字幕策略</span><select id="newsrc-sub" class="select">
+          <option value="">跟随内容线</option><option>always</option><option>auto</option><option>subs_only</option><option>never</option></select></label>
+        <button class="btn primary" onclick="srcAdd(this)">${ic("plus")}添加</button>
+      </div>
+      <div class="hint faint" id="srcHint" style="font-size:11.5px;margin-top:8px"></div>
+    </div></div>
+    <div class="card"><table class="table"><thead><tr><th>启用</th><th>名称</th><th>内容线</th><th>类型</th><th>地址</th><th>最近轮询</th><th>发现 / 新增 / 跳过</th><th>状态</th><th></th></tr></thead>
+      <tbody id="srcBody"></tbody></table></div></div>`;
+  srcKindHint();
   try {
     const {sources} = await api("/api/sources");
     sources.forEach(s => s.line && linesSeen.add(s.line));
-    document.getElementById("srctbody").innerHTML = sources.map(s => {
+    drawLineList();
+    setHtml($("srcBody"), sources.length ? sources.map(s => {
       const h = s.health;
-      const t = h ? new Date(h.t*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
-      const st = !s.enabled ? `<span class="badge badge-xs">停用</span>`
-        : h && h.error ? `<span class="badge badge-xs badge-error" title="${esc(h.error)}">出错</span>`
-        : h ? `<span class="badge badge-xs badge-success">正常</span>`
-        : `<span class="badge badge-xs badge-ghost">未轮询</span>`;
-      return `<tr class="${s.enabled?"":"opacity-40"}"><td class="font-medium">${esc(s.name)}</td>` +
-        `<td>${lineIcon(s.line)} ${esc(lineName(s.line))}</td><td>${esc(s.kind||"")}</td>` +
-        `<td>${t}</td><td>${h?`${h.found}/${h.new}/${h.skipped}`:"—"}</td><td>${st}</td></tr>`;
-    }).join("");
-    document.getElementById("srcModal").showModal();
-  } catch(e){ toast(e.message,"err"); }
+      const st = !s.enabled ? `<span class="badge">停用</span>`
+        : h && h.error ? `<span class="badge err" title="${esc(h.error)}">出错</span>`
+        : h ? `<span class="badge ok">正常</span>` : `<span class="badge">未轮询</span>`;
+      return `<tr class="${s.enabled ? "" : "off"}">
+        <td><label class="switch"><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="srcToggle('${esc(s.name)}',this.checked)"><i></i></label></td>
+        <td style="font-weight:600">${esc(s.name)}</td>
+        <td><span class="badge" style="${esc(lineBadge(s.line))}">${esc(`${lineIcon(s.line)} ${lineName(s.line)}`.trim())}</span></td>
+        <td>${esc(s.kind || "channel")}</td>
+        <td style="max-width:320px"><div class="truncate faint" title="${esc(s.url || "")}">${esc(s.url || "")}</div>
+          ${h && h.error ? `<div class="truncate" style="color:var(--err);font-size:11.5px" title="${esc(h.error)}">${esc(h.error)}</div>` : ""}</td>
+        <td class="faint">${h ? fmtAgo(h.t) : "—"}</td>
+        <td style="font-variant-numeric:tabular-nums">${h ? `${h.found} / ${h.new} / ${h.skipped}` : "—"}</td>
+        <td>${st}</td>
+        <td><button class="btn ghost icon sm" title="删除源(已入库条目不受影响)" onclick="srcDelete('${esc(s.name)}')">${ic("trash")}</button></td></tr>`;
+    }).join("") : `<tr><td colspan="9"><div class="empty">${ic("rss")}还没有订阅源, 在上方添加一个</div></td></tr>`);
+  } catch (e) { toast(e.message, "err"); }
+}
+function srcKindHint() {
+  const k = $("newsrc-kind")?.value, u = $("newsrc-url"), h = $("srcHint");
+  if (!u || !h) return;
+  const M = {channel: ["https://www.youtube.com/@channel/videos", "频道 / 播放列表链接, yt-dlp 支持的站点都行。"],
+             search: ["ytsearch5:搜索关键词", "格式 ytsearch[数量]:关键词, 数量 = 每轮拉取量。"],
+             douyin: ["https://www.douyin.com/user/MS4wLjAB…", "抖音用户主页需要 f2 + 抖音 cookie(设置 → 抖音源); 也可填单条视频/图集链接, 免 cookie。"]}[k];
+  u.placeholder = M[0]; h.textContent = M[1];
+}
+function drawLineList() { const el = $("linelist"); if (el) el.innerHTML = [...linesSeen].sort().map(l => `<option value="${esc(l)}">${esc(lineName(l))}</option>`).join(""); }
+async function srcToggle(name, on) {
+  try { await api(`/api/sources/${encodeURIComponent(name)}/toggle?enabled=${on}`, "POST"); toast(`${name} 已${on ? "启用" : "停用"}`, "ok"); }
+  catch (e) { toast(e.message, "err"); }
+  renderSources();
+}
+async function srcDelete(name) {
+  if (!confirm(`删除源 ${name}？（已入库条目不受影响）`)) return;
+  try { await api(`/api/sources/${encodeURIComponent(name)}`, "DELETE"); toast("已删除", "ok"); renderSources(); } catch (e) { toast(e.message, "err"); }
+}
+async function srcAdd(btn) {
+  const g = id => $(id).value.trim();
+  await act(btn, async () => {
+    await api("/api/sources", "POST", {name: g("newsrc-name"), url: g("newsrc-url"), kind: g("newsrc-kind"), line: g("newsrc-line"),
+      limit: g("newsrc-limit"), tid: g("newsrc-tid"), subtitle: g("newsrc-sub")});
+    for (const id of ["newsrc-name", "newsrc-url", "newsrc-limit", "newsrc-tid"]) $(id).value = "";
+    toast("已添加, 下一轮轮询生效", "ok"); renderSources();
+  });
 }
 
-// ══ 平台中枢页 ══
-async function showPlatPage() {
-  document.getElementById("mainPage").classList.add("hidden");
-  document.getElementById("platPage").classList.remove("hidden");
-  document.getElementById("platBtn").classList.add("btn-active");
-  await renderPlatPage();
-}
-function showMain() {
-  document.getElementById("platPage").classList.add("hidden");
-  document.getElementById("mainPage").classList.remove("hidden");
-  document.getElementById("platBtn").classList.remove("btn-active");
-  platsReady = false; ensurePlats();        // 回主视图前刷新平台缓存
-}
+/* ═══ 平台 ═══ */
 async function renderPlatPage() {
+  if (!$("platGrid")) $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>启用即进入投递矩阵。创作中心链接在当前浏览器新开标签; 「带登录态打开」用本机自动化浏览器。</p></div></div>
+    <div class="pgrid" id="platGrid"></div></div>`;
   try {
     const data = await api("/api/platforms");
-    const LINK_LABELS = [["home","创作中心"],["manage","作品管理"],["publish","发布页"]];
-    const sorted = Object.entries(data).map(([id,p])=>({id,...p})).sort((a,b) =>
-      (b.enabled-a.enabled) || (b.logged_in-a.logged_in) || (b.ok_count-a.ok_count));
-    document.getElementById("platPageGrid").innerHTML = sorted.map(p => {
-      const st = p.enabled
-        ? (p.logged_in ? `<span class="badge badge-xs badge-success">已登录</span>`
-                       : `<span class="badge badge-xs badge-error">未登录</span>`)
-        : `<span class="badge badge-xs badge-ghost">未启用</span>`;
-      const links = LINK_LABELS.filter(([k]) => p.links[k]).map(([k,l]) =>
-        `<a class="btn btn-xs btn-ghost" href="${p.links[k]}" target="_blank" rel="noopener">${l} ↗</a>`).join("");
-      const ops = p.id === "bilibili"
-        ? `<button class="btn btn-xs btn-ghost" onclick="openBiliLogin()">📱 扫码登录</button>`
-        : `<button class="btn btn-xs btn-ghost" onclick="platLogin('${p.id}')" title="拉起扫码登录浏览器">🔐 ${p.logged_in?"重新登录":"扫码登录"}</button>` +
-          `<button class="btn btn-xs btn-ghost btn-square" onclick="platOpen('${p.id}')" title="带 sau 登录态在本机浏览器打开创作中心">🖥</button>` +
-          `<button class="btn btn-xs btn-ghost btn-square" title="分平台参数: 错峰/有头/声明/账号"
-             onclick="document.getElementById('pcfg-${p.id}').classList.toggle('hidden')">⚙</button>` +
-          (p.cover !== undefined
-            ? `<select class="select select-xs select-ghost text-[11px] ml-auto"
-                 title="auto=用平台自带推荐封面(抖音推荐帧/快手自动封面等); file=上传本机封面(源缩略图优先,缺图AI文案压字兜底)"
-                 onchange="platCover('${p.id}',this.value)">
-                 <option value="file" ${p.cover!=="auto"?"selected":""}>封面: 本地</option>
-                 <option value="auto" ${p.cover==="auto"?"selected":""}>封面: 平台推荐</option></select>` : "") +
-          `<label class="flex items-center gap-1 text-[11px] cursor-pointer ${p.cover===undefined?"ml-auto":""}" title="启用后进入投递矩阵">
-             <input type="checkbox" class="toggle toggle-xs toggle-primary" ${p.enabled?"checked":""}
-               onchange="platToggle('${p.id}',this.checked)"><span class="${p.enabled?"":"opacity-40"}">投递</span></label>`;
-      const cfgRow = p.id === "bilibili" ? "" :
-        `<div id="pcfg-${p.id}" class="hidden pt-2 mt-0.5 border-t border-base-300/50 grid grid-cols-2 gap-x-3 gap-y-1.5">
-          <label class="flex items-center gap-1.5 text-[11px]" title="该平台预约时间相对条目定时整体后移分钟数">错峰(min)
-            <input type="number" min="0" class="input input-xs input-bordered w-14" value="${p.offset_min||0}"
-              onchange="platSet('${p.id}','offset_min',+this.value)"></label>
-          <label class="flex items-center gap-1.5 text-[11px] cursor-pointer" title="有头模式: 浏览器可见, 可人工过风控验证码">
-            <input type="checkbox" class="toggle toggle-xs" ${p.headed?"checked":""}
-              onchange="platSet('${p.id}','headed',this.checked)">有头</label>
-          <label class="flex items-center gap-1.5 text-[11px] col-span-2">声明
-            <input type="text" class="input input-xs input-bordered flex-1" value="${esc(p.declaration||"")}"
-              placeholder="如: 内容由AI生成" onchange="platSet('${p.id}','declaration',this.value.trim())"></label>
-          <label class="flex items-center gap-1.5 text-[11px] col-span-2">账号
-            <input type="text" class="input input-xs input-bordered w-24" value="${esc(p.account||"main")}"
-              title="cookie 文件名后缀, 换账号需重新扫码" onchange="platSet('${p.id}','account',this.value.trim())"></label>
+    platsInfo = data; platsReady = true;
+    const LINKS = [["home", "创作中心"], ["manage", "作品管理"], ["publish", "发布页"]];
+    const sorted = Object.entries(data).map(([id, p]) => ({id, ...p})).sort((a, b) =>
+      (b.enabled - a.enabled) || ((b.logged_in === true) - (a.logged_in === true)) || (b.ok_count - a.ok_count));
+    setHtml($("platGrid"), sorted.map(p => {
+      const id = esc(p.id), bili = p.id === "bilibili";
+      const st = !p.enabled ? `<span class="badge">未启用</span>`
+        : p.logged_in ? `<span class="badge ok"><i class="dot ok"></i>已登录</span>` : `<span class="badge err"><i class="dot err"></i>未登录</span>`;
+      const links = LINKS.filter(([k]) => p.links?.[k]).map(([k, l]) =>
+        `<a class="btn ghost sm" href="${esc(p.links[k])}" target="_blank" rel="noopener">${l}${ic("ext", "sm")}</a>`).join("");
+      const cfg = bili ? "" : `<div class="cfg">
+          ${p.cover !== undefined ? `<label class="field"><span class="lab">封面来源</span>
+            <select class="select sm" title="本地 = 上传本机封面; 平台推荐 = 用平台自带推荐帧" onchange="platSet('${id}','cover',this.value)">
+              <option value="file" ${p.cover !== "auto" ? "selected" : ""}>本地封面</option><option value="auto" ${p.cover === "auto" ? "selected" : ""}>平台推荐</option></select></label>` : ""}
+          <label class="field"><span class="lab">错峰（分钟）</span><input type="number" min="0" class="input sm" value="${p.offset_min || 0}"
+            title="该平台预约时间相对条目定时整体后移" onchange="platSet('${id}','offset_min',+this.value)"></label>
+          <label class="field"><span class="lab">账号</span><input class="input sm" value="${esc(p.account || "main")}"
+            title="cookie 文件名后缀, 换账号需重新扫码" onchange="platSet('${id}','account',this.value.trim())"></label>
+          <label class="field"><span class="lab">声明</span><input class="input sm" value="${esc(p.declaration || "")}" placeholder="如: 内容由AI生成"
+            onchange="platSet('${id}','declaration',this.value.trim())"></label>
+          <label class="check" style="grid-column:1/-1" title="浏览器可见, 可人工过风控验证码">
+            <input type="checkbox" ${p.headed ? "checked" : ""} onchange="platSet('${id}','headed',this.checked)">有头模式（投递时显示浏览器窗口）</label>
         </div>`;
-      const cnt = `<span class="text-[11px] text-base-content/45">发稿 <b>${p.ok_count}</b>` +
-        (p.fail_count ? ` · <span class="text-error">失败 ${p.fail_count}</span>` : "") + `</span>`;
-      const hint = p.enabled && !p.logged_in
-        ? `<div class="text-[10px] text-warning">⚠ 启用但未登录, 投递会失败</div>` : "";
-      return `<div class="card bg-base-100 border border-base-300 ${p.enabled?"":"opacity-60"}">
-        <div class="card-body p-4 gap-1.5">
-          <div class="flex items-center gap-2">
-            <span class="text-[22px]">${p.icon}</span>
-            <span class="font-bold text-[14px]">${esc(p.name)}</span>
-            ${p.custom?'<span class="badge badge-xs badge-ghost">自定义</span>':""}
-            <div class="flex-1"></div>${st}${cnt}
-          </div>
-          <div class="flex gap-1 flex-wrap">${links}</div>
-          <div class="flex items-center gap-1.5 pt-2 mt-0.5 border-t border-base-300/50">${ops}</div>
-          ${cfgRow}
-          ${hint}
-        </div></div>`;
-    }).join("");
-  } catch(e){ toast(e.message,"err"); }
+      return `<div class="card pcard ${p.enabled ? "" : "off"}">
+        <div class="hd"><div class="emo">${esc(p.icon || "")}</div>
+          <div class="grow"><div class="nm">${esc(p.name)} ${p.custom ? '<span class="badge">自定义</span>' : ""}</div>
+            <div class="faint" style="font-size:11.5px">成功 ${p.ok_count ?? 0}${p.fail_count ? ` · <span style="color:var(--err)">失败 ${p.fail_count}</span>` : ""}</div></div>
+          ${st}
+          ${bili ? "" : `<label class="switch" title="启用后进入投递矩阵"><input type="checkbox" ${p.enabled ? "checked" : ""} onchange="platToggle('${id}',this.checked)"><i></i></label>`}</div>
+        ${p.enabled && !p.logged_in ? `<div class="alert warn">已启用但未登录, 投递会失败。</div>` : ""}
+        ${links ? `<div class="row wrap" style="gap:2px;margin:-2px -6px">${links}</div>` : ""}
+        ${cfg}
+        <div class="ft">${bili
+          ? `<button class="btn sm" onclick="openBiliLogin()">${ic("key", "sm")}扫码登录</button>`
+          : `<button class="btn sm" onclick="platLogin('${id}',this)" title="拉起扫码登录浏览器">${ic("key", "sm")}${p.logged_in ? "重新登录" : "扫码登录"}</button>`}
+          <button class="btn sm" onclick="platOpen('${id}',this)" title="带登录态在本机浏览器打开创作中心">${ic("ext", "sm")}带登录态打开</button></div>
+      </div>`;
+    }).join(""));
+  } catch (e) { toast(e.message, "err"); }
 }
-async function platLogin(pid) {
-  try {
-    await api(`/api/platforms/${pid}/login`, "POST");
-    toast("登录浏览器已弹出, 请扫码", "ok");
-  } catch(e){ toast(e.message,"err"); }
-}
+async function platLogin(pid, btn) { await act(btn, async () => { await api(`/api/platforms/${pid}/login`, "POST"); toast("登录浏览器已弹出, 请扫码; 完成后点右上角刷新", "ok"); }); }
+async function platOpen(pid, btn) { await act(btn, async () => { const r = await api(`/api/platforms/${pid}/open`, "POST", {target: "home"}); toast(`已在本机浏览器打开 ${r.url || pid}`, "ok"); }); }
 async function platToggle(pid, on) {
-  try {
-    await api("/api/settings", "PUT", {extra_platforms: {[pid]: {enabled: on}}});
-    toast(`${pid} 已${on?"启用":"停用"}`, "ok");
-    platsReady = false;
-    renderPlatPage();
-  } catch(e){ toast(e.message,"err"); }
+  try { await api("/api/settings", "PUT", {extra_platforms: {[pid]: {enabled: on}}}); toast(`${platsInfo[pid]?.name || pid} 已${on ? "启用" : "停用"}`, "ok"); }
+  catch (e) { toast(e.message, "err"); }
+  await renderPlatPage(); loadStats();
 }
-async function platCover(pid, mode) {
-  await platSet(pid, "cover", mode, `封面策略 → ${mode==="auto"?"平台推荐":"本地"}`);
-}
-async function platSet(pid, key, val, msg) {
-  try {
-    await api("/api/settings", "PUT", {extra_platforms: {[pid]: {[key]: val}}});
-    toast(`${pid} ${msg || `${key} 已保存`}`, "ok");
-  } catch(e){ toast(e.message,"err"); renderPlatPage(); }
-}
-async function platOpen(pid) {
-  try {
-    const r = await api(`/api/platforms/${pid}/open`, "POST", {target: "home"});
-    toast(`已在本机浏览器打开 ${r.url || pid} 创作中心`, "ok");
-  } catch(e){ toast(e.message,"err"); }
-}
-async function doCleanup() {
-  if (!confirm("清理孤儿/skipped/超期 failed 的本地文件？")) return;
-  try {
-    const r = await api("/api/cleanup?days=7", "POST");
-    toast(`清理完成: 释放 ${r.freed_gb}GB`, "ok"); loadAll();
-  } catch(e){ toast(e.message, "err"); }
-}
-async function retryItem(id) { try { await api(`/api/items/${id}/retry`, "POST"); closeDrawer(); loadAll(); } catch(e){ toast(e.message, "err"); } }
-async function cleanFiles(id) {
-  if (!confirm("删除该稿件的本地视频/封面/字幕文件？(不可恢复，无法再补投)")) return;
-  try { await api(`/api/items/${id}/files`, "DELETE"); toast("文件已清理","ok"); closeDrawer(); loadAll(); }
-  catch(e){ toast(e.message, "err"); }
-}
-async function doPoll() { try { await api("/api/poll","POST"); toast("轮询已启动","ok"); } catch(e){ toast(e.message, "err"); } }
-async function downloadOne(id, btn) {
-  if (btn) busy(btn, true);
-  try { await api(`/api/items/${id}/download`,"POST"); toast("已加入下载任务","ok"); }
-  catch(e){ toast(e.message, "err"); }
-  if (btn) busy(btn, false);
-}
-async function doImport(btn) {
-  const path = document.getElementById("impPath").value.trim();
-  if (!path) { toast("请填文件路径", "err"); return; }
-  busy(btn, true);
-  try {
-    const r = await api("/api/import", "POST", {
-      path, line: document.getElementById("impLine").value.trim() || "local",
-      title: document.getElementById("impTitle").value.trim(),
-      cover: document.getElementById("impCover").value.trim(),
-      process: document.getElementById("impProc").checked });
-    document.getElementById("impModal").close();
-    const cv = {own: "用自带封面", auto: "自动封面", none: "暂无封面, 请在封面面板上传"}[r.cover] || "";
-    toast((r.job_id ? `已导入 #${r.id}, 处理中…` : `已导入 #${r.id}`) + (cv ? ` · ${cv}` : ""), "ok");
-    loadAll();
-  } catch(e) { toast(e.message, "err"); }
-  busy(btn, false);
-}
-let _biliAuth = "", _biliTimer = null;
-
-function doVerifyCode() {
-  document.getElementById("vcCode").value = "";
-  document.getElementById("vcModal").showModal();
-  setTimeout(() => document.getElementById("vcCode").focus(), 80);
-}
-async function submitVerifyCode() {
-  const code = document.getElementById("vcCode").value.trim();
-  try {
-    const r = await api("/api/verify-code", "POST", {code});
-    if (r.ok) {
-      document.getElementById("vcModal").close();
-      toast("验证码已送达投递进程", "ok");
-    } else toast(r.error || "验证码格式不对", "err");
-  } catch(e) { toast(e.message, "err"); }
+async function platSet(pid, key, val) {
+  try { await api("/api/settings", "PUT", {extra_platforms: {[pid]: {[key]: val}}}); toast(`${platsInfo[pid]?.name || pid} 已保存`, "ok"); }
+  catch (e) { toast(e.message, "err"); renderPlatPage(); }
 }
 
-async function openBiliLogin() {
-  const st = document.getElementById("biliQrStatus");
-  document.getElementById("biliModal").showModal();
-  st.textContent = "生成中…"; document.getElementById("biliQr").src = "";
-  if (_biliTimer) { clearInterval(_biliTimer); _biliTimer = null; }
-  try {
-    const r = await api("/api/bili/qrcode");
-    _biliAuth = r.auth_code;
-    document.getElementById("biliQr").src = r.img;
-    st.textContent = "等待扫码…";
-    _biliTimer = setInterval(async () => {
-      try {
-        const p = await api("/api/bili/qrcode/poll?auth_code=" + _biliAuth);
-        const s = p.status;
-        if (s === "done") {
-          clearInterval(_biliTimer); _biliTimer = null;
-          st.textContent = "✅ 登录成功";
-          toast("B站登录成功", "ok");
-          setTimeout(() => { document.getElementById("biliModal").close(); loadStats(); }, 800);
-        } else if (s === "scanned") { st.textContent = "已扫码, 请在APP上确认"; }
-        else if (s === "expired") {
-          clearInterval(_biliTimer); _biliTimer = null;
-          st.textContent = "二维码已过期, 点「重新生成」";
-        } else if (s === "error") {
-          clearInterval(_biliTimer); _biliTimer = null;
-          st.textContent = "登录失败: " + (p.msg || "");
-        }
-      } catch(e) {}
-    }, 2000);
-  } catch(e) { st.textContent = "生成失败: " + e.message; }
+/* ═══ 任务 ═══ */
+function progBar(pct) { return pct != null ? `<div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : ""; }
+function liveJobsHtml(logLines) {
+  return Object.entries(J.progress).map(([id, p]) =>
+    `<div class="job"><div class="t"><i class="dot live"></i>#${esc(id)} ${esc(p.stage)}
+      <span class="r">${p.pct != null ? Math.round(p.pct * 100) + "%" : ""}</span></div>
+      ${p.detail ? `<div class="d">${esc(p.detail)}</div>` : ""}${progBar(p.pct)}</div>`).join("") +
+    J.running.map(j => `<div class="job"><div class="t"><i class="dot live"></i>${esc(j.name)}<span class="r">${fmtAgo(j.ts)}开始</span></div>
+      ${(j.log || []).length ? `<div class="log">${(j.log || []).slice(-logLines).map(esc).join("\n")}</div>` : ""}</div>`).join("");
 }
-document.getElementById("biliModal").addEventListener("close",
-  () => { if (_biliTimer) { clearInterval(_biliTimer); _biliTimer = null; } });
-async function doDownload() { try { await api("/api/download","POST"); toast("批量下载已启动","ok"); } catch(e){ toast(e.message, "err"); } }
-async function doPublishAll(schedule) {
-  if (!confirm(schedule ? "按错峰档位批量定时发布全部 ready 条目？" : "立即批量发布全部 ready 条目？")) return;
-  try { await api(`/api/publish-all?schedule=${schedule}`,"POST"); toast(schedule?"错峰发布已启动":"批量发布已启动","ok"); }
-  catch(e){ toast(e.message, "err"); }
+function doneJobHtml(name, status, brief, t) {
+  const c = status === "done" ? "ok" : status === "interrupted" ? "warn" : "err";
+  return `<div class="job"><div class="t"><i class="dot ${c}"></i>${esc(name)}
+    <span class="badge ${c}">${status === "done" ? "完成" : status === "interrupted" ? "中断" : "失败"}</span><span class="r">${fmtAgo(t)}</span></div>
+    ${brief ? `<div class="d">${esc(brief)}</div>` : ""}</div>`;
 }
-
-let wasActive = false, _hist = [], _histAt = 0, _prevProg = new Set();
+function drawDashJobs() {
+  if (view !== "dashboard") return;
+  const n = J.running.length + Object.keys(J.progress).length;
+  if ($("dashJobsSub")) $("dashJobsSub").textContent = n ? `${n} 个在跑` : "";
+  setHtml($("dashJobs"), n ? liveJobsHtml(3)
+    : (_hist.length ? _hist.slice(0, 4).map(h => doneJobHtml(h.job, h.status, h.brief, h.t)).join("")
+       : `<div class="empty" style="padding:28px">${ic("pulse")}当前没有任务在跑</div>`));
+}
+function renderJobsView() {
+  $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>同族任务串行: 同一时间只跑一个下载类、一个发布类任务。</p></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">进行中 <span class="sub" id="jobsLiveSub"></span></div><div id="jobsLive"></div></div>
+    <div class="card"><div class="card-h">历史 <span class="sub">持久化于 data/jobs.log, 重启后仍可见</span></div><div id="jobsHist"></div></div></div>`;
+  _histAt = 0; drawJobsView(); pollJobs();
+}
+function drawJobsView() {
+  if (view !== "jobs") return;
+  const n = J.running.length + Object.keys(J.progress).length;
+  if ($("jobsLiveSub")) $("jobsLiveSub").textContent = n ? `${n} 个在跑` : "空闲";
+  setHtml($("jobsLive"), (n ? liveJobsHtml(12) : "") +
+    J.recent.map(j => doneJobHtml(j.name, j.status, typeof j.result === "string" ? j.result : j.result ? JSON.stringify(j.result).slice(0, 300) : "", j.ts)).join("") ||
+    `<div class="empty" style="padding:32px">${ic("pulse")}当前没有任务在跑</div>`);
+  setHtml($("jobsHist"), _hist.length ? _hist.map(h => doneJobHtml(h.job, h.status, h.brief, h.t)).join("")
+    : `<div class="empty" style="padding:32px">${ic("inbox")}暂无历史</div>`);
+}
+// 卡片/抽屉上的单条进度(下载/转写/烧录/配音/投递)
+function drawProgress() {
+  document.querySelectorAll("[id^=prog-],[id^=dprog-]").forEach(e => { e.textContent = ""; e.classList.add("hidden"); });
+  document.querySelectorAll("[id^=pb-],[id^=dpb-]").forEach(e => e.classList.add("hidden"));
+  for (const [id, p] of Object.entries(J.progress)) {
+    for (const [tid, bid] of [[`prog-${id}`, `pb-${id}`], [`dprog-${id}`, `dpb-${id}`]]) {
+      const t = $(tid), b = $(bid);
+      if (t) { t.classList.remove("hidden"); t.textContent = `${p.stage}${p.pct != null ? " " + Math.round(p.pct * 100) + "%" : ""} ${p.detail || ""}`; }
+      if (b && p.pct != null) { b.classList.remove("hidden"); b.innerHTML = `<i style="width:${Math.round(p.pct * 100)}%"></i>`; }
+    }
+  }
+}
 async function pollJobs() {
   try {
-    const [{jobs}, {progress}] = await Promise.all(
-      [api("/api/jobs"), api("/api/progress")]);
-    const running = jobs.filter(j => j.status === "running");
-    const recent = jobs.filter(j => j.status !== "running" && (Date.now()/1000 - j.ts) < 120);
-    const active = running.length > 0 || Object.keys(progress).length > 0;
+    const [{jobs}, {progress}] = await Promise.all([api("/api/jobs"), api("/api/progress")]);
+    J = {running: jobs.filter(j => j.status === "running"),
+         recent: jobs.filter(j => j.status !== "running" && (Date.now() / 1000 - j.ts) < 600),
+         progress: progress || {}};
+    const n = J.running.length + Object.keys(J.progress).length, active = n > 0;
     // 单条加工完成(进度键消失)即刷新列表: 多任务并行时不必等全部空闲
-    const curIds = new Set(Object.keys(progress).map(Number));
-    if ([..._prevProg].some(x => !curIds.has(x))) {
-      loadAll();
-      if (dwItem && !dwDirty) openDrawer(dwItem.id);
-    }
-    _prevProg = curIds;
-    const box = document.getElementById("jobs"), fab = document.getElementById("jobsfab");
-    if (Date.now() - _histAt > 15000) {
+    const curIds = new Set(Object.keys(J.progress).map(Number));
+    const finished = [..._prevProg].some(x => !curIds.has(x)) || (wasActive && !active);
+    _prevProg = curIds; wasActive = active;
+    if (Date.now() - _histAt > (view === "jobs" ? 8000 : 20000) || finished) {
       _histAt = Date.now();
-      api("/api/job-history?limit=20").then(r => { _hist = r.history || []; }).catch(() => {});
+      api("/api/job-history?limit=60").then(r => { _hist = r.history || []; drawJobsView(); drawDashJobs(); }).catch(() => {});
     }
-    fab.classList.toggle("hidden", !(active || recent.length || _hist.length));
-    document.getElementById("jobsn").textContent = running.length + Object.keys(progress).length || "";
-    const histHtml = _hist.length ?
-      `<div class="px-3 py-1.5 font-bold text-base-content/40 border-b border-base-300 bg-base-200/60">📋 历史任务</div>` +
-      _hist.map(h =>
-        `<div class="px-3 py-1 opacity-45 flex items-center gap-1.5"><span class="${h.status==="done"?"text-success":h.status==="interrupted"?"text-warning":"text-error"}" title="${esc(h.status)}">●</span>` +
-        `<span>${esc(h.job)}</span><span class="text-base-content/40 truncate flex-1">${esc(h.brief||"")}</span>` +
-        `<span class="text-base-content/35 whitespace-nowrap">${new Date(h.t*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</span></div>`).join("") : "";
-    if (active || recent.length) {
-      setHtml(box, `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · ${running.length + Object.keys(progress).length} 在跑</div>` +
-        Object.entries(progress).map(([id, p]) =>
-          `<div class="px-3 py-2 border-b border-base-300">⏳ <b>#${id}</b> ${esc(p.stage)}` +
-          (p.pct != null ? ` <b class="text-primary">${Math.round(p.pct * 100)}%</b>` : "") +
-          ` <span class="text-base-content/45 text-[11px] block mt-0.5">${esc(p.detail || "")}</span></div>`).join("") +
-        running.map(j =>
-          `<div class="px-3 py-2 border-b border-base-300"><span class="text-info">●</span> ${esc(j.name)}` +
-          (j.log || []).slice(-4).map(l => `<div class="text-base-content/45 text-[11px] mt-0.5">${esc(l)}</div>`).join("") + `</div>`).join("") +
-        recent.map(j =>
-          `<div class="px-3 py-2 opacity-55"><span class="${j.status==="done"?"text-success":"text-error"}">●</span> ${esc(j.name)} — ${esc(j.status)}` +
-          (j.result ? `<div class="text-base-content/45 text-[11px] mt-0.5">${esc(JSON.stringify(j.result).slice(0,120))}</div>` : "") + `</div>`).join("") + histHtml);
-      document.querySelectorAll("[id^=prog-],[id^=dprog-]").forEach(e => { e.textContent = ""; e.classList.add("hidden"); });
-      document.querySelectorAll("[id^=pb-],[id^=dpb-]").forEach(e => e.classList.add("hidden"));
-      for (const [id, p] of Object.entries(progress)) {
-        for (const [tid, bid] of [[`prog-${id}`,`pb-${id}`],[`dprog-${id}`,`dpb-${id}`]]) {
-          const t = document.getElementById(tid), b = document.getElementById(bid);
-          if (t) { t.classList.remove("hidden"); t.textContent = `⏳ ${p.stage}${p.pct != null ? " " + Math.round(p.pct * 100) + "%" : ""} ${p.detail || ""}`; }
-          if (b && p.pct != null) { b.classList.remove("hidden"); b.value = Math.round(p.pct * 100); }
-        }
-      }
-    } else {
-      box.classList.add("hidden");
-      if (_hist.length)
-        setHtml(box, `<div class="px-3 py-2 font-bold text-base-content/60 border-b border-base-300 sticky top-0 bg-base-100">任务中心 · 空闲</div>` + histHtml);
-      if (wasActive) { loadAll(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
+    const pill = $("jobsPill");
+    if (pill) { pill.classList.toggle("live", active); pill.firstElementChild?.classList.toggle("live", active);
+      $("jobsPillText").textContent = active ? `${n} 个任务在跑` : "空闲"; }
+    renderNav(); drawProgress(); drawJobsView(); drawDashJobs();
+    if (finished) {
+      await loadStats();
+      if (view === "queue") { await loadItems(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
     }
-    wasActive = active;
   } catch (e) {}
 }
-setInterval(pollJobs, 4000);
-setInterval(loadStats, 30000);
 
-async function loadAll() { renderNav(); await loadStats(); await loadItems(); }
-function renderPlatSub() {
-  const names = Object.entries(platsInfo).filter(([,c])=>c.enabled).map(([,c])=>c.name);
-  const el = document.getElementById("platSub");
-  if (el && names.length) el.textContent = `视频搬运中台 · ${names.join("/")}`;
+/* ═══ 设置 ═══
+   [key, label, type, hint]; type: ""文本 | int | float | bool | copy | sel:a|b | csv | lines | dict | policy | platforms | notify */
+const SGROUPS = [
+ ["base", "基础", [
+  ["settings.proxy", "外网代理", "", "留空读环境变量, 如 http://127.0.0.1:7890"],
+  ["settings.cookies_file", "yt-dlp cookies", "", "cookies.txt 路径, YouTube 风控时填"],
+  ["settings.max_height", "清晰度上限 (px)", "int", "默认 1080"],
+  ["settings.poll_limit", "每源轮询量", "int", "默认 15"],
+  ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 30"],
+  ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载"],
+  ["settings.line_icons", "内容线图标", "dict", 'JSON: 线名 → ["emoji","显示名","badge样式(可选)"]'],
+ ]],
+ ["sched", "限额与调度", [
+  ["settings.auto_poll_interval_min", "轮询间隔 (分钟)", "int", "默认 360, 0 = 关闭自动轮询"],
+  ["settings.idle_window", "闲时下载窗口", "", "如 02:00-07:00(可跨零点); 自动下载只在窗内跑, 手动下载不受限; 留空 = 不限"],
+  ["settings.daily_download_limit", "每日自动下载", "int", "0 = 不限"],
+  ["settings.daily_upload_limit", "每日投稿", "int", "默认 5, 防 B站 21566 风控"],
+  ["settings.auto_download_after_poll", "轮询后自动下载", "bool", "轮询发现新条目后接着跑下载加工"],
+  ["settings.auto_workdays_only", "仅工作日自动", "bool", "周末暂停自动轮询/下载"],
+  ["settings.precheck_before_download", "下载前撞稿预检", "bool", "按目标平台搜(B站/YouTube 可搜), 撞稿不下载"],
+  ["settings.delete_after_publish", "发布后删文件", "bool", "勾选平台全部成功才删"],
+  ["settings.precheck_threshold", "撞稿阈值", "float", "默认 0.72, 命中即拦截"],
+  ["settings.precheck_autoskip", "自动跳过阈值", "float", "默认 0.85, 命中即跳过 + 清理"],
+  ["settings.publish_slots", "定时档位", "csv", "逗号分隔, 如 12:00,18:00,21:00"],
+  ["settings.publish_slot_gap_h", "定时间隔下限 (小时)", "int", "默认 4"],
+  ["settings.stale_days", "积压老化天数", "int", "默认 14, 超时自动跳过"],
+ ]],
+ ["pub", "投稿与封面", [
+  ["extra_platforms", "发布平台", "platforms", "勾选即启用; 登录/分平台参数在「平台」页"],
+  ["settings.default_copyright", "默认版权 (仅 B站)", "copy", "转载稿不能参加活动"],
+  ["settings.submit_api", "B站投稿接口", "sel:app|web", "默认 app; web 接口已被 B站废弃"],
+  ["settings.tencent_content_label", "视频号标注", "", "none = 不勾任何标注; 可填如 含AI生成内容"],
+  ["missions.enabled", "自动参加 B站活动", "bool", "仅自制稿, 按内容线关键词双向匹配"],
+  ["settings.cover_hook_text", "封面钩子字", "bool", "给源封面压中文钩子标题; 抽帧兜底封面恒压字"],
+  ["settings.cover_strict", "封面必须设上", "bool", "重试 3 次仍失败则发布前中止该平台腿(可重投)"],
+  ["settings.watermark_enabled", "去水印总开关", "bool", "按源上配置的 watermark 矩形 delogo(会重编码)"],
+  ["settings.cover_settle_s", "封面落账等待 (秒)", "float", "默认 3: 封面确认后到点「发布」之间的等待"],
+  ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组"],
+  ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],
+ ]],
+ ["sub", "字幕", [
+  ["subtitles.enabled", "启用中文字幕", "bool", "官方字幕翻译, 或 whisper 转写后翻译"],
+  ["subtitles.burn", "烧录进画面", "bool", "关则只存 .srt 文件"],
+  ["subtitles.whisper_model", "whisper 模型", "sel:tiny|base|small|medium", "small 平衡速度/质量"],
+  ["subtitles.whisper_device", "转写设备", "sel:cpu|mps", "mps = Apple 芯片加速, 失败自动回退 cpu"],
+  ["subtitles.whisper_profile", "资源策略", "sel:eco|balanced|performance", "eco = 30% CPU + 最低优先级; balanced = 50%; performance = 80%"],
+  ["subtitles.font_size", "字号", "int", "0 = 自适应"],
+  ["subtitles.margin_v", "下边距", "int", "0 = 自适应"],
+  ["subtitles.policy", "各内容线策略", "policy", "always 强制转写 | auto 有语音才配 | subs_only 只译官方字幕 | never 不配"],
+ ]],
+ ["dub", "配音", [
+  ["dub.enabled", "启用 TTS 配音", "bool", "烧录后给发布文件换中文音轨, 不重编码画面; 任一环节失败自动跳过"],
+  ["dub.mute_orig", "解说模式静原声", "bool", "仅 commentary: 原声全静, 只留解说"],
+  ["dub.mode", "配音模式", "sel:subtitle|commentary", "subtitle = 逐条中字配音(需译出的中文字幕); commentary = LLM 写解说稿再配音"],
+  ["dub.backend", "TTS 后端", "sel:edge|minimax|doubao|kokoro", "edge 免费默认; minimax/doubao 需 key; kokoro 本地模型"],
+  ["dub.voice", "音色", "", "留空 = 后端默认 (edge: zh-CN-YunxiNeural)"],
+  ["dub.speed", "语速", "float", "默认 1.0"],
+  ["dub.bg_volume", "原声垫底音量", "float", "0~1, 默认 0.10; 0 = 全静"],
+  ["dub.max_speed", "单条压缩上限", "float", "默认 1.6: 配音超出字幕间隙时最多加速到此倍率, 再超则截断"],
+  ["dub.lines", "按内容线开关", "dict", 'JSON: 线名 → true/false, 缺省全开。例 {"music":false}'],
+  ["dub.minimax_key_env", "MiniMax key 环境变量名", "", "默认 MINIMAX_API_KEY(存变量名, 不存密钥)"],
+  ["dub.minimax_model", "MiniMax 模型", "", "默认 speech-2.8-turbo"],
+  ["dub.minimax_url", "MiniMax 接口地址", "", "留空用官方地址"],
+  ["dub.doubao_appid_env", "豆包 AppID 环境变量名", "", "默认 DOUBAO_TTS_APP_ID"],
+  ["dub.doubao_token_env", "豆包 Token 环境变量名", "", "默认 DOUBAO_TTS_ACCESS_TOKEN"],
+  ["dub.doubao_cluster", "豆包 cluster", "", "默认 volcano_tts"],
+  ["dub.doubao_url", "豆包接口地址", "", "留空用官方地址"],
+ ]],
+ ["llm", "LLM", [
+  ["llm.enabled", "启用 LLM", "bool", "生成标题/简介/标签/封面钩子字/解说稿; 关则走模板"],
+  ["llm.backend", "后端", "sel:kscc|api", "kscc = 本地 CLI; api = OpenAI 兼容接口"],
+  ["llm.model", "模型 / 别名", "", ""],
+  ["llm.timeout", "超时 (秒)", "int", "默认 120"],
+  ["llm.base_url", "API base_url", "", "backend = api 时必填"],
+  ["llm.api_key_env", "API key 环境变量名", "", "存变量名, 不存密钥本体"],
+  ["llm.line_styles", "内容线风格", "dict", "JSON: 线名 → 风格描述, 未知线走通用风格"],
+ ]],
+ ["notify", "通知", [
+  ["settings.notify", "推送渠道", "notify", "任务完成/失败、稿件下架时推送。配了哪个渠道就推哪个, 与桌面通知并行。"],
+ ]],
+ ["douyin", "抖音源", [
+  ["settings.douyin_cookie", "抖音 cookie", "", "用户主页订阅源必填(也可用环境变量 DOUYIN_COOKIE, 另需 pip install f2); 单条视频/图集链接不需要"],
+ ]],
+ ["path", "路径", [
+  ["settings.biliup_bin", "biliup 二进制", "", "默认 bin/biliup"],
+  ["settings.biliup_cookie", "B站 cookie", "", "默认 data/cookies.json"],
+  ["settings.download_dir", "下载目录", "", "默认 data/downloads"],
+  ["settings.archive_file", "去重存档", "", "默认 data/archive.txt"],
+ ]],
+ ["block", "屏蔽名单", [
+  ["blacklist.uploaders", "UP主屏蔽", "lines", "每行一个, 命中即跳过"],
+  ["blacklist.keywords", "关键词屏蔽", "lines", "每行一个, 命中即跳过"],
+ ]],
+];
+const NOTIFY_KEYS = [
+  ["bark", "Bark (iOS)", "https://api.day.app/你的KEY/  多个用逗号分隔"],
+  ["ntfy", "ntfy", "https://ntfy.sh/你的topic"],
+  ["telegram_token", "Telegram Bot Token", "BotFather 申请"],
+  ["telegram_chat", "Telegram Chat ID", "与 Token 同时填才生效"],
+  ["dingtalk", "钉钉机器人 Webhook", "https://oapi.dingtalk.com/robot/send?access_token=…"],
+  ["xizhi", "息知 (微信)", "https://xizhi.qqoq.net/xxx.send"],
+  ["pushplus", "PushPlus Token", "微信推送 token"],
+];
+const EMAIL_KEYS = [["host", "SMTP 主机", "smtp.qq.com"], ["port", "端口", "465"], ["user", "账号", ""], ["pass", "授权码", ""], ["from", "发件人", ""], ["to", "收件人", "多个用逗号分隔"]];
+function _cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v; }
+function _fieldId(key) { return "cfg-" + key; }
+function settingField(key, label, type, hint) {
+  const id = _fieldId(key), v = _cfgVal(key), H = hint ? `<span class="hint">${esc(hint)}</span>` : "";
+  const wrap = (inner, span) => `<div class="field ${span ? "span2" : ""}"><span class="lab">${label}</span>${inner}${H}</div>`;
+  if (type === "bool")
+    return `<div class="field inline"><div class="tx"><b>${label}</b>${hint ? `<span>${esc(hint)}</span>` : ""}</div>
+      <label class="switch"><input type="checkbox" id="${id}" ${v ? "checked" : ""}><i></i></label></div>`;
+  if (type === "copy")
+    return wrap(`<select id="${id}" class="select"><option value="1" ${v === 1 ? "selected" : ""}>自制（可参加活动）</option>
+      <option value="2" ${v === 2 ? "selected" : ""}>转载（需来源, 不能参加活动）</option></select>`);
+  if (type?.startsWith("sel:")) {
+    const opts = type.slice(4).split("|");
+    if (v && !opts.includes(v)) opts.push(v);      // 配置文件里手写的非预置值不丢
+    return wrap(`<select id="${id}" class="select">${opts.map(o => `<option value="${esc(o)}" ${v === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`);
+  }
+  if (type === "platforms")
+    return wrap(`<div class="plat-pick" id="${id}">${Object.entries(platsInfo).filter(([p]) => p !== "bilibili").map(([p, c]) =>
+      `<label class="check" data-pl="${esc(p)}" title="${c.logged_in === true ? "已登录" : c.logged_in === false ? "未登录" : ""}">
+        <input type="checkbox" class="plat-sel" ${c.enabled ? "checked" : ""}><i class="dot ${c.logged_in === true ? "ok" : c.logged_in === false ? "err" : ""}"></i>${esc(c.name)}</label>`).join("")}</div>`, true);
+  if (type === "dict")
+    return wrap(`<textarea id="${id}" rows="4" class="textarea mono" spellcheck="false">${esc(JSON.stringify(v || {}, null, 1))}</textarea>`, true);
+  if (type === "policy") {
+    const OPTS = ["always", "auto", "subs_only", "never"];
+    return wrap(`<div class="pol-rows" id="${id}">${Object.entries(v || {}).map(([ln, p]) =>
+        `<div class="pr" data-pl="${esc(ln)}"><span class="truncate">${esc(`${lineIcon(ln)} ${ln}`.trim())}</span>
+          <select class="select sm pol-sel">${OPTS.map(o => `<option ${o === p ? "selected" : ""}>${o}</option>`).join("")}</select></div>`).join("")}</div>
+      <div class="row"><input id="${id}-new" class="input sm" style="width:170px" placeholder="新线名 (如 cooking)">
+        <button type="button" class="btn sm" onclick="polAdd('${id}')">${ic("plus", "sm")}加线策略</button></div>`, true);
+  }
+  if (type === "notify") {
+    const n = v || {}, em = (n.email && typeof n.email === "object") ? n.email : {};
+    return `<div class="field span2">${H}</div>` + NOTIFY_KEYS.map(([k, l, ph]) =>
+      `<label class="field"><span class="lab">${l}</span><input id="ntf-${k}" class="input" autocomplete="off" value="${esc(n[k] || "")}" placeholder="${esc(ph)}"></label>`).join("") +
+      `<div class="field span2"><span class="lab">邮件 (SMTP)</span><div class="g2" style="grid-template-columns:repeat(3,minmax(0,1fr))">${EMAIL_KEYS.map(([k, l, ph]) =>
+        `<input id="ntf-email-${k}" class="input" autocomplete="off" ${k === "pass" ? 'type="password"' : ""} value="${esc(em[k] ?? "")}" placeholder="${esc(l + (ph ? " · " + ph : ""))}" title="${esc(l)}">`).join("")}</div>
+        <label class="check" style="margin-top:4px"><input type="checkbox" id="ntf-email-ssl" ${em.ssl === false ? "" : "checked"}>SSL 连接（端口 465）</label></div>
+      <div class="field span2"><div class="row"><button type="button" class="btn" onclick="notifyTest(this)">${ic("bell")}发送测试通知</button>
+        <span class="faint" style="font-size:11.5px">先保存再测试; 测的是已保存的配置</span></div></div>`;
+  }
+  if (type === "lines")
+    return wrap(`<textarea id="${id}" rows="5" class="textarea" placeholder="每行一个">${esc((v || []).join("\n"))}</textarea>`);
+  if (type === "int" || type === "float")
+    return wrap(`<input type="number" id="${id}" min="0" step="${type === "float" ? "any" : "1"}" class="input" value="${esc(v ?? "")}">`);
+  return wrap(`<input type="text" id="${id}" class="input" autocomplete="off" value="${esc(String(type === "csv" ? (v || []).join(",") : (v ?? "")))}">`);
 }
-(async () => { tids = await api("/api/tids");
-  try { platsInfo = await api("/api/platforms"); platsReady = true; } catch(e) {}
-  renderPlatSub();
-  await loadAll(); })();
+async function renderSettingsView() {
+  $("view").innerHTML = `<div class="page"><div class="empty">加载中…</div></div>`;
+  try {
+    await ensurePlats();
+    _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now();
+  } catch (e) { toast(e.message, "err"); return; }
+  if (view !== "settings") return;
+  $("view").innerHTML = `<div class="page"><div class="set">
+    <nav class="set-nav">${SGROUPS.map(([id, t], i) => `<a class="${i ? "" : "on"}" data-sec="${id}" onclick="setJump('${id}')">${t}</a>`).join("")}</nav>
+    <div>${SGROUPS.map(([id, t, items]) => `<section class="card set-sec" id="sec-${id}"><div class="card-h">${t}</div>
+        <div class="card-b">${items.map(f => settingField(...f)).join("")}</div></section>`).join("")}
+      <div class="savebar"><span class="muted" style="font-size:12px">保存即热更新, 新任务立即生效; 写入 config/overrides.json</span><div class="grow"></div>
+        <button class="btn" onclick="renderSettingsView()">放弃修改</button>
+        <button class="btn primary" onclick="saveSettings(this)">${ic("save")}保存设置</button></div>
+    </div></div></div>`;
+}
+function setJump(id) {
+  document.querySelectorAll(".set-nav a").forEach(a => a.classList.toggle("on", a.dataset.sec === id));
+  $("sec-" + id)?.scrollIntoView({behavior: "smooth", block: "start"});
+}
+function polAdd(id) {
+  const inp = $(id + "-new"), ln = (inp.value || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,19}$/.test(ln)) { toast("线名需小写字母/数字/_/-, ≤20 字符", "err"); return; }
+  const box = $(id);
+  if (box.querySelector(`[data-pl="${ln}"]`)) { toast("该线已存在", "err"); return; }
+  const row = document.createElement("div");
+  row.className = "pr"; row.dataset.pl = ln;
+  row.innerHTML = `<span class="truncate">${ln}</span><select class="select sm pol-sel">${["always", "auto", "subs_only", "never"].map(o => `<option ${o === "auto" ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+  box.appendChild(row); inp.value = "";
+}
+async function saveSettings(btn) {
+  const body = {};
+  let bad = "";
+  for (const [, , items] of SGROUPS) for (const [key, label, type] of items) {
+    const [sec, ...rest] = key.split("."), last = rest[rest.length - 1];
+    let v;
+    if (type === "notify") {
+      v = {}; for (const [k] of NOTIFY_KEYS) v[k] = $("ntf-" + k).value.trim();
+      const em = {}; for (const [k] of EMAIL_KEYS) em[k] = $("ntf-email-" + k).value.trim();
+      v.email = em.host ? {...em, port: +em.port || 465, ssl: $("ntf-email-ssl").checked} : {};
+    } else {
+      const el = $(_fieldId(key));
+      if (!el) continue;
+      if (type === "bool") v = el.checked;
+      else if (type === "int" || type === "float") { if (el.value.trim() === "") continue; v = +el.value; }
+      else if (type === "copy") v = +el.value;
+      else if (type === "csv") v = el.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      else if (type === "lines") v = el.value.split("\n").map(s => s.trim()).filter(Boolean);
+      else if (type === "dict") { try { v = JSON.parse(el.value || "{}"); } catch (e) { bad = label; continue; } }
+      else if (type === "policy") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => v[r.dataset.pl] = r.querySelector(".pol-sel").value); }
+      else if (type === "platforms") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => {
+        const p = r.dataset.pl, on = r.querySelector(".plat-sel")?.checked ?? false, old = _cfg?.extra_platforms?.[p];
+        if (on || old) v[p] = {enabled: on, account: old?.account || "main"}; }); }
+      else v = el.value.trim();
+      if (key === "settings.idle_window" && v && !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(v)) { toast("闲时下载窗口格式应为 HH:MM-HH:MM", "err"); return; }
+    }
+    body[sec] = body[sec] || {};
+    if (!rest.length) { body[sec] = v; continue; }   // 顶层字段(extra_platforms)
+    body[sec][last] = v;
+  }
+  if (bad) { toast(`「${bad}」不是合法 JSON, 未保存`, "err"); return; }
+  await act(btn, async () => {
+    const r = await api("/api/settings", "PUT", body);
+    platsReady = false; await ensurePlats();
+    _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now();
+    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 即时生效`, "ok");
+    loadStats();
+  });
+}
+async function notifyTest(btn) {
+  await act(btn, async () => {
+    const {sent} = await api("/api/notify/test", "POST");
+    const ks = Object.entries(sent || {});
+    if (!ks.length) toast("还没有已保存的推送渠道", "err");
+    else toast("测试结果: " + ks.map(([k, n]) => `${k} ${n ? "成功" : "失败"}`).join(" · "), ks.some(([, n]) => !n) ? "err" : "ok");
+  });
+}
+
+/* ═══ 启动 ═══ */
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeDrawer(); return; }
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "");
+  if (e.key === "/" && !typing && $("q")) { e.preventDefault(); $("q").focus(); }
+  if (dwItem && !typing && (e.key === "ArrowLeft" || e.key === "ArrowRight")) dwNav(e.key === "ArrowLeft" ? -1 : 1);
+});
+$("lb").addEventListener("close", () => { const v = $("lbv"); v.pause(); v.removeAttribute("src"); v.load?.(); });
+$("biliModal").addEventListener("close", stopBiliTimer);
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("hashchange", () => route());
+setInterval(pollJobs, 4000);
+setInterval(() => loadStats().catch(() => {}), 30000);
+(async () => {
+  drawTopIcons();
+  route();
+  try { tids = await api("/api/tids"); } catch (e) {}
+  await ensurePlats();
+  try { await loadStats(); } catch (e) { toast("连接后端失败: " + e.message, "err"); }
+  drawLineList();
+  pollJobs();
+})();

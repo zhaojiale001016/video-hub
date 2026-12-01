@@ -23,7 +23,7 @@ Plugins → 实验插件开「Custom plugin indexes」→ Discover → Add index
 dsh plugin --profile <profile> add \
   'zhaojiale001016/video-hub#path:/plugins/dsh-video-hub'
 # 固定版本: 在 #path: 前再加一段 #<tag>, 如
-# 'zhaojiale001016/video-hub#v1.6.0#path:/plugins/dsh-video-hub'
+# 'zhaojiale001016/video-hub#v2.5.9#path:/plugins/dsh-video-hub'
 ```
 
 **③ 本地目录（开发调试）**
@@ -49,6 +49,8 @@ patch 行默认 `api: http://127.0.0.1:8600`；改端口就在 profile 的 `cord
 
 ## 语义红线（agent 友好性）
 
+- `hub_add_source` 的 `kind`: `channel`(默认) / `search` / `douyin`(抖音主页需 f2 + cookie, 单条链接不需要)
 - 已 `published` 的稿件不可改元数据；直接 `hub_publish` 会**只补投失败平台**（已成功平台自动去重）
 - 全部勾选平台成功才自动删文件；部分成功保留文件=补投材料，别轻易 `hub_delete_files`
 - `copyright`: 1=自制 2=转载（转载必须 source_url，禁参加 B站活动）
+- `hub_import` 的稿件 `platform=local` 按原创处理：创作者口吻元数据（无免责声明）、免撞稿预检、默认不配音；处理走独立任务族不排订阅源下载队

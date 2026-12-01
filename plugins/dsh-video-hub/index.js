@@ -166,17 +166,21 @@ const TOOLS = [
   },
   {
     name: 'hub_import',
-    description: '导入本地视频文件进流水线(复制入下载目录, 默认自制版权)。process=true 异步字幕+元数据→ready 返回 job_id; false 只入库停 new',
+    description: '导入本地视频文件进流水线(本地线=原创线: 默认自制版权, 不做撞稿预检, 不加侵权免责声明)。title/desc/tags 给了就原样保留, 没给的由 LLM 补。process=true 异步字幕+元数据→ready 返回 job_id; false 只入库停 new',
     parameters: params({
       path: S('本机视频文件绝对路径'),
       line: S('内容线 slug, 默认 local'),
-      title: S('原标题(可空取文件名)'),
+      title: S('你的标题(给了原样用; 空则取文件名交给 LLM 起)'),
+      desc: S('你的简介(给了原样用; 空则 LLM 写)'),
+      tags: S('你的标签, 逗号分隔(给了原样用)'),
+      subtitle: S('该条字幕策略 always/auto/subs_only/never, 空=跟随内容线'),
       process: B('是否立即处理, 默认 true'),
       cover: S('封面图绝对路径(可空: 自动用视频同目录同名图片, 再没有按内容线封面策略)'),
     }, ['path']),
     execute: (a) => call('POST', '/api/import', {
       body: { path: a.path, line: a.line || 'local', title: a.title || '',
-              process: a.process !== false, cover: a.cover || '' }, timeout: 15000 }),
+              process: a.process !== false, cover: a.cover || '',
+              desc: a.desc || '', tags: a.tags || '', subtitle: a.subtitle || '' }, timeout: 15000 }),
   },
   {
     name: 'hub_skip',
@@ -210,12 +214,12 @@ const TOOLS = [
   },
   {
     name: 'hub_add_source',
-    description: '加订阅源。kind: channel/search; line: 任意小写内容线 slug; subtitle 覆盖线策略(always/auto/subs_only/never)',
+    description: '加订阅源。kind: channel/search/douyin(抖音主页或单条链接); line: 任意小写内容线 slug; subtitle 覆盖线策略(always/auto/subs_only/never)',
     parameters: params({
       name: S('源名'),
       url: S('频道/搜索 URL'),
       line: S('内容线 slug'),
-      kind: S('channel 或 search'),
+      kind: S('channel / search / douyin'),
       tid: I('B站分区号'),
       limit: I('拉取上限'),
       subtitle: S('字幕策略'),

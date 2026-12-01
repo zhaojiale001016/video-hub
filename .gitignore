@@ -26,3 +26,7 @@ bin/biliup
 dist/
 build/
 qrcode.png
+
+# ── 调试产物 ──
+vendor/sau/ks_debug/
+vendor/douyindl/downloads/

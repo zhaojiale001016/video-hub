@@ -277,3 +277,114 @@ def test_publish_manual_line_blocks_without_cover(env, tmp_path):
     with pytest.raises(uploader.PublishError, match="手动"):
         uploader.publish(iid, cfg, db)
     assert db.get(iid)["status"] == "ready" and db.get(iid)["cover_path"] == ""
+
+
+# ---------- 本地原创线: 自带元数据保留 / 不当搬运稿处理 / 清理后可复活 ----------
+
+def test_import_keeps_creator_meta(env, tmp_path):
+    cfg, db = env
+    r = downloader.import_local_file(_vid(tmp_path), cfg, db, line="vlog",
+                                     title="我的标题", desc="我的简介", tags=["a", "#b", ""],
+                                     subtitle="never")
+    it = db.get(r["id"])
+    assert (it["title"], it["description"], it["orig_desc"]) == ("我的标题", "我的简介", "我的简介")
+    assert json.loads(it["tags"]) == ["a", "b"] and it["sub_policy"] == "never"
+    # 处理阶段: 生成器给什么都不覆盖创作者自己写的
+    meta = downloader._keep_own_meta(it, {"title": "LLM标题", "desc": "LLM简介", "tags": ["x"], "tid": 21})
+    assert (meta["title"], meta["desc"], meta["tags"]) == ("我的标题", "我的简介", ["a", "b"])
+    # 没给的字段才用生成结果; 订阅源条目不受影响
+    other = tmp_path / "b.mp4"
+    other.write_bytes(b"other-bytes" * 500)
+    r2 = downloader.import_local_file(str(other), cfg, db)
+    meta2 = downloader._keep_own_meta(db.get(r2["id"]), {"title": "T", "desc": "D", "tags": ["x"], "tid": 21})
+    assert (meta2["title"], meta2["desc"], meta2["tags"]) == ("T", "D", ["x"])
+    feed = {"platform": "youtube", "title": "旧", "description": "旧", "tags": '["旧"]'}
+    assert downloader._keep_own_meta(feed, {"title": "T", "desc": "D", "tags": ["x"], "tid": 1})["title"] == "T"
+
+
+def test_import_bad_subtitle_policy_rejected(env, tmp_path):
+    cfg, db = env
+    with pytest.raises(ValueError):
+        downloader.import_local_file(_vid(tmp_path), cfg, db, subtitle="sometimes")
+    assert db.count_items() == 0
+
+
+def test_reimport_revives_cleaned_item(env, tmp_path):
+    """跳过(文件已删)的本地稿: 同内容再导入 = 原地复活, 而不是被内容指纹永久挡住。"""
+    cfg, db = env
+    v = _vid(tmp_path)
+    r = downloader.import_local_file(v, cfg, db, title="旧标题")
+    Path(db.get(r["id"])["file_path"]).unlink()
+    db.set_status(r["id"], "skipped")
+    r2 = downloader.import_local_file(v, cfg, db, title="新标题")
+    assert r2["ok"] and r2["revived"] and r2["id"] == r["id"]
+    it = db.get(r["id"])
+    assert it["status"] == "new" and it["title"] == "新标题" and Path(it["file_path"]).exists()
+    # 已发布的不复活(防重复发稿)
+    Path(it["file_path"]).unlink()
+    db.set_status(r["id"], "published")
+    r3 = downloader.import_local_file(v, cfg, db)
+    assert not r3["ok"] and r3["id"] == r["id"]
+
+
+def test_import_move_consumes_source(env, tmp_path):
+    cfg, db = env
+    v = _vid(tmp_path)
+    r = downloader.import_local_file(v, cfg, db, move=True)
+    assert r["ok"] and not Path(v).exists() and Path(r["file_path"]).exists()
+
+
+def test_local_item_without_file_gives_clear_error(env):
+    cfg, db = env
+    with pytest.raises(RuntimeError, match="重新导入"):
+        downloader.download_item({"id": 1, "platform": "local", "source_url": "",
+                                  "source_name": "本地导入"}, cfg)
+
+
+def test_original_meta_has_no_repost_framing(monkeypatch):
+    """原创线: 模板不加侵权免责声明/频道前缀; LLM 走原创提示词, 输出里的免责声明也剥掉。"""
+    from pipeline import metagen
+    it = {"platform": "local", "orig_title": "周末露营", "title": "", "orig_desc": "记录一次露营",
+          "tags": '["露营"]', "line": "vlog"}
+    m = metagen.gen_meta(it, {"llm": {"enabled": False}})
+    assert m["title"] == "周末露营" and metagen.DISCLAIMER not in m["desc"] and m["tags"] == ["露营"]
+    seen = {}
+    monkeypatch.setattr(metagen.llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(metagen.llm, "gen_json", lambda cfg, system, user, **k: (
+        seen.update(system=system, user=user) or
+        {"title": "T", "desc": "好看。" + metagen.DISCLAIMER, "tags": ["x"]}))
+    m = metagen.gen_meta(it, {})
+    assert "搬运号" not in seen["system"] and "原创" in seen["system"]
+    assert "免责声明请用" not in seen["user"] and "记录一次露营" in seen["user"]
+    assert m["desc"] == "好看。" and m["tags"] == ["x", "露营"]
+    # 搬运线不变: 仍带免责声明
+    feed = {"platform": "youtube", "orig_title": "x", "line": "vlog"}
+    monkeypatch.setattr(metagen.llm, "is_enabled", lambda cfg: False)
+    assert metagen.DISCLAIMER in metagen.gen_meta(feed, {})["desc"]
+
+
+def test_local_item_subtitle_policy_and_dub_default():
+    from pipeline import subtitle, dubbing
+    cfg = {"subtitles": {"policy": {"vlog": "always"}}, "dub": {"enabled": True}}
+    assert subtitle._policy({"line": "vlog", "sub_policy": "never"}, cfg) == "never"   # 条目级覆盖最优先
+    assert subtitle._policy({"line": "vlog", "sub_policy": ""}, cfg) == "always"
+    # 本地原创带的是创作者原声: 配音缺省不动它, 显式给该线开了才配
+    assert not dubbing.enabled_for({"platform": "local", "line": "vlog"}, cfg)
+    assert dubbing.enabled_for({"platform": "youtube", "line": "vlog"}, cfg)
+    cfg["dub"]["lines"] = {"vlog": True}
+    assert dubbing.enabled_for({"platform": "local", "line": "vlog"}, cfg)
+
+
+def test_chinese_transcript_used_directly(tmp_path, monkeypatch):
+    """原片是中文: 转写稿直接当字幕, 不走 LLM "翻译成中文"。"""
+    from pipeline import subtitle
+    raw = tmp_path / "video.orig.srt"
+    raw.write_text("1\n00:00:01,000 --> 00:00:02,000\n大家好\n", encoding="utf-8")
+    monkeypatch.setattr(subtitle, "_translate_srt",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该翻译")))
+    assert subtitle._zh_from_transcript(str(raw), str(tmp_path / "video.zh.srt"), {}) == str(raw)
+    en = tmp_path / "en.srt"
+    en.write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    monkeypatch.setattr(subtitle, "_translate_srt", lambda *a, **k: True)
+    assert subtitle._zh_from_transcript(str(en), "/z.srt", {}) == "/z.srt"
+    assert subtitle._zh_from_transcript(None, "/z.srt", {}) is None

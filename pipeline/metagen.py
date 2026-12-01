@@ -26,6 +26,23 @@ SYSTEM = """你是短视频多平台搬运号运营，负责把外网优质视�
 - 只输出 JSON，不要解释"""
 
 
+# 本地导入的稿件按「自己的原创」写: 不是搬运口吻, 不加侵权免责声明, 不编造原作者
+SYSTEM_ORIGINAL = """你是创作者本人的运营助手，为创作者自己拍摄/制作的原创视频撰写中文投稿信息(B站/抖音/快手/视频号/小红书等平台通用)。
+根据视频信息输出 JSON：{"title": "...", "desc": "...", "tags": ["..."]}
+要求：
+- 第一人称创作者口吻，不出现"搬运/转载/外网/原作者/侵权"等字样，不加任何免责声明
+- title 含标点总长≤55字，突出看点，不夸大不标题党；创作者已给出标题时在其基础上润色，保留原意和关键词
+- desc 60~200字：一句话内容概括 + 2~3个看点；创作者给了简介要点就围绕要点展开，不编造视频里没有的内容
+- tags 5~8个：内容主题词，每个≤12字，不放人名频道名
+- 只输出 JSON，不要解释"""
+DEFAULT_ORIGINAL_STYLE = "原创短视频通用风格：真实自然，突出内容本身的看点与信息量，口语化"
+
+
+def is_original(item: dict) -> bool:
+    """本地导入线 = 原创线(platform=local)。订阅源来的一律按搬运线处理。"""
+    return (item.get("platform") or "") == "local"
+
+
 def _subtitle_snippet(item: dict, limit: int = 500) -> str:
     p = item.get("subtitle_path")
     if not p:
@@ -63,7 +80,24 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
     src_tags = src.get("tags") or []
     category = src.get("category") or ""
 
-    if llm.is_enabled(cfg):
+    original = is_original(item)
+    if llm.is_enabled(cfg) and original:
+        line_styles = (cfg.get("llm") or {}).get("line_styles") or {}
+        user = (
+            f"内容方向: {line_styles.get(item.get('line', ''), DEFAULT_ORIGINAL_STYLE)}\n"
+            f"创作者给的标题: {item.get('title') or item.get('orig_title', '')}\n"
+            f"创作者给的简介要点: {(item.get('orig_desc') or '')[:600]}\n"
+            f"字幕片段: {_subtitle_snippet(item)}\n"
+            f"创作者给的标签: {', '.join(_own_tags(item))}"
+        )
+        data = llm.gen_json(cfg, SYSTEM_ORIGINAL, user)
+        if data and data.get("title"):
+            return {"title": _clip_title(data["title"]),
+                    "desc": (data.get("desc") or "").replace(DISCLAIMER, "").strip(),
+                    "tags": _clip_tags(data.get("tags"), _own_tags(item)),
+                    "tid": tid}
+        log.warning("item %s llm failed, fallback to template", item.get("id"))
+    elif llm.is_enabled(cfg):
         # 内容线风格: 内置三线 + cfg.llm.line_styles 自定义覆盖 + 中性兜底
         line_styles = {**LINE_STYLE,
                        **((cfg.get("llm") or {}).get("line_styles") or {})}
@@ -89,7 +123,23 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
     return _template_meta(item, src, tid, src_tags, category)
 
 
+def _own_tags(item: dict) -> list:
+    """条目上已有的标签(本地导入时创作者自己给的), 库里是 JSON 串。"""
+    t = item.get("tags") or []
+    if isinstance(t, str):
+        try:
+            import json
+            t = json.loads(t or "[]")
+        except ValueError:
+            t = []
+    return [str(x) for x in t if str(x).strip()]
+
+
 def _template_meta(item: dict, src: dict, tid: int, src_tags: list, category: str) -> dict:
+    if is_original(item):               # 原创稿: 不加前缀、不加侵权免责声明
+        title = item.get("title") or item.get("orig_title") or "未命名"
+        return {"title": _clip_title(title), "desc": item.get("orig_desc") or title,
+                "tags": _clip_tags(_own_tags(item), src_tags), "tid": tid}
     title = item.get("orig_title") or "未命名"
     uploader = item.get("uploader") or ""
     prefix = f"【{category or uploader}】" if (category or uploader) else ""
