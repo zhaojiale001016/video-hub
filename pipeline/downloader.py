@@ -67,7 +67,9 @@ def _blocked(e: dict, cfg: dict, src: dict) -> str | None:
 
 def poll_source(src: dict, cfg: dict, db: DB) -> dict:
     """拉取一个订阅源的最新条目，新视频入库。返回统计。"""
-    from . import douyin_src
+    from . import douyin_src, rss_src
+    if rss_src.is_rss_source(src):
+        return rss_src.poll(src, cfg, db)             # RSS/Atom 源走 feed 解析链
     if (src.get("kind") == "douyin" or src.get("type") == "douyin"
             or douyin_src.is_douyin_url(src.get("url") or "")):
         return douyin_src.poll(src, cfg, db)          # 抖音源走专用解析链
@@ -712,6 +714,8 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             cur = db.get(item["id"])            # 重取: 字幕步骤可能改了file_path/subtitle_path
             meta = _keep_own_meta(cur, gen(cur, cfg, db))
             db.set_meta(item["id"], meta["title"], meta["desc"], meta["tags"], meta["tid"])
+            from . import assets
+            assets.refresh_item_asset(db, cfg, item["id"])
             db.set_status(item["id"], "ready")
             msg = f"#{item['id']} 完成 → {meta['title'][:45]}"
             results.append({"id": item["id"], "ok": True, "title": meta["title"]})
@@ -910,5 +914,10 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
     files.update(build_covers(str(dst), it, cfg, item_dir,
                               src_cover=src_cover, as_is=bool(src_cover)))
     db.update(item_id, **files)
+    try:
+        from . import assets
+        assets.refresh_item_asset(db, cfg, item_id)
+    except Exception:
+        pass
     return {"ok": True, "id": item_id, "file_path": str(dst), "revived": revived,
             "cover": ("own" if src_cover else "auto") if files.get("cover_path") else "none"}

@@ -7,6 +7,7 @@
   任意 --(人工跳过)--> skipped
 """
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -66,6 +67,28 @@ MIGRATIONS = [
     """ALTER TABLE items ADD COLUMN sub_policy TEXT DEFAULT '';""",
     # v5: 条目级配音策略覆盖——''跟随内容线 / on 强制配音 / off 不配音
     """ALTER TABLE items ADD COLUMN dub_policy TEXT DEFAULT '';""",
+    # v6: 内容资产库/AI剪辑/运营闭环底座——媒体信息+QA+分平台文案+剪辑子资产+指标快照+全文索引
+    """ALTER TABLE items ADD COLUMN media_info TEXT DEFAULT '';
+       ALTER TABLE items ADD COLUMN qa_report TEXT DEFAULT '';
+       ALTER TABLE items ADD COLUMN platform_meta TEXT DEFAULT '';
+       ALTER TABLE items ADD COLUMN subtitle_text TEXT DEFAULT '';
+       CREATE TABLE IF NOT EXISTS clips (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         parent_id INTEGER NOT NULL,
+         title TEXT DEFAULT '', start_sec REAL DEFAULT 0, end_sec REAL DEFAULT 0,
+         aspect TEXT DEFAULT '9:16', status TEXT DEFAULT 'rendered',
+         file_path TEXT DEFAULT '', cover_path TEXT DEFAULT '',
+         plan_json TEXT DEFAULT '', qa_json TEXT DEFAULT '',
+         created_at INTEGER, updated_at INTEGER);
+       CREATE INDEX IF NOT EXISTS idx_clips_parent ON clips(parent_id);
+       CREATE TABLE IF NOT EXISTS post_metrics (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         item_id INTEGER NOT NULL, platform TEXT NOT NULL,
+         metrics TEXT DEFAULT '{}', ts INTEGER);
+       CREATE INDEX IF NOT EXISTS idx_metrics_item ON post_metrics(item_id, platform, ts);
+       CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+         title, orig_title, description, tags, uploader, subtitle_text,
+         item_id UNINDEXED, tokenize='trigram');""",
 ]
 
 
@@ -180,6 +203,149 @@ class DB:
         return [dict(r) for r in self.conn.execute(
             "SELECT platform, ok, msg, cover, ts FROM pub_attempts WHERE item_id=? "
             "ORDER BY id DESC LIMIT ?", (item_id, limit)).fetchall()]
+
+
+    # ── v3 内容资产/剪辑/运营数据 ──
+    def insert_clip(self, parent_id: int, **fields) -> int:
+        now = _now()
+        cols = {"parent_id": parent_id, "title": "", "start_sec": 0, "end_sec": 0,
+                "aspect": "9:16", "status": "rendered", "file_path": "", "cover_path": "",
+                "plan_json": "", "qa_json": "", **fields}
+        keys = list(cols)
+        with self._lock:
+            cur = self.conn.execute(
+                f"INSERT INTO clips ({','.join(keys)},created_at,updated_at) "
+                f"VALUES ({','.join('?' * len(keys))},?,?)",
+                (*[cols[k] for k in keys], now, now))
+            self.conn.commit()
+            return cur.lastrowid
+
+    def update_clip(self, clip_id: int, **fields):
+        fields["updated_at"] = _now()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self._lock:
+            self.conn.execute(f"UPDATE clips SET {cols} WHERE id=?", (*fields.values(), clip_id))
+            self.conn.commit()
+
+    def get_clip(self, clip_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
+        return dict(row) if row else None
+
+    def clips_for_item(self, item_id: int, limit: int = 100) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM clips WHERE parent_id=? ORDER BY id DESC LIMIT ?",
+            (item_id, limit)).fetchall()]
+
+    def add_metric(self, item_id: int, platform: str, metrics: dict, ts: int | None = None):
+        """发布效果快照。只存纯数字/字符串字典, 历史保留用于趋势。"""
+        clean = {str(k): v for k, v in (metrics or {}).items()
+                 if isinstance(v, (int, float, str)) and k != "t"}
+        if not clean:
+            return
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO post_metrics (item_id, platform, metrics, ts) VALUES (?,?,?,?)",
+                (item_id, platform, json.dumps(clean, ensure_ascii=False), ts or _now()))
+            self.conn.commit()
+
+    def metrics_for_item(self, item_id: int, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM post_metrics WHERE item_id=? ORDER BY ts DESC, id DESC LIMIT ?",
+            (item_id, limit)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try: d["metrics"] = json.loads(d.get("metrics") or "{}")
+            except Exception: d["metrics"] = {}
+            out.append(d)
+        return out
+
+    def latest_metrics(self, limit: int = 1000) -> list[dict]:
+        """每 item+platform 最新一条快照, 供运营聚合。"""
+        rows = self.conn.execute(
+            """SELECT m.* FROM post_metrics m
+               JOIN (SELECT item_id, platform, MAX(ts) mt FROM post_metrics
+                     GROUP BY item_id, platform) x
+                 ON x.item_id=m.item_id AND x.platform=m.platform AND x.mt=m.ts
+               ORDER BY m.ts DESC LIMIT ?""", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try: d["metrics"] = json.loads(d.get("metrics") or "{}")
+            except Exception: d["metrics"] = {}
+            out.append(d)
+        return out
+
+    def reindex_item(self, item: dict, subtitle_text: str = ""):
+        """重建单条全文索引。trigram 对中文子串比默认 unicode61 更适合。"""
+        def _tags(v):
+            if isinstance(v, list): return " ".join(map(str, v))
+            try: return " ".join(map(str, json.loads(v or "[]")))
+            except Exception: return str(v or "")
+        with self._lock:
+            self.conn.execute("DELETE FROM items_fts WHERE item_id=?", (item["id"],))
+            self.conn.execute(
+                "INSERT INTO items_fts (item_id,title,orig_title,description,tags,uploader,subtitle_text)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (item["id"], item.get("title") or "", item.get("orig_title") or "",
+                 (item.get("description") or item.get("orig_desc") or ""), _tags(item.get("tags")),
+                 item.get("uploader") or "", subtitle_text or ""))
+            self.conn.execute("UPDATE items SET subtitle_text=? WHERE id=?", (subtitle_text or "", item["id"]))
+            self.conn.commit()
+
+    @staticmethod
+    def _fts_match(q: str) -> str:
+        # 词组用 OR 连接; 双引号转义, 防 MATCH 语法注入。空则永远不匹配。
+        parts = [x for x in re.split(r"\s+", (q or "").strip()) if x]
+        if not parts:
+            return '""'
+        return " OR ".join('"' + x.replace('"', '""') + '"' for x in parts[:8])
+
+    def search_item_ids(self, q: str, limit: int = 200) -> list[int]:
+        """全文索引搜 item id; 索引空/查询太短/FTS异常时回退 LIKE。"""
+        kw = (q or "").strip()
+        if not kw:
+            return []
+        ids: list[int] = []
+        try:
+            rows = self.conn.execute(
+                "SELECT item_id FROM items_fts WHERE items_fts MATCH ? LIMIT ?",
+                (self._fts_match(kw), limit)).fetchall()
+            ids = [int(r["item_id"]) for r in rows]
+        except sqlite3.Error:
+            ids = []
+        if ids:
+            return ids
+        like = "%" + kw.replace("%", "") + "%"
+        rows = self.conn.execute(
+            """SELECT id, subtitle_path FROM items WHERE title LIKE ? OR orig_title LIKE ?
+               OR orig_desc LIKE ? OR uploader LIKE ? OR tags LIKE ? OR subtitle_text LIKE ?
+               ORDER BY id DESC LIMIT ?""",
+            (like, like, like, like, like, like, limit)).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        # 两字中文查询达不到 trigram 最小长度; LIKE 再扫一遍字幕文件(本地小规模可承受)。
+        try:
+            rows = self.conn.execute(
+                "SELECT id, subtitle_path FROM items WHERE subtitle_path != '' ORDER BY id DESC LIMIT 500").fetchall()
+            for r in rows:
+                if int(r["id"]) in ids or len(ids) >= limit:
+                    continue
+                try:
+                    if kw in Path(r["subtitle_path"]).read_text(encoding="utf-8", errors="replace"):
+                        ids.append(int(r["id"]))
+                except Exception:
+                    pass
+        except sqlite3.Error:
+            pass
+        return ids[:limit]
+
+    def scheduled_items(self, start: int = 0, end: int = 0, limit: int = 500) -> list[dict]:
+        """发布日历: 定时稿(dtime)与已发布稿按时间归并。"""
+        end = end or (start + 31 * 86400)
+        return [dict(r) for r in self.conn.execute(
+            """SELECT * FROM items WHERE (dtime BETWEEN ? AND ?) OR (published_at BETWEEN ? AND ?)
+               ORDER BY COALESCE(NULLIF(dtime,0), published_at, updated_at) ASC LIMIT ?""",
+            (start, end, start, end, limit)).fetchall()]
 
     def backup(self, dst: str):
         """在线一致性快照(sqlite backup API)——直接拷文件可能拷到写了一半的页。"""

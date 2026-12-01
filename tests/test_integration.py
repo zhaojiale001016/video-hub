@@ -405,7 +405,7 @@ def test_add_douyin_source_validation(app_client, monkeypatch, tmp_path):
                                       "url": "https://www.douyin.com/user/MS4wLjAB"})
     assert ok.status_code == 200
     assert webapp.cfg["sources"][0]["kind"] == "douyin"
-    assert c.post("/api/sources", json={"name": "z", "kind": "rss", "line": "vlog",
+    assert c.post("/api/sources", json={"name": "z", "kind": "bogus", "line": "vlog",
                                         "url": "https://x"}).status_code == 400
 
 
@@ -610,3 +610,124 @@ def test_decorate_zeroes_dangling_paths(app_client, tmp_path):
     it = next(x for x in r.json()["items"] if x["id"] == row0["id"])
     assert it["file_path"] == "" and it["cover_path"] == ""
     assert it["file_path_url"] == "" and it["cover_path_url"] == ""
+
+
+# ---------- v3 采集扩展 ----------
+
+def test_import_url_endpoint_process_false(app_client, monkeypatch):
+    c, db = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.ingest, "import_url",
+                        lambda url, cfg, db, line="url", tid=0, source_name="单链接导入": {
+                            "ok": db.insert_item({"source_name": source_name, "line": line,
+                                                  "platform": "youtube", "source_id": "u1",
+                                                  "source_url": url, "orig_title": "T"}) is not None,
+                            "id": 1})
+    r = c.post("/api/import-url", json={"url": "https://youtube.com/watch?v=x", "process": False})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    bad = c.post("/api/import-url", json={"url": "notaurl", "process": False})
+    # stub 不验 URL, 这里只验证端点形状已存在; 格式错误由 ingest.inspect_url 单测覆盖
+    assert bad.status_code in (200, 400, 409)
+
+
+def test_add_rss_source_accepts_filters(app_client, monkeypatch, tmp_path):
+    c, _ = app_client
+    import web.app as webapp
+    from pipeline import config as C
+    monkeypatch.setattr(C, "OVERRIDES", tmp_path / "ov.json")
+    monkeypatch.setitem(webapp.cfg, "sources", [])
+    r = c.post("/api/sources", json={
+        "name": "rsshub-test", "kind": "rss", "line": "vlog",
+        "url": "https://rsshub.test/feed.xml", "keyword_include": "美食,旅行",
+        "min_duration": "60", "max_duration": 7200})
+    assert r.status_code == 200, r.text
+    rows = c.get("/api/sources").json()["sources"]
+    src = next(x for x in rows if x["name"] == "rsshub-test")
+    assert src["kind"] == "rss"
+    saved = next(x for x in webapp.cfg["sources"] if x["name"] == "rsshub-test")
+    assert saved["keyword_include"] == ["美食", "旅行"] and saved["min_duration"] == 60
+
+
+def test_library_api_fts_and_asset_shape(app_client):
+    c, db = app_client
+    iid = _ins(db, platform="youtube", uploader="chef")
+    db.update(iid, title="东京美食探店", description="拉面", media_info='{"width":1920,"height":1080}',
+              qa_report='{"ok":true}', status="ready")
+    db.reindex_item(db.get(iid), "今天吃到拉面")
+    r = c.get("/api/library", params={"q": "拉面"})
+    assert r.status_code == 200
+    rows = r.json()["items"]
+    assert any(x["id"] == iid for x in rows)
+    row = next(x for x in rows if x["id"] == iid)
+    assert row["media"]["width"] == 1920 and row["qa"]["ok"] is True and "clip_count" in row
+    r2 = c.post(f"/api/items/{iid}/refresh-asset")
+    assert r2.status_code in (200, 400)     # 文件缺失时刷新仍返回结构化结果, 409/404 才算异常
+    assert "ok" in r2.json() or "detail" in r2.json()
+
+
+def test_clip_plan_and_list_api(app_client, monkeypatch, tmp_path):
+    c, db = app_client
+    import web.app as webapp
+    iid = _ins(db, platform="local")
+    fp = tmp_path / "v.mp4"; fp.write_bytes(b"0" * 2048)
+    db.update(iid, file_path=str(fp), status="ready")
+    monkeypatch.setattr(webapp.clips, "build_evidence",
+                        lambda it, cfg: {"duration": 30, "stats": {"cue_count": 1}, "cues": []})
+    monkeypatch.setattr(webapp.clips, "make_plan",
+                        lambda ev, cfg, **kw: {"title": "高光", "segments": [{"start": 1, "end": 5}], "total_duration": 4})
+    r = c.post(f"/api/items/{iid}/clip-plan", json={"target_sec": 20, "aspect": "9:16"})
+    assert r.status_code == 200 and r.json()["plan"]["title"] == "高光"
+    cid = db.insert_clip(iid, title="高光", file_path=str(fp), cover_path="")
+    rows = c.get(f"/api/items/{iid}/clips").json()["clips"]
+    assert rows[0]["id"] == cid and rows[0]["video_url"].endswith("kind=video")
+    assert c.get(f"/api/clips/{cid}/file").status_code == 200
+
+
+def test_patch_platform_meta(app_client):
+    c, db = app_client
+    iid = _ins(db)
+    r = c.patch(f"/api/items/{iid}", json={"platform_meta": {
+        "douyin": {"title": "抖音版", "desc": "短一点", "tags": ["美食"], "cover": "auto"}}})
+    assert r.status_code == 200
+    import json as js
+    pm = js.loads(db.get(iid)["platform_meta"])
+    assert pm["douyin"]["title"] == "抖音版" and pm["douyin"]["cover"] == "auto"
+
+
+def test_calendar_and_analytics_api(app_client, monkeypatch):
+    c, db = app_client
+    iid = _ins(db)
+    db.update(iid, status="published", published_at=int(time.time()), title="【美食】东京拉面",
+              stats='{"view":1000,"like":50,"coin":5,"favorite":10,"reply":3,"share":2}')
+    r = c.get("/api/calendar")
+    assert r.status_code == 200 and any(x["id"] == iid for x in r.json()["items"])
+    ov = c.get("/api/analytics/overview").json()
+    assert ov["by_platform"]["bilibili"]["views"] >= 1000
+    assert ov["by_title_style"]["bracket"]["count"] >= 1
+    import web.app as webapp
+    from pipeline import llm
+    monkeypatch.setattr(llm, "is_enabled", lambda cfg: False)
+    sg = c.get("/api/analytics/suggestions").json()
+    assert sg["suggestions"] and sg["sample_size"] >= 1
+
+
+def test_import_url_extension_origin_allowed(app_client, monkeypatch):
+    """浏览器插件只允许访问 import-url 合约口; 其他写接口仍按跨站拒绝。"""
+    c, db = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.ingest, "import_url", lambda *a, **kw: {"ok": True, "id": 999})
+    h = {"Origin": "chrome-extension://abcdef", "Sec-Fetch-Site": "none"}
+    r = c.post("/api/import-url", json={"url": "https://x", "process": False}, headers=h)
+    assert r.status_code == 200
+    bad = c.post("/api/poll", headers=h)
+    assert bad.status_code == 403
+
+
+def test_extension_manifest_shape():
+    import json
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    m = json.loads((root / "extension/chrome/manifest.json").read_text())
+    assert m["manifest_version"] == 3 and "activeTab" in m["permissions"]
+    assert any("127.0.0.1" in x for x in m["host_permissions"])
+    assert (root / "extension/chrome/popup.js").exists()

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pipeline import config as C
-from pipeline import downloader, uploader, metagen, multipub, progress
+from pipeline import downloader, uploader, metagen, multipub, progress, ingest, clips
 from pipeline.db import DB
 
 logging.basicConfig(level=logging.INFO)
@@ -71,6 +71,9 @@ async def _origin_guard(request: Request, call_next):
             # 同源, 或来源本身就是本机回环(经本机反向代理/IDE 预览访问时 Host 被
             # 改写成上游地址, 与浏览器 Origin 的端口对不上——但仍是本机页面)
             trusted = netloc == host.lower() or _hostname(netloc) in _LOCAL_HOSTS - {"testserver"}
+            # 浏览器采集插件只放行单链接采集合约口; 其余控制台写接口仍不接受扩展跨域
+            if not trusted and request.url.path == "/api/import-url" and                     (origin.startswith("chrome-extension://") or origin.startswith("moz-extension://")):
+                trusted = True
         else:
             trusted = request.headers.get("sec-fetch-site") != "cross-site"
         if not trusted:
@@ -475,6 +478,76 @@ def items(status: str | None = None, line: str | None = None,
     return {"items": rows, "total": total}
 
 
+def _parse_json_field(v, default):
+    try:
+        return json.loads(v or "") or default
+    except Exception:
+        return default
+
+
+def _asset_view(r: dict) -> dict:
+    """素材库行: 媒体信息/QA/剪辑计数/全文片段都挂在一个 asset 下。"""
+    x = dict(r)
+    x["media"] = _parse_json_field(r.get("media_info"), {})
+    x["qa"] = _parse_json_field(r.get("qa_report"), {})
+    clips = db.clips_for_item(r["id"], limit=200)
+    x["clip_count"] = len(clips)
+    x["clips_ready"] = sum(1 for c in clips if c.get("file_path") and Path(c["file_path"]).exists())
+    return x
+
+
+@app.get("/api/library")
+def library(q: str | None = None, line: str | None = None, platform: str | None = None,
+            status: str | None = None, origin: str | None = None,
+            limit: int = 60, offset: int = 0):
+    """内容资产库: 全文检索(标题/简介/标签/UP主/字幕)+资产维度筛选。"""
+    limit = min(max(1, limit), 200)
+    q = (q or "").strip()
+    if q:
+        ids = db.search_item_ids(q, limit=500)
+        rows = [it for i in ids if (it := db.get(i))]
+        def ok(r):
+            if line and r.get("line") != line: return False
+            if platform and r.get("platform") != platform: return False
+            if status and r.get("status") not in status.split(","): return False
+            if origin == "local" and r.get("platform") != "local": return False
+            if origin == "feed" and r.get("platform") == "local": return False
+            return True
+        rows = [r for r in rows if ok(r)]
+        total = len(rows)
+        rows = rows[offset:offset + limit]
+    else:
+        rows = db.list_items(status=status, line=line, limit=limit, offset=offset, origin=origin or None)
+        total = db.count_items(status=status, line=line, origin=origin or None)
+        if platform:
+            rows = [r for r in rows if r.get("platform") == platform]
+            total = len(rows)          # 平台过滤多为小库视图; 精确总量交给前端分页上限即可
+    rows = [_asset_view(_decorate(r)) for r in rows]
+    return {"items": rows, "total": total, "fts": bool(q)}
+
+
+@app.post("/api/items/{item_id}/refresh-asset")
+def refresh_asset(item_id: int):
+    """重新探测媒体信息+QA+全文索引(导入外部改动/历史数据补建索引用)。"""
+    it = db.get(item_id)
+    if not it:
+        raise HTTPException(404, "条目不存在")
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目正在处理中")
+    from pipeline import assets
+    return assets.refresh_item_asset(db, cfg, item_id)
+
+
+@app.get("/api/items/{item_id}")
+def get_item(item_id: int):
+    it = db.get(item_id)
+    if not it:
+        raise HTTPException(404, "条目不存在")
+    x = _asset_view(_decorate(it))
+    x["platform_meta_parsed"] = _parse_json_field(it.get("platform_meta"), {})
+    return x
+
+
 @app.get("/api/items/{item_id}/file")
 def item_file(item_id: int, kind: str = "video"):
     """条目文件流(file_path/cover_path)——download_dir 不在 data/ 下时也能预览。"""
@@ -500,6 +573,7 @@ class ItemPatch(BaseModel):
     dtime: int | None = None
     sub_policy: str | None = None        # ''跟随线 / always / auto / subs_only / never
     dub_policy: str | None = None        # ''跟随线 / on 强制配音 / off 不配音
+    platform_meta: dict | None = None     # 分平台标题/简介/标签/封面/定时版本
 
 
 @app.patch("/api/items/{item_id}")
@@ -542,6 +616,12 @@ def patch_item(item_id: int, p: ItemPatch):
         if p.dub_policy not in ("", "on", "off"):
             raise HTTPException(400, "dub_policy 须为 ''/on/off")
         fields["dub_policy"] = p.dub_policy
+    if p.platform_meta is not None:
+        from pipeline import pmeta
+        cleaned = pmeta.clean(p.platform_meta)
+        if len(json.dumps(cleaned, ensure_ascii=False)) > 12000:
+            raise HTTPException(400, "platform_meta 过大(≤12KB)")
+        fields["platform_meta"] = json.dumps(cleaned, ensure_ascii=False)
     db.update(item_id, **fields)
     return {"ok": True}
 
@@ -728,6 +808,103 @@ def delete_files(item_id: int):
     return {"ok": True}
 
 
+# ---------------- AI 二创剪辑工坊 ----------------
+
+class ClipRequest(BaseModel):
+    target_sec: int = 60
+    aspect: str = "9:16"
+    title: str = ""
+    segments: list[dict] | None = None
+
+
+def _clip_base(item_id: int) -> dict:
+    it = db.get(item_id)
+    if not it:
+        raise HTTPException(404, "条目不存在")
+    if not (it.get("file_path") and Path(it["file_path"]).is_file()):
+        raise HTTPException(400, "源视频文件不存在(可能已清理)")
+    return it
+
+
+@app.post("/api/items/{item_id}/evidence")
+def clip_evidence(item_id: int):
+    """生成证据包(字幕/场景/静音/密度), 供前端预览和 LLM 选段。"""
+    it = _clip_base(item_id)
+    try:
+        return clips.build_evidence(it, cfg)
+    except Exception as e:
+        raise HTTPException(400, str(e)[:300])
+
+
+@app.post("/api/items/{item_id}/clip-plan")
+def clip_plan(item_id: int, body: ClipRequest):
+    """只生成/校验剪辑计划不渲染——人工确认时间线后再点生成。"""
+    it = _clip_base(item_id)
+    try:
+        ev = clips.build_evidence(it, cfg)
+        plan = clips.make_plan(ev, cfg, target_sec=max(5, min(600, body.target_sec)),
+                               manual_segments=body.segments, title=body.title)
+        return {"plan": plan, "evidence_stats": ev.get("stats"), "duration": ev.get("duration")}
+    except Exception as e:
+        raise HTTPException(400, str(e)[:300])
+
+
+@app.post("/api/items/{item_id}/clips")
+def create_clip(item_id: int, body: ClipRequest):
+    """后台渲染一条高光/手动剪辑。LLM 只选段, ffmpeg 命令本地确定性生成。"""
+    _clip_base(item_id)
+    if body.aspect not in clips.ASPECTS:
+        raise HTTPException(400, "aspect 须为 " + "/".join(clips.ASPECTS))
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目正在处理中")
+    target = max(5, min(600, int(body.target_sec or 60)))
+    jid = _run_or_409(f"clip:{item_id}", lambda: clips.create_clip(
+        db, cfg, item_id, target_sec=target, aspect=body.aspect,
+        title=body.title, manual_segments=body.segments))
+    return {"job_id": jid}
+
+
+@app.get("/api/items/{item_id}/clips")
+def list_clips(item_id: int):
+    if not db.get(item_id):
+        raise HTTPException(404, "条目不存在")
+    rows = []
+    for c in db.clips_for_item(item_id, limit=200):
+        x = dict(c)
+        x["plan"] = _parse_json_field(c.get("plan_json"), {})
+        x["qa"] = _parse_json_field(c.get("qa_json"), {})
+        x["video_url"] = f"/api/clips/{c['id']}/file?kind=video"
+        x["cover_url"] = f"/api/clips/{c['id']}/file?kind=cover"
+        rows.append(x)
+    return {"clips": rows}
+
+
+@app.get("/api/clips/{clip_id}/file")
+def clip_file(clip_id: int, kind: str = "video"):
+    c = db.get_clip(clip_id)
+    if not c:
+        raise HTTPException(404, "clip 不存在")
+    p = c.get("cover_path") if kind == "cover" else c.get("file_path")
+    if not p or not Path(p).is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(p)
+
+
+@app.post("/api/clips/{clip_id}/publish-item")
+def clip_publish_item(clip_id: int, process: bool = True):
+    """把 clip 转为正常发布条目: 复制进独立任务目录, 接字幕/元数据/审核/12平台投递。"""
+    try:
+        iid = clips.clip_to_item(db, cfg, clip_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not iid:
+        raise HTTPException(409, "该 clip 已转换过")
+    it = db.get(iid) or {}
+    if process and it.get("status") in ("new", "downloaded"):
+        return {"ok": True, "item_id": iid, "job_id": _process_imported(iid)}
+    return {"ok": True, "item_id": iid}
+
+
 @app.post("/api/items/{item_id}/publish")
 def publish(item_id: int, force: bool = False, dtime: int = 0):
     if dtime:
@@ -791,6 +968,36 @@ def download_one(item_id: int):
                       cfg, db, item_ids=[item_id], ignore_cap=True,
                       progress=lambda m: _job_log(f"download:{item_id}", m)))
     return {"job_id": jid}
+
+
+class UrlImport(BaseModel):
+    url: str
+    line: str = "url"
+    tid: int = 0
+    process: bool = True
+
+
+@app.post("/api/import-url")
+def import_url(body: UrlImport):
+    """粘贴任意 yt-dlp 支持链接入队; process=true 时立即走下载+字幕+元数据链。"""
+    line = (body.line or "url").strip() or "url"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", line):
+        raise HTTPException(400, "line 须为小写字母/数字/_/-, ≤20字符")
+    try:
+        r = ingest.import_url(body.url, cfg, db, line=line, tid=body.tid or 0)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"链接解析失败: {e}")
+    if not r.get("ok"):
+        raise HTTPException(409, r.get("error") or "链接已存在")
+    if not body.process:
+        return r
+    jid = _run_or_409(f"download:{r['id']}",
+                      lambda: downloader.process_new_items(
+                          cfg, db, item_ids=[r["id"]], ignore_cap=True,
+                          progress=lambda m: _job_log(f"download:{r['id']}", m)))
+    return {**r, "job_id": jid}
 
 
 @app.post("/api/import")
@@ -993,6 +1200,138 @@ def verify(max_age: int = 0):
     return {"results": uploader.verify_published(cfg, db, max_age=max_age)}
 
 
+
+# ---------------- 发布运营闭环: 日历/数据回流/选题建议 ----------------
+
+@app.get("/api/calendar")
+def publish_calendar(start: int = 0, end: int = 0):
+    """发布日历/队列: 定时稿(dtime)与已发布稿按时间归并, 前端做周视图/列表。"""
+    now = int(time.time())
+    start = start or now - 3 * 86400
+    end = end or start + 21 * 86400
+    rows = []
+    for it in db.scheduled_items(start, end, limit=800):
+        x = _decorate(it)
+        x["extra_pub"] = _parse_json_field(it.get("extra_pub"), {})
+        x["when"] = it.get("dtime") or it.get("published_at") or it.get("updated_at")
+        rows.append(x)
+    return {"items": rows, "start": start, "end": end}
+
+
+def _metric_num(m: dict, *keys) -> float:
+    for k in keys:
+        try:
+            return float(m.get(k) or 0)
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
+def _title_style(title: str) -> str:
+    if re.search(r"[【\[]", title or ""):
+        return "bracket"
+    if re.search(r"[?？!！]", title or ""):
+        return "question"
+    if re.search(r"\d", title or ""):
+        return "numeric"
+    return "plain"
+
+
+def analytics_rows() -> list[dict]:
+    """每 item+platform 最新指标; 无 post_metrics 历史时兼容 items.stats 旧字段。"""
+    latest = {(m["item_id"], m["platform"]): m["metrics"] for m in db.latest_metrics(5000)}
+    rows = []
+    for it in db.list_items(status="published", limit=5000):
+        pairs = [(p, m) for (iid, p), m in latest.items() if iid == it["id"]]
+        if not pairs and it.get("stats"):
+            legacy = _parse_json_field(it.get("stats"), {})
+            if legacy:
+                pairs = [("bilibili", legacy)]
+        for pid, m in pairs:
+            view = _metric_num(m, "view", "views", "play")
+            like = _metric_num(m, "like", "likes")
+            engage = like + _metric_num(m, "coin") + _metric_num(m, "favorite", "collect") + \
+                _metric_num(m, "reply", "comment") + _metric_num(m, "share")
+            rows.append({"id": it["id"], "platform": pid, "line": it.get("line") or "",
+                         "title": it.get("title") or it.get("orig_title") or "",
+                         "title_style": _title_style(it.get("title") or ""),
+                         "cover_style": "hook" if it.get("cover_text") else "plain",
+                         "view": view, "like": like, "engage": engage,
+                         "er": round(engage / view, 5) if view else 0,
+                         "metrics": m, "published_at": it.get("published_at") or 0})
+    return rows
+
+
+def _agg(rows: list[dict], key: str) -> dict:
+    out = {}
+    for r in rows:
+        k = r.get(key) or "unknown"
+        a = out.setdefault(k, {"count": 0, "views": 0, "likes": 0, "engage": 0, "er_sum": 0.0})
+        a["count"] += 1; a["views"] += int(r["view"]); a["likes"] += int(r["like"])
+        a["engage"] += int(r["engage"]); a["er_sum"] += float(r["er"])
+    for a in out.values():
+        a["avg_view"] = round(a["views"] / max(1, a["count"]), 1)
+        a["avg_er"] = round(a["er_sum"] / max(1, a["count"]), 5)
+        a.pop("er_sum", None)
+    return dict(sorted(out.items(), key=lambda kv: kv[1]["views"], reverse=True))
+
+
+@app.get("/api/analytics/overview")
+def analytics_overview():
+    """运营总览: 平台/内容线/标题风格/封面风格表现对比 + top 稿件。"""
+    rows = analytics_rows()
+    top = sorted(rows, key=lambda r: (r["view"], r["er"]), reverse=True)[:30]
+    return {"rows": rows[:500], "top": top,
+            "by_platform": _agg(rows, "platform"), "by_line": _agg(rows, "line"),
+            "by_title_style": _agg(rows, "title_style"), "by_cover_style": _agg(rows, "cover_style")}
+
+
+_SUGGEST_CACHE: dict = {}
+
+SUGGEST_SCHEMA = {"type": "object", "properties": {
+    "suggestions": {"type": "array", "items": {"type": "string"}, "description": "5条可执行建议"}},
+    "required": ["suggestions"]}
+
+
+@app.get("/api/analytics/suggestions")
+def analytics_suggestions():
+    """基于已回流数据生成下周选题/标题/封面建议; LLM 不可用则规则兜底。"""
+    rows = analytics_rows()
+    cache_key = (len(rows), int(sum(r["view"] for r in rows)), int(sum(r["like"] for r in rows)))
+    hit = _SUGGEST_CACHE.get(cache_key)
+    if hit and time.time() - hit["t"] < 6 * 3600:
+        return hit["payload"] | {"cached": True}
+    aggs = {"by_platform": _agg(rows, "platform"), "by_line": _agg(rows, "line"),
+            "by_title_style": _agg(rows, "title_style"), "by_cover_style": _agg(rows, "cover_style"),
+            "top": sorted(rows, key=lambda r: r["view"], reverse=True)[:10]}
+    fallback = []
+    if aggs["by_line"]:
+        best = next(iter(aggs["by_line"]))
+        fallback.append(f"优先加做「{best}」内容线：当前总播放和均值领先")
+    if aggs["by_title_style"]:
+        ts = next(iter(aggs["by_title_style"]))
+        label = {"bracket": "【看点】前缀式", "question": "疑问/冲突式", "numeric": "数字化", "plain": "自然陈述式"}.get(ts, ts)
+        fallback.append(f"标题优先沿用表现最好的 {label} 结构, 同时每线保留1条对照组")
+    if aggs["by_cover_style"].get("hook", {}).get("avg_er", 0) > aggs["by_cover_style"].get("plain", {}).get("avg_er", 0):
+        fallback.append("带钩子字封面互动率更高, 下周继续压主标题+副标题; 注意每3条换措辞防审美疲劳")
+    fallback += ["对 top 稿件做 30-60 秒二创切片, 复用已验证选题再分发",
+                 "低效平台不要机械全量同步: 按平台文案版本改标题前10字和首行简介"]
+    data = None
+    try:
+        from pipeline import llm
+        if llm.is_enabled(cfg):
+            data = llm.gen_json(
+                cfg,
+                "你是中文短视频矩阵运营分析师。只根据输入数据输出下周可执行建议, 不编造数据。",
+                json.dumps(aggs, ensure_ascii=False)[:8000], SUGGEST_SCHEMA, timeout=90)
+    except Exception:
+        data = None
+    sugg = [str(x)[:180] for x in (data or {}).get("suggestions", []) if str(x).strip()][:8]
+    payload = {"suggestions": sugg or fallback[:5], "llm": bool(sugg), "sample_size": len(rows)}
+    _SUGGEST_CACHE.clear(); _SUGGEST_CACHE[cache_key] = {"t": time.time(), "payload": payload}
+    return payload
+
+
 @app.post("/api/cleanup")
 def cleanup(days: int = 7):
     """清理无效条目本地文件: 孤儿目录/skipped/failed 且超 days 天未动。"""
@@ -1031,15 +1370,15 @@ def add_source(s: dict = Body(...)):
     if C.get_source(cfg, name):
         raise HTTPException(400, f"源 {name} 已存在")
     kind = s.get("kind") or "channel"
-    if kind not in ("channel", "search", "douyin"):
-        raise HTTPException(400, "kind 须为 channel/search/douyin")
+    if kind not in ("channel", "search", "douyin", "rss"):
+        raise HTTPException(400, "kind 须为 channel/search/douyin/rss")
     line = s.get("line") or ""
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", line):
         raise HTTPException(400, "line 须为小写字母/数字/_/- 的自定义内容线名, ≤20字符")
     url = str(s.get("url") or "").strip()
     if not url:
         raise HTTPException(400, "url 必填")
-    if kind in ("channel", "douyin") and not re.match(r"^https?://[\w.-]+", url):
+    if kind in ("channel", "douyin", "rss") and not re.match(r"^https?://[\w.-]+", url):
         raise HTTPException(400, f"{kind} 源 url 须为 http(s):// 链接")
     if kind == "douyin":
         from pipeline import douyin_src
@@ -1060,6 +1399,18 @@ def add_source(s: dict = Body(...)):
     for k in ("category", "subtitle"):
         if s.get(k) not in (None, ""):
             src[k] = s[k]
+    if kind == "rss":
+        for k in ("keyword_include", "keyword_blacklist"):
+            if isinstance(s.get(k), str):
+                src[k] = [x.strip() for x in re.split(r"[,，]", s[k]) if x.strip()]
+            elif isinstance(s.get(k), list):
+                src[k] = [str(x).strip() for x in s[k] if str(x).strip()][:20]
+        for k in ("min_duration", "max_duration"):
+            if s.get(k) not in (None, ""):
+                try:
+                    src[k] = max(0, int(s[k]))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{k} 须为整数秒")
     cfg.setdefault("sources", []).append(src)
     _persist_sources()
     return {"ok": True}

@@ -151,3 +151,16 @@ def test_cmd_submit_override(cfg):
     cfg = dict(cfg); cfg.setdefault("settings", {})["submit_api"] = "web"
     cmd = uploader.build_upload_cmd(_item(), cfg)
     assert cmd[cmd.index("--submit") + 1] == "web"
+
+
+def test_build_upload_cmd_uses_platform_meta(monkeypatch, tmp_path):
+    import json
+    from pipeline.uploader import build_upload_cmd
+    video = tmp_path / "v.mp4"; video.write_bytes(b"x" * 2048)
+    cover = tmp_path / "c.jpg"; cover.write_bytes(b"x" * 100)
+    item = {"id": 1, "file_path": str(video), "cover_path": "", "title": "通用", "description": "通用简介",
+            "tags": '["a"]', "source_url": "https://x", "copyright": 2,
+            "platform_meta": json.dumps({"bilibili": {"title": "B站专属", "desc": "B站简介", "tags": ["b"], "cover": str(cover)}}, ensure_ascii=False)}
+    cfg = {"settings": {"biliup_bin": "biliup", "biliup_cookie": "cookies.json", "submit_api": "app"}}
+    cmd = " ".join(build_upload_cmd(item, cfg))
+    assert "B站专属" in cmd and "B站简介" in cmd and "--tag b" in cmd and str(cover) in cmd

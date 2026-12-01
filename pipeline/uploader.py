@@ -49,7 +49,22 @@ def _delete_files(item: dict, db=None):
         if fp:
             parent = Path(fp).parent
             if parent.name == str(item.get("id")):
-                shutil.rmtree(parent, ignore_errors=True)
+                # clips/ 里是母素材衍生的独立剪辑资产, 不随发布文件清理;
+                # 其余 video/cover/subtitle 临时产物仍整清
+                for child in parent.iterdir() if parent.exists() else []:
+                    if child.name == "clips":
+                        continue
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+                try:
+                    cdir = parent / "clips"
+                    if cdir.is_dir() and not any(cdir.iterdir()):
+                        cdir.rmdir()
+                    parent.rmdir()          # 没有 clips 时保持旧行为: 整目录消失
+                except OSError:
+                    pass
             else:
                 Path(fp).unlink(missing_ok=True)
     except OSError:
@@ -80,25 +95,25 @@ def effective_copyright(item: dict, cfg: dict) -> int:
 
 
 def build_upload_cmd(item: dict, cfg: dict) -> list[str]:
-    tags = item.get("tags") or "[]"
-    if isinstance(tags, str):
-        tags = json.loads(tags)
+    from . import pmeta
+    pv = pmeta.variant(item, "bilibili")
+    tags = pv["tags"]
     cr = effective_copyright(item, cfg)
     cmd = [_bin(cfg), "-u", _cookie(cfg), "upload", item["file_path"],
            "--copyright", str(cr),
            "--tid", str(item.get("tid") or 21),
-           "--title", (item.get("title") or "")[:80],
-           "--desc", (item.get("description") or "")[:1500],
+           "--title", (pv.get("title") or "")[:80],
+           "--desc", (pv.get("desc") or "")[:1500],
            "--tag", ",".join(tags[:12]),
            "--submit", C.get_setting(cfg, "submit_api", "app")]
     if cr == 2:
         cmd += ["--source", item.get("source_url") or ""]
-    if item.get("cover_path"):
-        cmd += ["--cover", item["cover_path"]]
+    if pv.get("cover_path") and pv.get("cover_mode") != "auto":
+        cmd += ["--cover", pv["cover_path"]]
     # 转载稿(copyright=2)不支持活动(B站 code 21071); 自制稿才传 mission-id
     if cr == 1 and item.get("mission_id"):
         cmd += ["--mission-id", str(item["mission_id"])]
-    dtime = item.get("dtime")
+    dtime = pv.get("dtime") or item.get("dtime")
     # 过期/临期 dtime(重试时原计划已过点)不再传给 biliup, 直接即时发;
     # 否则 B站 API 拒绝会让该稿永远投不出
     if dtime and dtime > __import__("time").time() + 600:
@@ -429,6 +444,10 @@ def verify_published(cfg: dict, db: DB, max_age: int = 86400) -> list[dict]:
                      if isinstance(st.get(k), (int, float))}
             if stats:
                 db.update(it["id"], stats=json.dumps({**stats, "t": int(time.time())}))
+                try:
+                    db.add_metric(it["id"], "bilibili", stats)
+                except Exception:
+                    pass
             out.append({"id": it["id"], "bvid": bvid, "alive": True, **stats})
         elif code in (-404, 62002, 62004):
             db.mark_verified(it["id"],

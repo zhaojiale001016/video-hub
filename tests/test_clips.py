@@ -1,0 +1,88 @@
+"""AI 剪辑工厂: 证据解析/计划校验/确定性渲染/转发布条目。"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import shutil
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from pipeline.db import DB  # noqa: E402
+from pipeline import clips  # noqa: E402
+
+
+def test_parse_srt_and_validate():
+    cues = clips.parse_srt.__wrapped__ if hasattr(clips.parse_srt, "__wrapped__") else None
+    # 直接写临时文件由下方 fixture 覆盖; 这里专测 validator 硬约束
+    plan = {"title": "t", "segments": [
+        {"start": -2, "end": 3, "reason": "a"},
+        {"start": 2, "end": 8, "reason": "overlap"},
+        {"start": 10, "end": 12, "reason": "b"},
+        {"start": 999, "end": 1002, "reason": "out"}]}
+    out = clips.validate_plan(plan, duration=30, target_sec=5)
+    assert len(out["segments"]) == 2
+    assert out["segments"][0]["start"] == 0 and out["segments"][1]["end"] == 12
+    with pytest.raises(ValueError):
+        clips.validate_plan({"segments": [{"start": 99, "end": 100}]}, 30, 10)
+
+
+def test_parse_srt_file(tmp_path):
+    p = tmp_path / "a.srt"
+    p.write_text("1\n00:00:01,000 --> 00:00:02,500\n你好 <b>世界</b>\n\n", encoding="utf-8")
+    rows = clips.parse_srt(str(p))
+    assert rows == [{"start": 1.0, "end": 2.5, "text": "你好 世界"}]
+
+
+def test_fallback_plan_nonoverlap():
+    ev = {"duration": 120, "title": "测试", "scenes": [20, 50, 90],
+          "cues": [{"start": i, "end": i + 1, "text": "关键内容"} for i in range(0, 110, 3)]}
+    plan = clips.validate_plan(clips._fallback_plan(ev, 45), 120, 45)
+    assert plan["segments"] and plan["total_duration"] >= 15
+    for a, b in zip(plan["segments"], plan["segments"][1:]):
+        assert a["end"] <= b["start"]
+
+
+def test_aspect_filter_shape():
+    f = clips.aspect_filter(1920, 1080, "9:16")
+    assert "crop" in f and "scale=1080:1920" in f
+    assert clips.aspect_filter(0, 0, "16:9").endswith("crop=1920:1080")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_render_and_clip_to_item(tmp_path, monkeypatch):
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=20",
+                    "-f", "lavfi", "-i", "sine=frequency=800:sample_rate=44100",
+                    "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
+                   capture_output=True, check=True)
+    db = DB(str(tmp_path / "t.db"))
+    iid = db.insert_item({"source_name": "s", "line": "test", "platform": "local",
+                          "source_id": "x", "source_url": "", "orig_title": "T"})
+    db.update(iid, file_path=str(src), status="ready")
+    cfg = {"settings": {"download_dir": str(tmp_path / "dl")}, "llm": {"enabled": False}}
+    plan = clips.validate_plan({"title": "高光", "segments": [
+        {"start": 1, "end": 3, "reason": "a"}, {"start": 5, "end": 7, "reason": "b"}]}, 8, 5)
+    rendered = clips.render_clip(db.get(iid), plan, cfg, "16:9")
+    assert Path(rendered["file_path"]).exists() and rendered["qa"]["ok"]
+    cid = db.insert_clip(iid, title="高光", file_path=rendered["file_path"],
+                         cover_path=rendered["cover_path"])
+    new_id = clips.clip_to_item(db, cfg, cid)
+    it = db.get(new_id)
+    assert it["platform"] == "local" and Path(it["file_path"]).exists()
+
+
+def test_clip_item_inherits_parent_source_and_delete_preserves_clips(tmp_path):
+    from pipeline.uploader import _delete_files
+    db = DB(str(tmp_path / "t.db"))
+    d = tmp_path / "dl" / "1"; (d / "clips").mkdir(parents=True)
+    (d / "video.mp4").write_bytes(b"v"); (d / "clips" / "c.mp4").write_bytes(b"c")
+    iid = db.insert_item({"source_name": "s", "line": "test", "platform": "youtube",
+                          "source_id": "x", "source_url": "https://parent"})
+    db.update(iid, file_path=str(d / "video.mp4"))
+    cid = db.insert_clip(iid, title="c", file_path=str(d / "clips" / "c.mp4"))
+    cfg = {"settings": {"download_dir": str(tmp_path / "dl"), "default_copyright": 2}}
+    new_id = clips.clip_to_item(db, cfg, cid)
+    assert db.get(new_id)["source_url"] == "https://parent"
+    _delete_files(db.get(iid), db)
+    assert not (d / "video.mp4").exists() and (d / "clips" / "c.mp4").exists()

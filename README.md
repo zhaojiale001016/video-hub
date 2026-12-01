@@ -1,26 +1,28 @@
-# video-hub · 多平台搬运流水线
+# video-hub · 本地优先的 AI 视频内容操作系统
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.11-blue.svg)]()
 [![Release](https://img.shields.io/github/v/release/zhaojiale001016/video-hub)](https://github.com/zhaojiale001016/video-hub/releases)
 [![CI](https://github.com/zhaojiale001016/video-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaojiale001016/video-hub/actions)
 
-外网优质视频（YouTube 等 yt-dlp 站点 / 抖音 / 本地文件）→ 自动下载 → 字幕翻译烧录 → 可选 TTS 中文配音 → LLM 生成中文标题/简介 → Web 控制台审核 → 一键发布 **B站**（内置）→ 可选同步 **sau 平台**（快手/视频号/抖音/小红书/微博/YouTube 等 11 个，逐平台独立投递互不影响）。
+外网优质视频（YouTube 等 yt-dlp 站点 / 抖音 / RSS / 单链接 / 浏览器插件 / 本地文件）→ 自动下载 → 字幕翻译烧录 → 可选 TTS 中文配音 → LLM 生成中文标题/简介 → **素材库长期沉淀** → **AI 二创剪辑工坊** → Web 控制台审核 → 一键发布 **B站**（内置）→ 可选同步 **sau 平台**（快手/视频号/抖音/小红书/微博/YouTube 等 11 个，逐平台独立投递互不影响）→ 数据回流反哺下一轮选题。
 
 官网：<https://zhaojiale001016.github.io/video-hub/> · 更新日志：[CHANGELOG.md](CHANGELOG.md)
 
 ## 流程
 
 ```
-config/sources.yaml 订阅源(YouTube频道/搜索 · 抖音主页/单条链接)
+订阅源/RSS/单链接/浏览器插件/本地文件
    │
-cli.py poll          轮询发现新视频 → 撞稿预检(相似≥85%直接跳过) → status=new
+采集入库             频道/搜索/抖音/RSS 轮询 + 单链接采集 → 撞稿预检 → status=new
    │
-cli.py download      下载 → 片头黑段修剪 → 封面 → 语音探测/转写/翻译/烧字幕 → (可选)TTS配音 → LLM元数据 → status=ready
+加工流水线           下载 → 修剪/封面 → 字幕 → (可选)TTS配音 → LLM元数据 → status=ready
    │
-cli.py serve         Web控制台: 预览、编辑标题标签、调封面、选发布平台、一键发布
+内容资产层           媒体信息探测 + QA + 标题/简介/标签/字幕全文索引(FTS5)
    │
-cli.py publish <id>  勾选平台逐路投递(B站走 biliup, 其余走 sau)——每路独立成败记 extra_pub
+AI 创作层            证据包(字幕/场景/静音/密度) → LLM/人工选段 → 本地校验 → ffmpeg 确定性渲染 → QA → 转发布条目
+   │
+分发与反馈           审核 → 分平台文案版本 → 12平台逐腿投递 → 发布日历 → 指标回流 → 选题建议
 ```
 
 ## 常用命令
@@ -124,11 +126,12 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 | `config/overrides.json` | **本地私有**（gitignore）：UI 写入的覆盖层，与 yaml 深合并 |
 | `config/tids.json` | B站分区号映射 |
 | `bin/biliup` | biliup-rs 投稿工具(B站) |
-| `pipeline/` | 轮询/下载/字幕/配音/元数据/投稿/多平台投递/通知/错误归类模块 |
+| `pipeline/` | 采集/下载/字幕/配音/元数据/投稿/多平台投递/素材资产/AI剪辑/运营指标/通知模块 |
 | `pipeline/errfmt.py` | 子进程/第三方报错归类器(登录失效/风控/超时等→UI单行原因) |
 | `vendor/sau/` | social-auto-upload(sau 11 平台投递引擎,独立venv; 本地补丁见 PATCHES.md) |
 | `vendor/douyindl/` | 抖音解析链(F2→DLPanda→HelloTik→PeanutDL; 来源与补丁见 PATCHES.md) |
 | `web/` | FastAPI 控制台(`web/static/` 原生 JS + 手写 CSS, 无构建链) |
+| `extension/chrome/` | Chrome 一键采集插件源码(开发者模式加载) |
 | `Dockerfile` / `docker-compose.yml` | 全栈容器化部署(可选) |
 | `tests/` | 单测+FastAPI 集成测试 + 前端冒烟(node) |
 | `data/` | sqlite 队列 + 下载文件 + cookies + server.log |
@@ -205,18 +208,48 @@ subtitles:
 
 ## 控制台
 
-`cli.py serve` 起服后打开 <http://127.0.0.1:8600>。六个视图，明暗主题跟随系统可手动切换：
+`cli.py serve` 起服后打开 <http://127.0.0.1:8600>。九个视图，明暗主题跟随系统可手动切换：
 
 | 视图 | 用来做什么 |
 |---|---|
 | 总览 | 队列五态计数、今日配额、平台登录态、自动化开关、进行中任务；轮询/下载/发布全部/错峰定时/导入本地/投喂验证码、巡检/调和/清理 |
 | 内容队列 | 按状态分页、按内容线筛选、全库搜索；卡片勾选批量；点卡片进条目详情（预览、改元数据、封面面板、勾平台、定时、投递记录） |
-| 订阅源 | 启停/增删源，查看每个源最近一轮的发现/新增/跳过数与报错 |
+| 素材库 | 单链接采集；标题/简介/标签/UP主/字幕全文搜索；媒体信息、QA、剪辑子资产一览；一键重探测 |
+| 创作工坊 | 选母素材 → 查看证据包 → AI/人工剪辑计划 → 渲染 9:16/16:9/1:1/4:3 短片 → QA → 预览/转发布 |
+| 数据运营 | 发布日历/队列、B站指标回流聚合，按平台/内容线/标题风格/封面风格对比，LLM/规则生成下周建议 |
+| 订阅源 | 启停/增删源，查看每个源最近一轮的发现/新增/跳过数与报错；支持 RSS/Atom 及关键词/时长过滤 |
 | 平台 | 登录态、启用开关、扫码登录、创作中心直达、分平台参数 |
 | 任务 | 进行中任务的实时日志与进度；跨重启的任务历史 |
 | 设置 | 全部可热更新配置，保存即生效并写入 `config/overrides.json` |
 
 快捷键：`/` 聚焦搜索框，`Esc` 关闭条目详情，`←`/`→` 在详情里切换上一条/下一条。
+
+## v3 内容资产、AI 剪辑与运营闭环
+
+### 素材库 + 全文检索
+
+- 每条入库视频都是长期资产：媒体分辨率/时长/编码/大小、轻量 QA（文件存在/可解码/有无音视频流）、字幕文本索引都随条目保存
+- SQLite FTS5 trigram 索引覆盖标题、简介、标签、UP主、字幕文本；两字中文查询自动回退 LIKE/字幕扫描兜底
+- 控制台「素材库」支持单链接采集、全文搜索、按线/来源筛选、重新探测资产；剪辑产物计数挂在母素材上
+
+### AI 二创剪辑工坊
+
+- 证据包先行：字幕 cue、场景切换点、静音段、口播/静音占比全部来自真实文件；LLM 只能基于这些时间证据选段
+- 本地 validator 硬约束：时间越界裁掉、重叠段丢弃、有效时长不足直接拒绝——模型不碰 ffmpeg 命令
+- 可人工输入时间段跳过 AI；输出 9:16 / 16:9 / 1:1 / 4:3，重编码 H.264+AAC 并做完整解码 QA
+- 剪辑产物可预览，点「转发布」复制成新的本地原创条目，接回字幕/元数据/审核/12平台投递链；若启用 commentary 配音，会继续走既有解说稿配音能力
+
+### 采集扩展：RSS / 单链接 / 浏览器插件
+
+- `POST /api/import-url`：粘贴任意 yt-dlp 支持链接直接入队，可选择立即下载处理
+- `kind: rss` 订阅源兼容 RSSHub/博客/频道 feed，支持包含/排除关键词、最短/最长时长、每源限量；能识别 YouTube/B站/抖音链接并归一真实平台 ID 去重
+- `extension/chrome/` 是免安装包 Chrome 扩展源码：`chrome://extensions` 开发者模式加载后，可一键把当前页/右键链接发送到本机 video-hub
+
+### 分平台文案 + 数据运营
+
+- 条目详情新增「分平台文案」：每个平台可单独覆盖标题、简介、标签、封面（`auto`=平台推荐）与定时；未填字段回退通用版本
+- B站巡检抓播放/点赞/收藏/评论时同时写入 `post_metrics` 历史快照；`items.stats` 旧数据兼容进聚合
+- 「数据运营」页提供发布日历、平台/内容线/标题风格/封面风格表现对比、Top 稿件和下周选题建议（LLM 可用时模型生成，否则本地规则兜底）
 
 ## 中文配音（可选）
 

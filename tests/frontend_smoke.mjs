@@ -211,6 +211,57 @@ assert.equal(JSON.parse(calls[0][1].body).dub_policy, "off", "save 没带 dub_po
 assert.equal(JSON.parse(calls[0][1].body).sub_policy, "never", "save 没带 sub_policy");
 run(`closeDrawer()`);
 
+
+// —— v3 新视图: 素材库/创作工坊/数据运营路由与关键控件 ——
+run(`go("library")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+assert.equal(run(`view`), "library");
+assert.ok(els.view.innerHTML.includes("单链接采集") && els.view.innerHTML.includes("全文搜索"), "素材库骨架缺失");
+assert.ok(els.nav.innerHTML.includes("go('library')") && els.nav.innerHTML.includes("创作工坊") && els.nav.innerHTML.includes("数据运营"));
+calls.length = 0;
+els.libq.value = "拉面";
+await run(`loadLibrary()`);
+assert.ok(calls.some(c => c[0].startsWith("/api/library?") && c[0].includes("q=" + encodeURIComponent("拉面"))), calls.map(c=>c[0]).join(","));
+run(`go("studio")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+assert.equal(run(`view`), "studio");
+assert.ok(els.view.innerHTML.includes("选择母素材") && els.view.innerHTML.includes("ffmpeg"), "创作工坊选择页骨架缺失");
+run(`go("insights")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+assert.equal(run(`view`), "insights");
+assert.ok(els.view.innerHTML.includes("发布日历") || els.insCal.innerHTML.includes("没有定时"), "数据运营骨架缺失");
+assert.ok(calls.some(c => c[0] === "/api/analytics/overview") && calls.some(c => c[0] === "/api/calendar"), "数据运营没拉分析/日历接口");
+
+// —— 分平台文案: 抽屉控件渲染, save 时 platform_meta 进 PATCH ——
+run(`curItems = [{id: 40, status: "ready", line: "relax", title: "T", tags: ["a"], tid: 21, copyright: 1,
+  file_path: "/x/v.mp4", pub_platforms: "", extra_pub: "{}", platform_meta: JSON.stringify({douyin:{title:"抖音版",tags:["短"]}})}]`);
+await run(`openDrawer(40)`);
+dw = els.drawer.innerHTML;
+assert.ok(dw.includes("分平台文案") && dw.includes('id="pmetaTitle"') && dw.includes('id="pmetaCover"'), "分平台文案面板缺失");
+run(`for (const id of ["pmetaPlat","pmetaTitle","pmetaDesc","pmetaTags","pmetaCover","pmetaDtime","dwsub","dwdub","dwt","dwg","dwp","dwm","dwcr","dwdt"]) $(id)`);
+els.pmetaPlat.value = "douyin"; run(`pmetaFill()`); els.pmetaTitle.value = "抖音版2"; els.pmetaTags.value = "短, 爆款";
+els.dwt.value = "T"; els.dwg.value = "a"; els.dwp.value = "21"; els.dwm.value = ""; els.dwcr.value = "1"; els.dwdt.value = "";
+calls.length = 0;
+await run(`save(40)`);
+const pmBody = JSON.parse(calls[0][1].body);
+assert.equal(pmBody.platform_meta.douyin.title, "抖音版2");
+assert.deepEqual(pmBody.platform_meta.douyin.tags, ["短", "爆款"]);
+run(`closeDrawer()`);
+
+// —— RSS 源表单: 类型选项与过滤字段进入 POST 体 ——
+run(`go("sources")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+assert.ok(els.view.innerHTML.includes('value="rss"') && els.view.innerHTML.includes("包含关键词"), "RSS 源表单缺失");
+run(`for (const id of ["newsrc-name","newsrc-url","newsrc-kind","newsrc-line","newsrc-limit","newsrc-tid","newsrc-sub","newsrc-inc","newsrc-exc","newsrc-mind","newsrc-maxd"]) $(id)`);
+els["newsrc-name"].value = "rsstest"; els["newsrc-url"].value = "https://rsshub.test/feed"; els["newsrc-kind"].value = "rss";
+els["newsrc-line"].value = "vlog"; els["newsrc-inc"].value = "美食,旅行"; els["newsrc-mind"].value = "60";
+calls.length = 0;
+await run(`srcAdd()`);
+const srcBody = JSON.parse(calls.find(c => c[0] === "/api/sources")[1].body);
+assert.equal(srcBody.kind, "rss");
+assert.equal(srcBody.keyword_include, "美食,旅行");
+assert.equal(srcBody.min_duration, "60");
+
 // —— 设置: 每个字段都能渲染; 通知是结构化表单 ——
 run(`_cfg = {settings: {notify: {bark: "https://b/k/", email: {host: "smtp.x", ssl: false}}, idle_window: "02:00-07:00"}, dub: {enabled: true, backend: "edge"}, subtitles: {policy: {relax: "never"}}}`);
 const allFields = run(`SGROUPS.map(g => g[2].map(f => settingField(...f)).join("")).join("")`);

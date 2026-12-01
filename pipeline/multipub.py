@@ -215,11 +215,11 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
     lim = _LIMITS.get(platform, _DEFAULT_LIMIT)
     name = PLATFORMS.get(platform, platform)
     iid = item.get("id") or 0
-    title = (item.get("title") or item.get("orig_title") or "")[:lim["title"]]
-    tags = item.get("tags") or []
-    if isinstance(tags, str):
-        tags = json.loads(tags)
-    desc = (item.get("description") or "")[:lim["desc"]]
+    from . import pmeta
+    pv = pmeta.variant(item, platform)
+    title = (pv.get("title") or "")[:lim["title"]]
+    tags = pv.get("tags") or []
+    desc = (pv.get("desc") or "")[:lim["desc"]]
     cmd = [_sau_py(cfg), str(sau / "sau_cli.py"), platform, "upload-video",
            "--account", _account(cfg, platform),
            "--file", item["file_path"], "--title", title,
@@ -241,8 +241,12 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
     # cover="auto": 不传封面文件, 平台自带推荐封面系统接管
     # (抖音推荐帧/快手自动封面/视频号推荐帧/小红书自选帧)
     cover_mode = str(p_cfg.get("cover") or "file")
+    if pv.get("cover_mode") == "auto":
+        cover_mode = "auto"
+    elif pv.get("cover_explicit"):
+        cover_mode = "file"
     if platform not in _NO_THUMB and cover_mode != "auto":
-        cover = item.get("cover_path") or ""
+        cover = pv.get("cover_path") or ""
         portrait = item.get("cover_portrait_path") or ""
         has_portrait = bool(portrait) and Path(portrait).exists()
         if platform in _LAND_THUMB:
@@ -257,7 +261,7 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
             cmd += ["--thumbnail", cover]
     # B站定时发布→其他平台也定时, 避免一边预约一边先发了;
     # 不支持 --schedule 的平台直接即时发
-    dtime = item.get("dtime") or 0
+    dtime = pv.get("dtime") or item.get("dtime") or 0
     # 分平台错峰: offset_min>0 时该平台的预约时间整体后移,
     # 防同一稿件多平台同刻发布被风控画像成矩阵号
     off = ((cfg.get("extra_platforms") or {}).get(platform) or {}).get("offset_min") or 0

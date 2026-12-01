@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body{width:330px;margin:0;padding:16px;font:13px/-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#26221c;background:#f7f4ee}h1{font-size:16px;margin:0 0 4px}.sub{color:#777;font-size:12px;margin-bottom:12px}.box{background:#fff;border:1px solid #e5ddd0;border-radius:10px;padding:10px;margin-bottom:10px}.url{word-break:break-all;color:#666;font-size:11px;max-height:48px;overflow:hidden}input,select{box-sizing:border-box;width:100%;height:30px;border:1px solid #ddd;border-radius:7px;padding:0 8px;margin-top:6px}button{width:100%;height:34px;border:0;border-radius:8px;background:#f0531c;color:#fff;font-weight:600;cursor:pointer}button:disabled{opacity:.55}.row{display:flex;gap:8px}.row>*{flex:1}.ok{color:#087a3d}.err{color:#b42318}#msg{margin-top:9px;font-size:12px;line-height:1.45}a{color:#f0531c}</style></head>
+<body><h1>发送到 Video Hub</h1><div class="sub">当前页链接 → 本机采集队列</div>
+<div class="box"><b id="title">读取当前页…</b><div class="url" id="url"></div></div>
+<div class="row"><label>内容线<input id="line" value="url" maxlength="20"></label><label>服务地址<input id="server" value="http://127.0.0.1:8600"></label></div>
+<label style="display:flex;gap:6px;align-items:center;margin:9px 0"><input id="process" type="checkbox" checked style="width:auto;height:auto;margin:0">入库后立即下载处理</label>
+<button id="send">采集当前页</button><div id="msg"></div>
+<script src="popup.js"></script></body></html>

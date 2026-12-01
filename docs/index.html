@@ -217,9 +217,9 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v2.8.0</span>
-  <h1>订阅源进。<br><em>各平台的稿件出。</em></h1>
-  <p class="lead">video-hub 把你选的外网订阅源、以及你自己拍的本地视频，跑成同一条显式流水线：下载、字幕、中文配音、中文元数据、审核、逐平台投递。每一步可观察、可干预、可补投——全部跑在你自己的机器上，不依赖任何托管服务。</p>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.0.0</span>
+  <h1>素材进。<br><em>选题、剪辑、分发、反馈一起转。</em></h1>
+  <p class="lead">video-hub 是本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件进，沉淀为可全文检索的素材资产；再由证据驱动的 AI 剪辑工坊做二创，经审核后逐平台分发，并把发布数据回流成下一轮选题建议。每一步可观察、可干预、可补投——全部跑在你自己的机器上。</p>
   <div class="cta">
     <a class="btn accent" href="#start">五分钟跑起来</a>
     <a class="btn" href="https://github.com/zhaojiale001016/video-hub">查看源码</a>
@@ -228,7 +228,7 @@ footer a:hover { color: var(--text); }
 
   <div class="nums">
     <div><b>12</b><span>可投递平台</span></div>
-    <div><b>8</b><span>流水线环节</span></div>
+    <div><b>10</b><span>内容 OS 环节</span></div>
     <div><b>5</b><span>层防重复</span></div>
     <div><b>23</b><span>agent 工具</span></div>
     <div><b>0</b><span>托管服务依赖</span></div>
@@ -243,7 +243,7 @@ footer a:hover { color: var(--text); }
         <div class="h">内容队列</div>
         <a><i class="d info"></i>待下载<u>128</u></a><a><i class="d ok"></i>待发布<u>6</u></a><a><i class="d vio"></i>已发布<u>342</u></a><a><i class="d err"></i>失败<u>3</u></a><a><i class="d"></i>已跳过<u>41</u></a>
         <div class="h">运营</div>
-        <a>订阅源</a><a>平台</a><a>任务<u>2</u></a>
+        <a>素材库</a><a>创作工坊</a><a>数据运营</a><a>订阅源</a><a>平台</a><a>任务<u>2</u></a>
         <div class="h">系统</div><a>设置</a>
       </div>
       <div class="mock-main">
@@ -317,7 +317,7 @@ footer a:hover { color: var(--text); }
 <!-- 02 二创加工 -->
 <section id="remix"><div class="wrap">
   <div class="sh"><span class="no">02</span><h2>不止搬运：来源更宽，加工更深</h2>
-    <p>v2.6 新增三块能力。它们都是可选项、默认关闭——不开，流水线和以前完全一样。</p></div>
+    <p>v3 把“加工”扩成完整创作层：更宽采集、更深二创、更长周期的素材资产。配音/抖音源仍是可选项、默认关闭。</p></div>
   <div class="grid g3">
     <div class="card"><div class="lab"><b>DUBBING</b><span class="new">新</span></div><h3>TTS 中文配音</h3>
       <p><b>subtitle</b> 模式逐条把译出的中文字幕读出来，落在原字幕时间点上，超出间隙按比例压缩。<b>commentary</b> 模式让 LLM 读字幕写第三人称解说稿再配音，原声压低垫底——从搬运稿到二创解说稿的最低成本路径；配音成功后改烧<b>解说稿字幕</b>，听到的和读到逐字一致。</p>
@@ -328,6 +328,14 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>LOCAL</b></div><h3>本地原创线</h3>
       <p>自己拍、自己剪的视频走这条线——控制台「新建稿件」直接上传，或 <code>cli.py import</code> / <code>hub_import</code> 指定本机路径，按内容指纹判重（改名换路径也挡）。</p>
       <p>入库即按<b>原创</b>区别对待：版权默认自制、不拿你的标题去撞稿预检误拦、LLM 以创作者口吻写元数据（无搬运腔、无免责声明）、你填的标题简介标签原样保留、默认不配音盖原声。字幕、封面、审核、逐平台投递与搬运稿同一套。</p></div>
+  </div>
+  <div class="grid g3" style="margin-top:14px">
+    <div class="card"><div class="lab"><b>ASSET</b><span class="new">v3</span></div><h3>素材库 + 全文检索</h3>
+      <p>视频不再是一次性任务，而是长期资产：媒体信息、QA、字幕文本、剪辑子资产都挂在母素材上。SQLite FTS5 覆盖标题 / 简介 / 标签 / UP主 / 字幕，中文子串也能搜。</p></div>
+    <div class="card"><div class="lab"><b>STUDIO</b><span class="new">v3</span></div><h3>证据驱动的 AI 剪辑</h3>
+      <p>先抽字幕 cue、场景边界、静音段和口播密度，再让 LLM 引用真实时间证据出剪辑计划；本地 validator 拒绝越界/重叠，ffmpeg 确定性渲染 9:16、16:9、1:1、4:3 并做完整解码 QA。</p></div>
+    <div class="card"><div class="lab"><b>INGEST</b><span class="new">v3</span></div><h3>RSS / 单链接 / 浏览器插件</h3>
+      <p>任意 yt-dlp 链接粘贴入队；RSS/Atom 源兼容 RSSHub 并可按关键词过滤；Chrome 插件把当前页或右键链接一键发到本机队列。</p></div>
   </div>
   <p class="note"><b>会联网到第三方的可选项：</b>配音的在线后端（edge / minimax / doubao）会把字幕或解说稿文本发给对应 TTS 服务；抖音在 F2 失败时的兜底解析器会把视频链接发给第三方站点。介意就用 <code>kokoro</code> 本地后端，或不开对应功能。</p>
 </div></section>
@@ -390,12 +398,13 @@ footer a:hover { color: var(--text); }
 <!-- 05 控制台 -->
 <section id="console"><div class="wrap">
   <div class="sh"><span class="no">05</span><h2>重做的控制台</h2>
-    <p>v2.6 的控制台从零重写：六个视图、明暗主题、零前端依赖——没有框架，没有构建链，也不再有运行时样式编译器。</p></div>
+    <p>控制台保持零前端依赖：九个视图、明暗主题、手写设计系统——没有框架，没有构建链，也不再有运行时样式编译器。</p></div>
   <div class="grid g3">
     <div class="card"><h3>总览</h3><p>队列五态计数、今日配额、平台登录态、自动化开关、进行中的任务与进度，一屏看完。常用操作一键触发。</p></div>
     <div class="card"><h3>内容队列</h3><p>按状态分页、按内容线筛选、全库搜索。卡片可勾选做批量重试 / 恢复 / 跳过；失败与已跳过页还能按筛选作用于全部命中条目。</p></div>
     <div class="card"><h3>条目详情</h3><p>预览视频，改元数据，勾平台，选定时时间；封面面板改钩子字、AI 重写、换帧、去字、上传。可查看历次投递记录，左右键切换条目。</p></div>
-    <div class="card"><h3>订阅源</h3><p>源的启停、增删与轮询健康在同一张表：最近轮询时间、发现 / 新增 / 跳过数、报错原文。</p></div>
+    <div class="card"><h3>素材库 / 创作工坊 / 数据运营</h3><p>素材库做全文搜索与资产管理；创作工坊看证据包、生成剪辑计划、渲染并转发布；数据运营看发布日历、平台/内容线/标题风格对比和下周建议。</p></div>
+    <div class="card"><h3>订阅源</h3><p>源的启停、增删与轮询健康在同一张表：最近轮询时间、发现 / 新增 / 跳过数、报错原文；支持 RSS/Atom 过滤规则。</p></div>
     <div class="card"><h3>平台</h3><p>12 个平台的登录态、启用开关、成功失败数、创作中心直达、扫码登录，以及分平台参数。</p></div>
     <div class="card"><h3>任务与设置</h3><p>任务页看实时日志与跨重启的历史。设置页分组可跳转，保存即热更新；推送渠道是结构化表单，可一键发测试通知。</p></div>
   </div>

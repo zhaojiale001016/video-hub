@@ -79,7 +79,9 @@ const TABS = [["new", "待下载"], ["ready", "待发布"], ["published", "已�
 const TABQ = {new: "new,downloaded"};      // 待下载页同时含处理到一半的条目
 const ST = {new: ["待下载", "info"], downloaded: ["处理中", "info"], ready: ["待发布", "ok"],
             published: ["已发布", "vio"], failed: ["失败", "err"], skipped: ["已跳过", ""]};
-const VIEWS = {dashboard: ["总览", "流水线实时状态"], queue: ["内容队列", ""], sources: ["订阅源", "轮询健康与增删"],
+const VIEWS = {dashboard: ["总览", "流水线实时状态"], queue: ["内容队列", ""], library: ["素材库", "全文检索 · 媒体资产 · QA"],
+               studio: ["创作工坊", "证据包 → AI 选段 → 确定性渲染 → 二创发布"], insights: ["数据运营", "发布日历 · 效果回流 · 选题建议"],
+               sources: ["订阅源", "轮询健康与增删"],
                platforms: ["平台", "投递矩阵 · 登录态 · 创作中心直达"], jobs: ["任务", "进行中与历史"], settings: ["设置", "保存即热更新, 写入 config/overrides.json"]};
 // 内容线图标/配色: 由 settings.line_icons 配置 {slug:["emoji","显示名","badge样式(可选)"]}, stats 下发
 const lineIcons = {};
@@ -101,6 +103,7 @@ const ORIGINS = [["", "全部来源"], ["feed", "订阅搬运"], ["local", "本�
 function isLocal(it) { return it.platform === "local"; }
 let J = {running: [], recent: [], progress: {}}, _hist = [], _histAt = 0, _prevProg = new Set(), wasActive = false;
 let _cfg = null, _auto = null, _autoAt = 0;
+let studioItem = null, studioPlanData = null, dwPmeta = {}, dwPmetaCur = "";
 
 /* ═══ 路由 ═══ */
 function parseHash() {
@@ -122,7 +125,8 @@ function route(v, arg) {
   $("title").textContent = VIEWS[v][0];
   $("crumb").textContent = v === "queue" ? (TABS.find(t => t[0] === cur) || [])[1] || "" : VIEWS[v][1];
   renderNav();
-  ({dashboard: renderDash, queue: renderQueue, sources: renderSources, platforms: renderPlatPage,
+  ({dashboard: renderDash, queue: renderQueue, library: renderLibrary, studio: () => renderStudio(arg),
+    insights: renderInsights, sources: renderSources, platforms: renderPlatPage,
     jobs: renderJobsView, settings: renderSettingsView})[v]();
   const vw = $("view"); if (vw) vw.scrollTop = 0;
 }
@@ -138,6 +142,7 @@ function renderNav() {
     TABS.map(([k, n]) => `<a class="sub ${view === "queue" && cur === k ? "on" : ""}" onclick="go('queue','${k}')">
       <i class="dot ${ST[k][1]}"></i><span>${n}</span><span class="n">${tabCount(k) || ""}</span></a>`).join("") +
     `<div class="nav-h">运营</div>` +
+    link("library", "folder", "素材库") + link("studio", "spark", "创作工坊") + link("insights", "pulse", "数据运营") +
     link("sources", "rss", "订阅源") + link("platforms", "send", "平台") + link("jobs", "pulse", "任务", active || "") +
     `<div class="nav-h">系统</div>` + link("settings", "sliders", "设置"));
 }
@@ -162,6 +167,8 @@ async function loadAll(btn) {
   await act(btn, async () => {
     await loadStats();
     if (view === "queue") await loadItems();
+    else if (view === "library") await loadLibrary();
+    else if (view === "studio" && studioItem) { await loadClipList(studioItem.id); }
     else if (view === "sources") await renderSources();
     else if (view === "platforms") await renderPlatPage();
     else if (view === "jobs") { _histAt = 0; await pollJobs(); }
@@ -432,6 +439,8 @@ async function openDrawer(id) {
   let sel = null;
   try { sel = it.pub_platforms ? new Set(JSON.parse(it.pub_platforms)) : null; } catch (e) {}
   dwSel = sel; dwDt0 = toLocalInput(it.dtime);
+  try { dwPmeta = JSON.parse(it.platform_meta || "{}") || {}; } catch (e) { dwPmeta = {}; }
+  dwPmetaCur = "";
   const biliOn = !sel || sel.has("bilibili");
   const st = ST[it.status] || [it.status, ""];
   const head = `<div class="dw-h">
@@ -486,6 +495,21 @@ async function openDrawer(id) {
           title="B站定时投稿; 支持定时的多平台(快手/抖音/视频号等)同步预约">
           <button class="btn sm" type="button" onclick="$('dwdt').value='';dwDirty=true">清空</button></div></label>
     </div>
+    <div class="sec"><div class="sh">分平台文案 <small>留空字段 = 用上面通用版本; 封面填 auto 表示平台推荐</small></div>
+      <div class="g2" style="grid-template-columns:150px minmax(0,1fr);align-items:end">
+        <label class="field"><span class="lab">平台</span><select id="pmetaPlat" class="select" onchange="pmetaFill()">
+          ${enabledPlats().map(([p, c]) => `<option value="${esc(p)}">${esc(c.icon || "")} ${esc(c.name)}</option>`).join("")}</select></label>
+        <label class="field"><span class="lab">该平台标题</span><input id="pmetaTitle" class="input" maxlength="90" placeholder="空=通用标题"></label>
+      </div>
+      <label class="field"><span class="lab">该平台简介</span><textarea id="pmetaDesc" class="textarea" rows="3" placeholder="空=通用简介"></textarea></label>
+      <div class="g2" style="grid-template-columns:minmax(0,1fr) 170px 140px">
+        <label class="field"><span class="lab">该平台标签</span><input id="pmetaTags" class="input" placeholder="逗号分隔, 空=通用标签"></label>
+        <label class="field"><span class="lab">封面</span><input id="pmetaCover" class="input" placeholder="auto 或图片路径"></label>
+        <label class="field"><span class="lab">定时覆盖</span><input id="pmetaDtime" type="datetime-local" class="input"></label>
+      </div>
+      <div class="row"><button class="btn sm" type="button" onclick="pmetaCopyBase()">复制通用文案到这里</button>
+        <span class="faint grow" style="font-size:11.5px">保存时整组分平台版本一起写入</span></div>
+    </div>
     <div class="sec" id="dwbiliBox" style="opacity:${biliOn ? 1 : .45};pointer-events:${biliOn ? "auto" : "none"}">
       <div class="sh">B站选项 <small>分区 / 版权 / 活动仅投 B站时生效</small></div>
       <div class="g2">
@@ -528,6 +552,7 @@ async function openDrawer(id) {
   // 抽屉内任何输入都标脏: 任务结束时的自动刷新不得覆盖未保存编辑
   // (封面区的输入不算: 它不进「保存」表单, 改完即时生效)
   dw.oninput = dw.onchange = e => { if (!e.target.closest?.("#coverBox")) dwDirty = true; };
+  pmetaFill(true);
   drawProgress();
 }
 function dwNav(d) {
@@ -541,6 +566,32 @@ function closeDrawer() {
   const sc = $("scrim"); if (sc) sc.classList.remove("open");
   dwItem = null; dwDirty = false; dwSel = null;
 }
+function pmetaReadInputs(pid) {
+  if (!pid || !$("pmetaTitle")) return;
+  const row = {};
+  const t = $("pmetaTitle").value.trim(), d = $("pmetaDesc").value.trim(),
+        g = $("pmetaTags").value.trim(), c = $("pmetaCover").value.trim(), dt = $("pmetaDtime").value;
+  if (t) row.title = t; if (d) row.desc = d;
+  if (g) row.tags = g.split(/[,，]/).map(x => x.trim()).filter(Boolean);
+  if (c) row.cover = c;
+  if (dt) row.dtime = Math.floor(new Date(dt).getTime() / 1000);
+  if (Object.keys(row).length) dwPmeta[pid] = row; else delete dwPmeta[pid];
+}
+function pmetaFill(first) {
+  if (!$("pmetaPlat")) return;
+  if (!first) pmetaReadInputs(dwPmetaCur);
+  dwPmetaCur = $("pmetaPlat").value;
+  const m = dwPmeta[dwPmetaCur] || {};
+  $("pmetaTitle").value = m.title || ""; $("pmetaDesc").value = m.desc || "";
+  $("pmetaTags").value = (m.tags || []).join(", "); $("pmetaCover").value = m.cover || "";
+  $("pmetaDtime").value = toLocalInput(m.dtime || 0);
+}
+function pmetaCopyBase() {
+  if (!$("pmetaTitle")) return;
+  $("pmetaTitle").value = $("dwt").value; $("pmetaDesc").value = $("dwd").value; $("pmetaTags").value = $("dwg").value;
+  dwDirty = true;
+}
+
 function toggleBiliOpts(on) {
   const box = $("dwbiliBox");
   if (box) { box.style.opacity = on ? 1 : .45; box.style.pointerEvents = on ? "auto" : "none"; }
@@ -626,12 +677,14 @@ async function save(id, btn) {
     // 保留未渲染平台(已禁用/不在平台表)的旧勾选, 防静默丢配置
     .concat(dwSel ? [...dwSel].filter(p => !dwplAll.some(e => e.dataset.pl === p)) : []);
   if (dwplAll.length && !dwplAll.some(e => e.checked)) throw shown("至少勾选一个发布平台");
+  pmetaReadInputs(dwPmetaCur);
   const body = {
     title: $("dwt").value, description: $("dwd").value,
     tags: $("dwg").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
     tid: +$("dwp").value, mission_id: +($("dwm").value || 0), copyright: +$("dwcr").value || undefined,
     sub_policy: $("dwsub").value, dub_policy: $("dwdub").value,
   };
+  body.platform_meta = dwPmeta;
   // 原本无显式勾选(null=跟随启用集)且现在全勾 → 不写字段, 保留动态语义
   if (!(dwSel === null && plats.length === dwplAll.length)) body.pub_platforms = plats;
   if (dtime !== undefined) body.dtime = dtime;
@@ -642,6 +695,7 @@ async function save(id, btn) {
     if (it) Object.assign(it, {title: body.title, description: body.description, tags: body.tags, tid: body.tid,
       mission_id: body.mission_id, copyright: body.copyright || it.copyright,
       sub_policy: body.sub_policy, dub_policy: body.dub_policy,
+      ...(body.platform_meta ? {platform_meta: JSON.stringify(body.platform_meta)} : {}),
       ...(body.pub_platforms ? {pub_platforms: JSON.stringify(body.pub_platforms)} : {}),
       ...(dtime !== undefined ? {dtime} : {})});
     if (body.pub_platforms) dwSel = new Set(body.pub_platforms);
@@ -824,16 +878,271 @@ async function openBiliLogin() {
   } catch (e) { st.textContent = "生成失败: " + e.message; }
 }
 
+/* ═══ 素材库: 全文检索 + 资产质量 + 单链接采集 ═══ */
+async function renderLibrary() {
+  const _libBody = $("libBody");
+  if (!_libBody || !_libBody.innerHTML) $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>每条素材都是长期资产：标题/简介/标签/UP主/字幕全文可搜, QA 与剪辑子资产挂在母素材上。</p></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">单链接采集</div><div class="card-b">
+      <div class="row"><input id="urlImport" class="input grow" placeholder="粘贴 yt-dlp 支持的任意视频链接, 回车入队"
+        onkeydown="if(event.key==='Enter')doImportUrl(this.nextElementSibling)">
+        <button class="btn primary" onclick="doImportUrl(this)">${ic("plus")}采集链接</button></div>
+      <div class="row wrap" style="margin-top:8px;gap:8px">
+        <input id="urlLine" class="input sm" style="width:130px" list="linelist" placeholder="内容线(默认 url)">
+        <label class="check"><input type="checkbox" id="urlProc" checked>入库后立即下载处理</label>
+        <span class="faint" style="font-size:12px">RSS/RSSHub 订阅在「订阅源」里添加</span>
+      </div></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-b row wrap" style="align-items:end">
+      <label class="field grow"><span class="lab">全文搜索 <small>字幕也能搜</small></span>
+        <input id="libq" class="input" placeholder="标题 / 简介 / 标签 / UP主 / 字幕关键词" oninput="libSearchDeb()"></label>
+      <label class="field" style="width:150px"><span class="lab">内容线</span><input id="libline" list="linelist" class="input" oninput="loadLibrary()"></label>
+      <label class="field" style="width:150px"><span class="lab">来源</span><select id="liborigin" class="select" onchange="loadLibrary()">
+        <option value="">全部</option><option value="feed">订阅/链接</option><option value="local">本地/二创</option></select></label>
+      <button class="btn" onclick="loadLibrary()">${ic("refresh")}刷新</button>
+    </div></div>
+    <div class="card"><table class="table"><thead><tr><th></th><th>素材</th><th>内容线</th><th>媒体</th><th>QA</th><th>剪辑</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="libBody"></tbody></table></div></div>`;
+  await loadLibrary();
+}
+let _libT = null;
+function libSearchDeb() { clearTimeout(_libT); _libT = setTimeout(loadLibrary, 350); }
+async function doImportUrl(btn) {
+  const inp = $("urlImport"), url = inp.value.trim();
+  if (!url) { toast("先粘贴链接", "err"); return; }
+  await act(btn, async () => {
+    const r = await api("/api/import-url", "POST", {url, line: $("urlLine").value.trim() || "url", process: $("urlProc").checked});
+    inp.value = ""; toast(`已采集 #${r.id}${r.job_id ? ", 下载处理已启动" : ""}`, "ok");
+    pollJobs(); loadLibrary();
+  });
+}
+async function loadLibrary() {
+  if (view !== "library") return;
+  const qs = new URLSearchParams({limit: "80"});
+  if ($("libq")?.value.trim()) qs.set("q", $("libq").value.trim());
+  if ($("libline")?.value.trim()) qs.set("line", $("libline").value.trim());
+  if ($("liborigin")?.value) qs.set("origin", $("liborigin").value);
+  try {
+    const data = await api("/api/library?" + qs);
+    curItems = data.items || [];              // 抽屉复用当前列表做上/下一条
+    setHtml($("libBody"), curItems.length ? curItems.map(it => {
+      const media = it.media || {}, qa = it.qa || {};
+      const res = media.width ? `${media.width}×${media.height}` : "—";
+      const qab = qa.ok === true ? '<span class="badge ok">QA通过</span>' : qa.ok === false ? `<span class="badge err" title="${esc((qa.problems || []).join(' / '))}">QA异常</span>` : '<span class="badge">未检测</span>';
+      const st = ST[it.status] || [it.status, ""];
+      return `<tr onclick="openDrawer(${it.id})" style="cursor:pointer">
+        <td style="width:74px">${it.cover_path_url ? `<img class="libcover" src="${esc(it.cover_path_url)}" loading="lazy">` : `<div class="libcover none"></div>`}</td>
+        <td><div style="font-weight:600" class="clamp2">${esc(it.title || it.orig_title || "未命名")}</div>
+          <div class="faint truncate" style="max-width:420px;font-size:11.5px">${esc(it.uploader || it.source_name || "")} · ${esc(it.platform || "")} · ${fmtDur(it.duration)}</div></td>
+        <td><span class="badge" style="${esc(lineBadge(it.line))}">${esc(`${lineIcon(it.line)} ${lineName(it.line)}`.trim())}</span></td>
+        <td class="faint">${res}<br>${media.duration ? fmtDur(media.duration) : ""}</td>
+        <td>${qab}</td>
+        <td>${it.clip_count ? `<span class="badge vio">${it.clip_count} 条</span>` : '<span class="faint">—</span>'}</td>
+        <td><span class="badge ${st[1]}">${st[0]}</span></td>
+        <td onclick="event.stopPropagation()"><div class="row" style="gap:4px">
+          <button class="btn sm accent" title="进入 AI 剪辑工坊" onclick="go('studio','${it.id}')">剪辑</button>
+          <button class="btn sm ghost" title="重新探测媒体信息/QA/索引" onclick="refreshAsset(${it.id},this)">${ic("refresh")}</button>
+        </div></td></tr>`;
+    }).join("") : `<tr><td colspan="8"><div class="empty">${ic("folder")}没有匹配素材</div></td></tr>`);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function refreshAsset(id, btn) {
+  await act(btn, async () => { await api(`/api/items/${id}/refresh-asset`, "POST"); toast("资产信息已刷新", "ok"); loadLibrary(); });
+}
+
+/* ═══ AI 创作工坊 ═══ */
+async function renderStudio(arg) {
+  const id = +(arg || 0);
+  if (!id) {
+    $("view").innerHTML = `<div class="page"><div class="page-h"><div><p>选择一个母素材开始二创。LLM 只能引用真实字幕/场景证据选段, 本地 validator 拒绝越界和重叠, ffmpeg 确定性渲染。</p></div></div>
+      <div class="card"><div class="card-h">选择母素材</div><div class="card-b" id="studioPick">加载中…</div></div></div>`;
+    try {
+      const d = await api("/api/library?limit=40");
+      $("studioPick").innerHTML = (d.items || []).filter(x => x.file_path).map(it => `<div class="pickrow" onclick="go('studio','${it.id}')">
+        ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" class="libcover">` : `<div class="libcover none"></div>`}
+        <div class="grow"><b>${esc(it.title || it.orig_title || "未命名")}</b><div class="faint" style="font-size:12px">#${it.id} · ${fmtDur(it.duration)} · ${esc(it.line || "")}</div></div>
+        <span class="badge">${(ST[it.status] || [it.status])[0]}</span></div>`).join("") || `<div class="empty">${ic("film")}还没有可剪辑素材</div>`;
+    } catch (e) { $("studioPick").textContent = e.message; }
+    return;
+  }
+  if (!$("studioBody") || studioItem?.id !== id) {
+    $("view").innerHTML = `<div class="page"><div id="studioBody">加载中…</div></div>`;
+  }
+  try {
+    const it = await api(`/api/items/${id}`);
+    studioItem = it; studioPlanData = null;
+    drawStudio(it);
+    loadClipList(id);
+  } catch (e) { $("studioBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+function drawStudio(it) {
+  const media = it.media || {}, qa = it.qa || {};
+  $("studioBody").innerHTML = `<div class="studio">
+    <div class="col">
+      <div class="card"><div class="card-h">母素材 #${it.id}<div class="grow"></div><button class="btn ghost sm" onclick="go('library')">返回素材库</button></div>
+        <div class="card-b"><div class="row" style="align-items:flex-start">
+          ${it.cover_path_url ? `<img src="${esc(it.cover_path_url)}" class="stcover">` : `<div class="stcover none"></div>`}
+          <div class="grow"><b style="font-size:15px">${esc(it.title || it.orig_title || "未命名")}</b>
+            <div class="faint" style="font-size:12px;margin-top:4px">${esc(it.uploader || it.source_name || "")} · ${fmtDur(it.duration)} · ${media.width || "?"}×${media.height || "?"}</div>
+            <div class="row wrap" style="margin-top:8px">${qa.ok === true ? '<span class="badge ok">QA通过</span>' : qa.ok === false ? '<span class="badge err">QA异常</span>' : '<span class="badge">未检测</span>'}
+              <span class="badge">${esc(it.line || "")}</span><span class="badge">${(ST[it.status] || [it.status])[0]}</span></div></div>
+        </div></div></div>
+      <div class="card"><div class="card-h">剪辑参数</div><div class="card-b">
+        <div class="g2" style="grid-template-columns:1fr 1fr 1fr">
+          <label class="field"><span class="lab">目标时长(秒)</span><input id="clipTarget" type="number" min="5" max="600" class="input" value="60"></label>
+          <label class="field"><span class="lab">画幅</span><select id="clipAspect" class="select"><option value="9:16">9:16 竖屏</option><option value="16:9">16:9 横屏</option><option value="1:1">1:1 方屏</option><option value="4:3">4:3</option></select></label>
+          <label class="field"><span class="lab">短片标题 <small>可空</small></span><input id="clipTitle" class="input" maxlength="45" placeholder="AI/母素材标题兜底"></label>
+        </div>
+        <label class="field" style="margin-top:10px"><span class="lab">人工时间段 <small>可空; 每行 start-end 秒, 填了则跳过 AI 选段</small></span>
+          <textarea id="clipSegs" class="textarea" rows="3" placeholder="12.5-28\n65-82"></textarea></label>
+        <div class="row wrap" style="margin-top:10px">
+          <button class="btn" onclick="studioEvidence(this)">${ic("search")}查看证据包</button>
+          <button class="btn" onclick="studioPlan(this)">${ic("spark")}生成剪辑计划</button>
+          <button class="btn primary" onclick="studioRender(this)">${ic("film")}直接渲染短片</button>
+        </div>
+        <div id="studioEvidence" style="margin-top:10px"></div>
+        <div id="studioPlan" style="margin-top:10px"></div>
+      </div></div>
+    </div>
+    <div class="col">
+      <div class="card"><div class="card-h">剪辑产物<div class="grow"></div><button class="btn ghost sm" onclick="loadClipList(${it.id})">${ic("refresh")}</button></div>
+        <div class="card-b" id="clipList"><div class="faint">加载中…</div></div></div>
+    </div></div>`;
+}
+function parseSegsInput() {
+  const raw = $("clipSegs")?.value.trim() || "";
+  if (!raw) return null;
+  const out = [];
+  for (const line of raw.split(/[\n,，;；]/)) {
+    const m = line.match(/(\d+(?:\.\d+)?)\s*[-~—]\s*(\d+(?:\.\d+)?)/);
+    if (m) out.push({start: +m[1], end: +m[2], reason: "人工指定"});
+  }
+  return out.length ? out : null;
+}
+function clipBody() {
+  return {target_sec: +$("clipTarget").value || 60, aspect: $("clipAspect").value,
+          title: $("clipTitle").value.trim(), segments: parseSegsInput()};
+}
+async function studioEvidence(btn) {
+  await act(btn, async () => {
+    const ev = await api(`/api/items/${studioItem.id}/evidence`, "POST");
+    $("studioEvidence").innerHTML = `<div class="sec"><div class="sh">证据包 <small>字幕/场景/静音喂给 LLM, 不让模型凭空选段</small></div>
+      <div class="row wrap">
+        <span class="badge">片长 ${fmtDur(ev.duration)}</span><span class="badge">字幕 ${ev.stats?.cue_count || 0} 条</span>
+        <span class="badge">场景 ${ev.stats?.scene_count || 0} 个</span><span class="badge">口播占比 ${Math.round((ev.stats?.speech_ratio || 0) * 100)}%</span>
+        <span class="badge">静音占比 ${Math.round((ev.stats?.silence_ratio || 0) * 100)}%</span></div>
+      <div class="faint" style="font-size:12px;max-height:150px;overflow:auto">${(ev.cues || []).slice(0, 12).map(c => `[${c.start}-${c.end}] ${esc(c.text)}`).join("<br>") || "无字幕证据"}</div></div>`;
+  });
+}
+function drawPlan(plan) {
+  studioPlanData = plan;
+  $("studioPlan").innerHTML = `<div class="sec"><div class="sh">剪辑计划 <small>${esc(plan.summary || "")}</small></div>
+    <b>${esc(plan.title || "未命名")}</b><div class="seglist">${(plan.segments || []).map((s, i) =>
+      `<div class="segrow"><span class="badge">${i + 1}</span><code>${s.start}s → ${s.end}s</code><span class="faint grow">${esc(s.reason || "")}</span></div>`).join("")}</div>
+    <div class="faint" style="font-size:12px">合计 ${fmtDur(plan.total_duration)} · 通过本地时间线校验</div></div>`;
+}
+async function studioPlan(btn) {
+  await act(btn, async () => {
+    const r = await api(`/api/items/${studioItem.id}/clip-plan`, "POST", clipBody());
+    drawPlan(r.plan); toast("剪辑计划已生成", "ok");
+  });
+}
+async function studioRender(btn) {
+  await act(btn, async () => {
+    await api(`/api/items/${studioItem.id}/clips`, "POST", clipBody());
+    toast("渲染任务已启动, 完成后产物会出现在右侧", "ok"); pollJobs();
+  });
+}
+async function loadClipList(id) {
+  if (!studioItem || studioItem.id !== +id || view !== "studio") return;
+  try {
+    const {clips} = await api(`/api/items/${id}/clips`);
+    setHtml($("clipList"), clips.length ? clips.map(c => `<div class="cliprow">
+      ${c.cover_path ? `<img src="${esc(c.cover_url)}" class="clipcover" onclick="openLb('${esc(c.video_url)}')">` : `<div class="clipcover none"></div>`}
+      <div class="grow"><b>${esc(c.title || "未命名剪辑")}</b>
+        <div class="faint" style="font-size:12px">#${c.id} · ${esc(c.aspect)} · ${fmtDur((c.plan || {}).total_duration || (c.end_sec - c.start_sec))} · ${fmtAgo(c.created_at)}</div>
+        <div class="row wrap" style="margin-top:5px">${(c.qa || {}).ok === true ? '<span class="badge ok">QA通过</span>' : '<span class="badge err">QA异常</span>'}
+          <span class="badge">${esc(c.status)}</span><span class="badge">${(c.qa || {}).width || "?"}×${(c.qa || {}).height || "?"}</span></div></div>
+      <div class="col" style="gap:5px;align-self:center">
+        <button class="btn sm" onclick="openLb('${esc(c.video_url)}')">预览</button>
+        <button class="btn sm primary" onclick="clipPublish(${c.id},this)">转发布</button></div>
+    </div>`).join("") : `<div class="empty">${ic("film")}还没有剪辑产物</div>`);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function clipPublish(cid, btn) {
+  await act(btn, async () => {
+    const r = await api(`/api/clips/${cid}/publish-item`, "POST");
+    toast(`已转为发布条目 #${r.item_id}, 正在补全字幕/元数据`, "ok"); pollJobs();
+  });
+}
+
+/* ═══ 数据运营: 日历 + 指标 + 选题反哺 ═══ */
+async function renderInsights() {
+  $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>把“发出去”变成“越发越准”：发布日历、平台/内容线/标题风格效果对比、下周动作建议。</p></div><div class="grow"></div>
+      <button class="btn" onclick="doVerify(this)">${ic("shield")}立即巡检/回流数据</button></div>
+    <div class="kpis" id="insKpis"></div>
+    <div class="insights">
+      <div class="col"><div class="card"><div class="card-h">下周建议 <small>LLM 优先, 规则兜底</small></div><div class="card-b" id="insSuggest">加载中…</div></div>
+        <div class="card"><div class="card-h">发布日历/队列</div><div class="card-b" id="insCal">加载中…</div></div></div>
+      <div class="col"><div class="card"><div class="card-h">维度对比</div><div class="card-b" id="insAgg">加载中…</div></div>
+        <div class="card"><div class="card-h">Top 稿件</div><div class="card-b" id="insTop">加载中…</div></div></div>
+    </div></div>`;
+  try {
+    // 建议可能跑 LLM, 不阻塞 KPI/日历/对比先出屏; 后端另有 6h 缓存
+    const [ov, cal] = await Promise.all([api("/api/analytics/overview"), api("/api/calendar")]);
+    drawInsights(ov, {suggestions: ["正在分析历史表现并生成建议…"], llm: false}, cal);
+    api("/api/analytics/suggestions").then(sg => {
+      const el = $("insSuggest");
+      if (el) drawSuggest(el, sg);
+    }).catch(() => {
+      const el = $("insSuggest");
+      if (el) setHtml(el, '<div class="empty">建议生成失败, 点巡检后重试</div>');
+    });
+  } catch (e) { toast(e.message, "err"); }
+}
+function drawSuggest(el, sg) {
+  setHtml(el, `<ol class="suggest">${(sg.suggestions || []).map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+    <div class="faint" style="font-size:11.5px">样本 ${sg.sample_size || 0} · ${sg.llm ? "LLM 已参与" : "LLM 不可用, 使用规则兜底"}${sg.cached ? " · 缓存" : ""}</div>`);
+}
+function aggTable(title, obj) {
+  const rows = Object.entries(obj || {});
+  return `<div class="sec"><div class="sh">${title}</div>${rows.length ? `<table class="table smtable"><thead><tr><th></th><th>条数</th><th>播放</th><th>均播</th><th>互动率</th></tr></thead><tbody>
+    ${rows.map(([k, a]) => `<tr><td>${esc(k)}</td><td>${a.count}</td><td>${fmtNum(a.views)}</td><td>${fmtNum(a.avg_view)}</td><td>${(a.avg_er * 100).toFixed(1)}%</td></tr>`).join("")}</tbody></table>` : '<div class="faint">暂无数据</div>'}</div>`;
+}
+function drawInsights(ov, sg, cal) {
+  const bp = ov.by_platform || {}, totalViews = Object.values(bp).reduce((a, x) => a + (x.views || 0), 0);
+  const totalLikes = Object.values(bp).reduce((a, x) => a + (x.likes || 0), 0);
+  setHtml($("insKpis"), [
+    ["回流样本", ov.rows?.length || 0, "item×platform 最新快照"], ["总播放", fmtNum(totalViews), "已接入平台"],
+    ["总点赞", fmtNum(totalLikes), "B站等可抓取指标"], ["建议", sg.llm ? "LLM" : "规则", sg.llm ? "模型生成" : "无模型时的本地规则"],
+  ].map(([k, v, s]) => `<div class="card kpi"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join(""));
+  drawSuggest($("insSuggest"), sg);
+  const days = {};
+  (cal.items || []).forEach(it => { const d = new Date((it.when || 0) * 1000).toLocaleDateString("zh-CN", {month: "numeric", day: "numeric", weekday: "short"}); (days[d] ||= []).push(it); });
+  setHtml($("insCal"), Object.keys(days).length ? Object.entries(days).map(([d, arr]) => `<div class="calday"><div class="cd">${esc(d)}</div>
+    ${arr.map(it => `<div class="calrow" onclick="go('queue','${it.status === "ready" ? "ready" : "published"}')">
+      <span class="badge ${it.dtime ? "info" : "vio"}">${it.dtime ? "定时" : "已发"}</span><b>${fmtDtime(it.when)}</b>
+      <span class="grow truncate">${esc(it.title || it.orig_title || "")}</span><span class="faint">${esc(it.line || "")}</span></div>`).join("")}</div>`).join("")
+    : '<div class="empty">近期没有定时/发布记录</div>');
+  setHtml($("insAgg"), `<div class="g2">${aggTable("按平台", ov.by_platform)}${aggTable("按内容线", ov.by_line)}
+    ${aggTable("按标题风格", ov.by_title_style)}${aggTable("按封面风格", ov.by_cover_style)}</div>`);
+  setHtml($("insTop"), (ov.top || []).length ? `<table class="table"><thead><tr><th>稿件</th><th>平台</th><th>播放</th><th>赞</th><th>互动率</th></tr></thead><tbody>
+    ${ov.top.slice(0, 12).map(r => `<tr><td><b>#${r.id}</b> ${esc((r.title || "").slice(0, 34))}<div class="faint" style="font-size:11px">${esc(r.line)} · ${esc(r.title_style)}</div></td>
+      <td>${esc(platsInfo[r.platform]?.name || r.platform)}</td><td>${fmtNum(r.view)}</td><td>${fmtNum(r.like)}</td><td>${(r.er * 100).toFixed(1)}%</td></tr>`).join("")}</tbody></table>`
+    : '<div class="empty">还没有回流指标。先点右上角巡检, 或等自动轮询。</div>');
+}
+
 /* ═══ 订阅源 ═══ */
 async function renderSources() {
-  if (!$("srcBody")) $("view").innerHTML = `<div class="page">
+  const _srcBody = $("srcBody");
+  if (!_srcBody || !_srcBody.innerHTML) $("view").innerHTML = `<div class="page">
     <div class="page-h"><div><p>频道 / 搜索词 / 抖音主页。轮询把新视频入库到「待下载」。</p></div><div class="grow"></div>
       <button class="btn primary" onclick="doPoll(this)">${ic("rss")}立即轮询全部</button></div>
     <div class="card" style="margin-bottom:12px"><div class="card-h">添加源</div><div class="card-b">
       <div class="g2" style="grid-template-columns:150px 130px minmax(0,1fr)">
         <label class="field"><span class="lab">名称</span><input id="newsrc-name" class="input" placeholder="字母/数字/_"></label>
         <label class="field"><span class="lab">类型</span><select id="newsrc-kind" class="select" onchange="srcKindHint()">
-          <option value="channel">频道 channel</option><option value="search">搜索 search</option><option value="douyin">抖音 douyin</option></select></label>
+          <option value="channel">频道 channel</option><option value="search">搜索 search</option><option value="douyin">抖音 douyin</option><option value="rss">RSS/Atom</option></select></label>
         <label class="field"><span class="lab">URL</span><input id="newsrc-url" class="input" placeholder="https://www.youtube.com/@channel/videos"></label>
       </div>
       <div class="g2" style="grid-template-columns:150px 130px 130px minmax(0,1fr) auto;margin-top:10px;align-items:end">
@@ -843,6 +1152,12 @@ async function renderSources() {
         <label class="field"><span class="lab">字幕策略</span><select id="newsrc-sub" class="select">
           <option value="">跟随内容线</option><option>always</option><option>auto</option><option>subs_only</option><option>never</option></select></label>
         <button class="btn primary" onclick="srcAdd(this)">${ic("plus")}添加</button>
+      </div>
+      <div class="g2" id="rssFilterBox" style="grid-template-columns:1fr 1fr 120px 120px;margin-top:10px">
+        <label class="field"><span class="lab">包含关键词 <small>RSS, 逗号分隔</small></span><input id="newsrc-inc" class="input" placeholder="命中任一才入库"></label>
+        <label class="field"><span class="lab">排除关键词 <small>RSS, 逗号分隔</small></span><input id="newsrc-exc" class="input" placeholder="标题命中则跳过"></label>
+        <label class="field"><span class="lab">最短时长秒</span><input id="newsrc-mind" type="number" min="0" class="input"></label>
+        <label class="field"><span class="lab">最长时长秒</span><input id="newsrc-maxd" type="number" min="0" class="input"></label>
       </div>
       <div class="hint faint" id="srcHint" style="font-size:11.5px;margin-top:8px"></div>
     </div></div>
@@ -873,12 +1188,14 @@ async function renderSources() {
   } catch (e) { toast(e.message, "err"); }
 }
 function srcKindHint() {
-  const k = $("newsrc-kind")?.value, u = $("newsrc-url"), h = $("srcHint");
+  const k = ($("newsrc-kind")?.value || "channel"), u = $("newsrc-url"), h = $("srcHint");
   if (!u || !h) return;
   const M = {channel: ["https://www.youtube.com/@channel/videos", "频道 / 播放列表链接, yt-dlp 支持的站点都行。"],
              search: ["ytsearch5:搜索关键词", "格式 ytsearch[数量]:关键词, 数量 = 每轮拉取量。"],
-             douyin: ["https://www.douyin.com/user/MS4wLjAB…", "抖音用户主页需要 f2 + 抖音 cookie(设置 → 抖音源); 也可填单条视频/图集链接, 免 cookie。"]}[k];
+             douyin: ["https://www.douyin.com/user/MS4wLjAB…", "抖音用户主页需要 f2 + 抖音 cookie(设置 → 抖音源); 也可填单条视频/图集链接, 免 cookie。"],
+             rss: ["https://rsshub.app/bilibili/user/video/123456", "RSS/Atom feed; 可接 RSSHub/博客/频道 feed, 下方关键词与时长过滤生效。"]}[k] || ["https://www.youtube.com/@channel/videos", ""];
   u.placeholder = M[0]; h.textContent = M[1];
+  const rf = $("rssFilterBox"); if (rf) rf.style.display = k === "rss" ? "grid" : "none";
 }
 function drawLineList() { const el = $("linelist"); if (el) el.innerHTML = [...linesSeen].sort().map(l => `<option value="${esc(l)}">${esc(lineName(l))}</option>`).join(""); }
 async function srcToggle(name, on) {
@@ -894,7 +1211,9 @@ async function srcAdd(btn) {
   const g = id => $(id).value.trim();
   await act(btn, async () => {
     await api("/api/sources", "POST", {name: g("newsrc-name"), url: g("newsrc-url"), kind: g("newsrc-kind"), line: g("newsrc-line"),
-      limit: g("newsrc-limit"), tid: g("newsrc-tid"), subtitle: g("newsrc-sub")});
+      limit: g("newsrc-limit"), tid: g("newsrc-tid"), subtitle: g("newsrc-sub"),
+      keyword_include: g("newsrc-inc"), keyword_blacklist: g("newsrc-exc"),
+      min_duration: g("newsrc-mind"), max_duration: g("newsrc-maxd")});
     for (const id of ["newsrc-name", "newsrc-url", "newsrc-limit", "newsrc-tid"]) $(id).value = "";
     toast("已添加, 下一轮轮询生效", "ok"); renderSources();
   });
@@ -1040,6 +1359,7 @@ async function pollJobs() {
     if (finished) {
       await loadStats();
       if (view === "queue") { await loadItems(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
+      if (view === "studio" && studioItem) loadClipList(studioItem.id);
     }
   } catch (e) {}
 }

@@ -1,6 +1,6 @@
 # AGENTS.md — 给 coding agent 的仓库导引
 
-视频搬运中台: 订阅源→yt-dlp下载→whisper字幕→LLM元数据→审核→多平台投递。
+本地优先 AI 视频内容操作系统: 订阅/RSS/单链接/浏览器插件/本地导入→下载→字幕/配音/元数据→素材资产/AI剪辑→审核→分平台文案→多平台投递→指标回流。
 本地私有, 无鉴权(仅 127.0.0.1), 数据全在 `data/`(已 gitignore)。
 
 ## 结构速查
@@ -8,9 +8,9 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 15 个模块: config(覆盖层) db(sqlite) downloader(下载+黑段修剪+本地导入+封面:build_covers 源缩略图优先/抽帧兜底→模糊底竖版→横竖分别压钩子字+闲时窗+抖音源接入) precheck(撞稿) subtitle(whisper+烧录+资源策略) metagen(LLM) llm(后端适配) missions(B站活动) uploader(B站投递) multipub(sau多平台+平台中枢) progress errfmt(子进程错误归类) notify(多渠道推送) dubbing(TTS配音) douyin_src(抖音源适配) |
+| `pipeline/` | 20 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) |
 | `web/app.py` | FastAPI 控制台后端, 全部 API + 后台任务 + 调度器 + 启动调和 |
-| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由六视图: dashboard/queue/sources/platforms/jobs/settings) |
+| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由九视图: dashboard/queue/library/studio/insights/sources/platforms/jobs/settings) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
 | `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(23 个 hub_* 工具进 dsh 工具系统) |
 | `vendor/sau/` | social-auto-upload vendored 副本(见 PATCHES.md 本地补丁清单) |
@@ -29,6 +29,10 @@
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
 - **配音在烧录后**: 链序固定 字幕烧录→配音换音轨, `video_dub.mp4` 必然已带烧录字幕; 重跑时两个守卫都按 stem 判断(video_sub/video_dub 都不再烧), 改任一处必须同步另一处
+- **v3 资产/剪辑/运营底座**: sqlite v6 增 `media_info/qa_report/platform_meta/subtitle_text` + `clips/post_metrics/items_fts`; clips 是母素材子资产不替代 items 状态机, 转发布走 `clips.clip_to_item` 复制成 `platform=local` 新条目后接原处理链。LLM 剪辑计划必须经 `clips.validate_plan` 时间越界/重叠校验, 渲染命令只能由本地 `_ffmpeg_concat_cmd` 确定性生成
+- **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义
+- **分平台文案**: `items.platform_meta` JSON 只能经 `pmeta.clean` 清洗入库; 投递读取统一走 `pmeta.variant(item, platform)`——B站 biliup 与 sau 腿都必须用它, 不能各自直接读 title/description/tags
+- **RSS/单链接/插件**: `kind: rss` 由 `rss_src.poll` 入库; 任意链接入队走 `POST /api/import-url`/`ingest.import_url`; 浏览器扩展 Origin 只对 `/api/import-url` 放行, 其他写接口不得放宽
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿
@@ -65,5 +69,5 @@ curl -s http://127.0.0.1:8600/api/stats        # 服务在跑时
 
 - **sau 上传器异构**: 每平台浏览器自动化特征各异, 风控改版即碎——以"投递结果记账+补投"兜底而非预判全部风控
 - **Docker 场景受限**: 容器内跑不了有头浏览器(扫码登录需宿主机先 login-extra 生成 cookie 再挂载); B站 QR 登录走 API 不受限
-- **前端无框架**: `web/static/` = index.html(外壳+弹层)/app.js(逻辑)/style.css(设计变量+组件); 原生 JS 无构建链。加视图: `VIEWS` 登记 + `route()` 分发表加渲染函数 + `renderNav` 加入口。颜色只用 CSS 变量(明暗主题共用), 不写死色值
+- **前端无框架**: `web/static/` = index.html(外壳+弹层)/app.js(逻辑)/style.css(设计变量+组件); 原生 JS 无构建链。加视图: `VIEWS` 登记 + `route()` 分发表加渲染函数 + `renderNav` 加入口。颜色只用 CSS 变量(明暗主题共用), 不写死色值; 内联事件函数必须是 app.js 顶层函数, `frontend_smoke.mjs` 同步补断言
 - **官网** `docs/`(GitHub Pages 根): index.html 单文件自包含无外链资源; 控制台示意是 CSS 模型+示例数据, 不放含真实账号/稿件的截图

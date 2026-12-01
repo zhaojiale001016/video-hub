@@ -152,7 +152,7 @@ missions:
 
 # ============================================================
 # 订阅源 —— 以下为示例, 按需增删(UI「⚙ 设置」底部可加源)
-# kind: channel(频道/videos) | search(ytsearch关键词) | douyin(抖音主页/单条)
+# kind: channel(频道/videos) | search(ytsearch关键词) | douyin(抖音主页/单条) | rss(RSS/Atom feed)
 # line: 自定义内容线名(小写字母/数字/_/- ≤20字符), 无内置线名,
 #       可自由定义如 gaming/cooking/asmr; 线名驱动 subtitles.policy、
 #       missions.match、llm.line_styles 三处同名 key 的配置
@@ -196,3 +196,16 @@ sources:
   #   enabled: true
   # 主页订阅需 f2+抖音cookie(设置 douyin_cookie / 环境变量 DOUYIN_COOKIE);
   # url 也可直接填单条视频/图集链接(每轮只入队该条, 无需cookie/f2)
+  #
+  # RSS/Atom 源(兼容 RSSHub/博客/频道 feed; 条目链接交回 yt-dlp 下载):
+  # - name: rss_my_feed
+  #   kind: rss
+  #   url: "https://rsshub.app/bilibili/user/video/123456"
+  #   line: vlog
+  #   tid: 21
+  #   limit: 10
+  #   keyword_include: ["美食", "旅行"]    # 可选, 命中任一才入库
+  #   keyword_blacklist: ["广告"]          # 可选, 标题命中即跳过
+  #   min_duration: 60                    # 可选, feed 提供时长时才生效
+  #   max_duration: 3600
+  #   enabled: true

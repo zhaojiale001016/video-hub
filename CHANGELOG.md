@@ -1,5 +1,38 @@
 # Changelog
 
+## v3.0.0 (2026-12-01) — 内容操作系统: 素材库 + AI 剪辑工坊 + 采集扩展 + 发布运营闭环
+
+**定位升级**
+
+video-hub 从「多平台搬运流水线」升级为**本地优先的 AI 视频内容操作系统**: 采集层(订阅/RSS/单链接/浏览器插件/本地) → 资产层(媒体信息/QA/全文索引) → 智能层(字幕/场景/静音证据) → 创作层(AI/人工高光剪辑) → 分发层(分平台文案/12平台逐腿投递) → 反馈层(指标回流/选题建议)。
+
+**新功能**
+
+- **feat(assets)**: 内容资产库底座——`media_info`(分辨率/时长/编码/大小)、`qa_report`(可探测/可解码/流完整性)、`subtitle_text` 入库; SQLite FTS5 trigram 全文索引覆盖标题/简介/标签/UP主/字幕, 两字中文查询自动回退 LIKE+字幕扫描。处理完成与本地导入后自动探测建索引; `POST /api/items/{id}/refresh-asset` 可手工重建
+- **feat(clips)**: AI 二创剪辑工坊——`pipeline/clips.py` 生成证据包(字幕 cue/场景边界/静音段/口播密度) → LLM 输出受 schema 约束的 `story_plan` 风格选段 → 本地 validator 拒绝/裁掉越界与重叠段 → ffmpeg 确定性 concat+画幅裁剪渲染 → 完整解码 QA。支持人工时间段跳过 AI, 9:16/16:9/1:1/4:3 四种画幅; clips 落 `clips` 表并挂在母素材下, 可预览/转发布条目接回原有字幕/元数据/审核/投递链
+- **feat(ingest)**: `POST /api/import-url` 单链接采集——任意 yt-dlp 支持 URL 直接入队并可立即处理; 链接解析失败时退化为 URL 哈希条目, 把真实错误留给下载层
+- **feat(rss)**: 新订阅源 `kind: rss`——兼容 RSS/Atom/RSSHub/博客 feed, 支持包含/排除关键词、时长与限量过滤; YouTube/B站/抖音链接归一真实平台 ID, 与频道订阅共用去重键
+- **feat(extension)**: `extension/chrome/` 一键采集插件——当前页/右键链接发送到本机 video-hub, 服务地址/内容线/是否立即处理本地保存; 仅放行 `/api/import-url` 合约口, 不放宽其他控制台写接口
+- **feat(platform_meta)**: 分平台文案版本——条目详情可按平台覆盖标题/简介/标签/封面/定时, 未填字段回退通用版本; B站 biliup 腿与 sau 各平台腿统一走 `pipeline/pmeta.py` 生效, `cover=auto` 表示该平台推荐封面接管
+- **feat(ops)**: 发布运营闭环——`GET /api/calendar` 发布日历/队列; B站巡检统计同步写入 `post_metrics` 历史快照; `GET /api/analytics/overview` 按平台/内容线/标题风格/封面风格聚合对比并输出 Top 稿件; `GET /api/analytics/suggestions` LLM 生成下周选题建议(不可用则规则兜底)
+
+**控制台**
+
+- 新增三视图: **素材库**(单链接采集/全文搜索/QA/剪辑计数/重探测)、**创作工坊**(证据包/剪辑计划/渲染产物/转发布)、**数据运营**(KPI/建议/日历/维度对比/Top 稿件)
+- 条目详情新增「分平台文案」面板; 队列卡片仍保持原有审核/封面/投递工作流
+- 订阅源表单支持 RSS 类型及关键词/时长过滤; 导航升级为九个视图
+- 前端冒烟同步覆盖新视图骨架、RSS 表单提交体、分平台文案 PATCH 体
+
+**数据与兼容**
+
+- sqlite 迁移 v6(只追加): items 增 `media_info/qa_report/platform_meta/subtitle_text`, 新表 `clips/post_metrics/items_fts`; 旧 `items.stats` 自动兼容进运营聚合
+- 新模块: `pipeline/assets.py`、`clips.py`、`rss_src.py`、`ingest.py`、`pmeta.py`; 未 vendored 任何 GPL/AGPL 代码
+- API 新增: `GET /api/library`、`GET /api/items/{id}`、`POST /api/items/{id}/evidence|clip-plan|clips`、`GET /api/items/{id}/clips`、`GET /api/clips/{id}/file`、`POST /api/clips/{id}/publish-item`、`POST /api/import-url`、运营三件套
+
+**测试**
+
+- 后端+集成+真实 ffmpeg 渲染用例补齐, 全量 290+ 通过; 前端 node 假 DOM 冒烟继续覆盖内联函数/转义/批量/设置键同步
+
 ## v2.8.0 (2026-12-01) — 变现链路放宽 + 文件清理一致性修复
 
 **新功能/增强**

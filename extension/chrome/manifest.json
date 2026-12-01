@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Video Hub 一键采集",
+  "version": "1.0.0",
+  "description": "把当前视频页一键发送到本机 Video Hub 内容操作系统",
+  "permissions": ["activeTab", "storage", "contextMenus", "tabs"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_popup": "popup.html", "default_title": "发送到 Video Hub"},
+  "icons": {"128": "icon.png"}
+}
