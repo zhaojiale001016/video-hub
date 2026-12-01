@@ -162,10 +162,18 @@ def pick_mission(cfg: dict, line: str, item: dict | None = None) -> dict | None:
         ctx = " ".join([item.get("title") or "", " ".join(tags),
                         src.get("category") or "", _tid_name(item.get("tid") or 0),
                         item.get("orig_title") or "", item.get("uploader") or ""])
+    # 打分: 关键词命中活动名/描述是基础分(必须≥1才候选), 命中稿件语境额外加权。
+    # 语境命中只排序不设门槛——关键词本就是按线配置的, 线级语义已经框定范围;
+    # 老逻辑要求双向命中, 外语片的译制标题/标签常常字面不含关键词("丛林小屋"
+    # 不含"探险"), 大面积错过本属同一主题的活动。
     best, best_score = None, 0
     for m in missions:
         text = m["name"] + m.get("desc", "")
-        score = sum(1 for kw in prefs if kw in text and (not ctx or kw in ctx))
+        hits = sum(1 for kw in prefs if kw in text)
+        if not hits:
+            continue
+        ctx_bonus = sum(1 for kw in prefs if kw in text and ctx and kw in ctx)
+        score = hits * 2 + ctx_bonus
         if score > best_score:
             best, best_score = m, score
     return best

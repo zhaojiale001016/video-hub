@@ -465,3 +465,45 @@ def test_commentary_burn_skipped_when_input_already_burned():
     from pipeline import dubbing
     src = inspect.getsource(dubbing._maybe_dub_impl)
     assert 'Path(video).stem == "video"' in src
+
+
+def test_tencent_declare_original_env_matrix(monkeypatch):
+    """视频号声明原创环境变量: auto 仅 local 勾; always 恒勾; never 恒不勾; 搬运默认不勾。"""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+    from pipeline import multipub
+    import subprocess
+
+    seen = []
+
+    class R:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("env", {}).get("SAU_TENCENT_DECLARE_ORIGINAL"))
+        return R()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(multipub, "_sau_py", lambda c: "python")
+    monkeypatch.setattr(multipub, "_account", lambda c, p: "main")
+
+    base_item = {"id": 1, "title": "t", "tags": [], "description": "d", "file_path": "/tmp/x.mp4"}
+    cfg = {"settings": {}, "extra_platforms": {"tencent": {}}}
+
+    # auto + 搬运 → 不勾
+    multipub.publish_to("tencent", dict(base_item, platform="youtube"), cfg)
+    assert seen[-1] is None
+    # auto + local → 勾
+    multipub.publish_to("tencent", dict(base_item, platform="local"), cfg)
+    assert seen[-1] == "1"
+    # always + 搬运 → 勾(用户显式选择)
+    cfg2 = {"settings": {}, "extra_platforms": {"tencent": {"declare_original": "always"}}}
+    multipub.publish_to("tencent", dict(base_item, platform="youtube"), cfg2)
+    assert seen[-1] == "1"
+    # never + local → 不勾
+    cfg3 = {"settings": {}, "extra_platforms": {"tencent": {"declare_original": "never"}}}
+    multipub.publish_to("tencent", dict(base_item, platform="local"), cfg3)
+    assert seen[-1] is None

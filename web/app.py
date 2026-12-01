@@ -345,7 +345,8 @@ def get_platforms():
         return {"account": c.get("account") or "main",
                 "offset_min": c.get("offset_min") or 0,
                 "headed": bool(c.get("headed")),
-                "declaration": c.get("declaration") or ""}
+                "declaration": c.get("declaration") or "",
+                "declare_original": c.get("declare_original") or "auto"}
 
     for p in multipub.SAU_PLATFORMS:
         c = ep.get(p) or {}

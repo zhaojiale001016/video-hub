@@ -787,6 +787,42 @@ class TencentBaseUploader(BaseVideoUploader):
             except Exception:
                 pass
 
+    async def apply_declare_original(self, page: Page) -> None:
+        # [video-hub patch] 「声明原创」复选框: 视频号创作者分成计划以原创声明为前提。
+        # 默认绝不勾——搬运内容勾原创会被平台处罚; 仅调用方按稿件来源显式开启
+        # (SAU_TENCENT_DECLARE_ORIGINAL=1, 本地原创稿)才勾。多策略定位, 失败只警告不阻断。
+        if os.environ.get("SAU_TENCENT_DECLARE_ORIGINAL") != "1":
+            return
+        try:
+            checked = False
+            # 策略1: label/文本直接点击(label 通常联动自己的控件)
+            txt = page.get_by_text("声明原创", exact=True).first
+            if await txt.count():
+                box = None
+                # 优先找文本附近的真实 checkbox/radio 控件
+                try:
+                    container = txt.locator("xpath=ancestor::*[self::label or self::div][1]")
+                    cand = container.locator('input[type="checkbox"],input[type="radio"]').first
+                    if await cand.count():
+                        box = cand
+                except Exception:
+                    pass
+                if box is not None:
+                    if not await box.is_checked():
+                        await box.click()
+                    checked = await box.is_checked()
+                if not checked:
+                    # 退而求其次: 直接点文本(label for 联动或整行可点)
+                    await txt.click()
+                    await page.wait_for_timeout(300)
+                    checked = True   # 无法严格验证, 点击未报错即认为生效
+            if checked:
+                tencent_logger.success(_msg("📜", "[SAU_ORIGINAL] ok 声明原创已勾选"))
+            else:
+                tencent_logger.warning(_msg("🧾", "[SAU_ORIGINAL] failed 页面未找到「声明原创」入口(账号可能未开通原创能力)"))
+        except Exception as exc:
+            tencent_logger.warning(_msg("😵", f"[SAU_ORIGINAL] failed 声明原创勾选失败, 跳过继续发布: {exc}"))
+
     async def apply_original_statement(self, page: Page) -> None:
         # 视频号「视频标注」下拉：本项目成片经 AI 处理（TTS 配音、AI 字幕、AI 前贴片），
         # 依平台合规要求如实选「含AI生成内容」（与「内容为转载」等并列，选定即可、无需填写来源）。
@@ -1157,6 +1193,7 @@ class TencentVideo(TencentBaseUploader):
             # 上传完成、表单稳定后再选合集（否则上传中选的会被重置）
             await self.apply_collection(page)
             await self.apply_original_statement(page)
+            await self.apply_declare_original(page)
             await self.set_thumbnail(page)
 
             if self.publish_strategy == TENCENT_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:

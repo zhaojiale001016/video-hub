@@ -927,6 +927,12 @@ async function renderPlatPage() {
             title="cookie 文件名后缀, 换账号需重新扫码" onchange="platSet('${id}','account',this.value.trim())"></label>
           <label class="field"><span class="lab">声明</span><input class="input sm" value="${esc(p.declaration || "")}" placeholder="如: 内容由AI生成"
             onchange="platSet('${id}','declaration',this.value.trim())"></label>
+          ${p.id === "tencent" ? `<label class="field"><span class="lab">声明原创</span>
+            <select class="select sm" title="视频号创作者分成以原创声明为前提; 搬运稿勾原创会被平台处罚"
+              onchange="platSet('${id}','declare_original',this.value)">
+              <option value="auto" ${(p.declare_original || "auto") === "auto" ? "selected" : ""}>仅原创线自动勾</option>
+              <option value="always" ${p.declare_original === "always" ? "selected" : ""}>全部勾</option>
+              <option value="never" ${p.declare_original === "never" ? "selected" : ""}>不勾</option></select></label>` : ""}
           <label class="check" style="grid-column:1/-1" title="浏览器可见, 可人工过风控验证码">
             <input type="checkbox" ${p.headed ? "checked" : ""} onchange="platSet('${id}','headed',this.checked)">有头模式（投递时显示浏览器窗口）</label>
         </div>`;

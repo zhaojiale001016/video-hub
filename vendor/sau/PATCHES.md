@@ -40,3 +40,10 @@
 # 4. 跑测试: python -m pytest tests/test_multipub.py  (mock 校验各平台命令合法)
 # 5. 每个已启用平台跑一遍 login-extra + 单条试投
 ```
+
+## tencent_uploader/main.py — 声明原创勾选(2026-12-01)
+- 新增 `apply_declare_original`: 仅当 `SAU_TENCENT_DECLARE_ORIGINAL=1` 时勾「声明原创」复选框
+  (视频号创作者分成计划前提; 默认绝不勾——搬运内容勾原创会被罚)。
+  多策略定位(label 联动/就近控件), 失败只警告不阻断, 日志打 `[SAU_ORIGINAL] ok|failed` 标记。
+- 上传主流程在 `apply_original_statement` 之后调用。
+- 上游无对应能力, 属 video-hub 私有补丁; 更新上游时注意保留。

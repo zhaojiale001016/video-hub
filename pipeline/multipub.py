@@ -283,6 +283,11 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         # 视频号「视频标注」: 搬运内容默认不勾AI标注; 设置 tencent_content_label 可指定文案
         env["SAU_TENCENT_CONTENT_LABEL"] = C.get_setting(
             cfg, "tencent_content_label", "none") or "none"
+        # 视频号「声明原创」(创作者分成计划前提): auto=仅本地原创稿勾; 搬运稿勾原创会被罚。
+        # extra_platforms.tencent.declare_original: auto(默认)/always/never
+        dgo = str(p_cfg.get("declare_original") or "auto")
+        if dgo == "always" or (dgo == "auto" and item.get("platform") == "local"):
+            env["SAU_TENCENT_DECLARE_ORIGINAL"] = "1"
     try:
         progress.set_stage(iid, f"{name}投递中", None, "浏览器自动化投稿")
         r = subprocess.run(cmd, capture_output=True, text=True,
