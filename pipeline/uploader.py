@@ -37,22 +37,28 @@ def _cookie(cfg: dict) -> str:
     return C.abs_path(cfg, C.get_setting(cfg, "biliup_cookie", "data/cookies.json"))
 
 
-def _delete_files(item: dict):
+def _delete_files(item: dict, db=None):
     """删除条目本地文件(视频+封面+字幕整目录)，DB记录保留用于去重。
     目录护栏: 只整删 download_dir/<id>/ 约定布局; 非常规路径只删文件本身,
-    防 file_path 异常时 rmtree 误删父目录。"""
+    防 file_path 异常时 rmtree 误删父目录。
+    传 db 时同步清空路径字段——否则库里留着悬空路径, 前端按"有文件"渲染,
+    封面编辑/补投/预览全部对不存在的文件操作。"""
     try:
         import shutil
         fp = item.get("file_path")
-        if not fp:
-            return
-        parent = Path(fp).parent
-        if parent.name == str(item.get("id")):
-            shutil.rmtree(parent, ignore_errors=True)
-        else:
-            Path(fp).unlink(missing_ok=True)
+        if fp:
+            parent = Path(fp).parent
+            if parent.name == str(item.get("id")):
+                shutil.rmtree(parent, ignore_errors=True)
+            else:
+                Path(fp).unlink(missing_ok=True)
     except OSError:
         pass
+    if db is not None and item.get("id"):
+        db.update(item["id"], file_path="", cover_path="",
+                  cover_portrait_path="", subtitle_path="")
+        for k in ("file_path", "cover_path", "cover_portrait_path", "subtitle_path"):
+            item[k] = ""
 
 
 def _to_bytes(v: str, unit: str) -> float:
@@ -212,7 +218,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
             raise PublishError("勾选的平台均未启用或未知，无成功投递腿")
         db.mark_published(item_id, item.get("bvid") or "", "全部平台已投递(去重)")
         if C.get_setting(cfg, "delete_after_publish", False):
-            _delete_files(item)
+            _delete_files(item, db)
         return item.get("bvid") or ""
 
     # —— 条目级拦截(全平台腿生效, 不只B站; 已有成功腿=内容已审过, 补投不重检) ——
@@ -240,7 +246,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                 # 高度相似=确认重复: 该内容已存在, 全平台停发+清理
                 db.set_status(item_id, "skipped",
                               fail_reason=f"{msg} —— 已自动清理")
-                _delete_files(item)
+                _delete_files(item, db)
                 raise PublishError(f"{msg} —— 已自动跳过+删除文件")
             raise PublishError(f"{msg} —— 全平台拦截, 确认非重复后「强制发」")
 
@@ -263,7 +269,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
             db.mark_published(item_id, item.get("bvid") or "", "仅多平台投递")
             if C.get_setting(cfg, "delete_after_publish", False) \
                     and all_selected_done(item, cfg, merged):
-                _delete_files(item)
+                _delete_files(item, db)
             return item.get("bvid") or ""
         if done:  # 已有成功平台(如B站/抖音已发): 保持 published 不回退, 腿失败只记账
             raise PublishError("本轮重试平台全部失败(已有成功平台, 保持 published)")
@@ -384,7 +390,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                           out[-1000:] if bvid else "多平台投递成功(B站未成功)")
         if C.get_setting(cfg, "delete_after_publish", False) \
                 and all_selected_done(item, cfg, results):
-            _delete_files(item)
+            _delete_files(item, db)
         return bvid or item.get("bvid") or ""
     if done:  # 历史已有平台成功, 保持 published 不回退
         raise PublishError("本轮重试平台全部失败(已有成功平台, 保持 published)")

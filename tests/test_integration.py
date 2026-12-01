@@ -572,3 +572,41 @@ def test_import_accepts_dub_policy(app_client, monkeypatch, tmp_path):
     bad = c.post("/api/import/upload", content=b"\x00" * 2048,
                  params={"filename": "v2.mp4", "dub": "xx", "process": "false"})
     assert bad.status_code == 400
+
+
+def test_delete_files_clears_db_paths(app_client, tmp_path):
+    """删文件必须同步清库路径字段: 悬空路径会让前端按"有文件"渲染(封面编辑/补投全对空气操作)。"""
+    c, db = app_client
+    from pipeline import uploader
+    assert db.insert_item({"platform": "youtube", "source_id": "x1", "source_name": "s",
+                           "orig_title": "t"}) is not None
+    row0 = db.conn.execute("SELECT id FROM items WHERE source_id='x1'").fetchone()
+    d = tmp_path / str(row0["id"])     # 目录护栏只整删 download_dir/<id>/ 约定布局
+    d.mkdir()
+    (d / "video_sub.mp4").write_bytes(b"x")
+    (d / "cover.jpg").write_bytes(b"x")
+    item = {"id": row0["id"], "file_path": str(d / "video_sub.mp4"), "cover_path": str(d / "cover.jpg"),
+            "cover_portrait_path": str(d / "cover_p.jpg"), "subtitle_path": str(d / "a.srt")}
+    db.update(row0["id"], file_path=item["file_path"], cover_path=item["cover_path"],
+              cover_portrait_path=item["cover_portrait_path"],
+              subtitle_path=item["subtitle_path"], status="ready")
+    uploader._delete_files(item, db)
+    row = db.get(item["id"])
+    assert row["file_path"] == "" and row["cover_path"] == ""
+    assert row["cover_portrait_path"] == "" and row["subtitle_path"] == ""
+    assert not d.exists()          # 约定布局整目录已删
+
+
+def test_decorate_zeroes_dangling_paths(app_client, tmp_path):
+    """_decorate 对悬空路径(文件已不在)按无文件回话, 不给可预览 URL。"""
+    c, db = app_client
+    assert db.insert_item({"platform": "youtube", "source_id": "x2", "source_name": "s",
+                           "orig_title": "t"}) is not None
+    row0 = db.conn.execute("SELECT id FROM items WHERE source_id='x2'").fetchone()
+    db.update(row0["id"], file_path=str(tmp_path / "gone.mp4"),
+              cover_path=str(tmp_path / "gone.jpg"), status="published")
+    r = c.get("/api/items?status=published&limit=200")
+    assert r.status_code == 200
+    it = next(x for x in r.json()["items"] if x["id"] == row0["id"])
+    assert it["file_path"] == "" and it["cover_path"] == ""
+    assert it["file_path_url"] == "" and it["cover_path_url"] == ""

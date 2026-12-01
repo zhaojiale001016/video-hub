@@ -445,6 +445,8 @@ def _decorate(r: dict) -> dict:
     for k, kind in (("file_path", "video"), ("cover_path", "cover"),
                     ("cover_portrait_path", "portrait")):
         p = r.get(k) or ""
+        if p and not Path(p).is_file():
+            p = r[k] = ""        # 悬空路径(旧数据/外部删除)按无文件回话, 防前端对空气操作
         url = ""
         if p:
             try:
@@ -564,7 +566,7 @@ def skip(item_id: int):
     if _item_busy(item_id):
         raise HTTPException(400, "该条目正在处理中，等任务结束再跳过")
     db.set_status(item_id, "skipped")
-    uploader._delete_files(item)
+    uploader._delete_files(item, db)
     return {"ok": True}
 
 
@@ -652,7 +654,7 @@ def bulk(body: dict = Body(...)):
             db.unskip(it["id"])
         else:
             db.set_status(it["id"], "skipped")
-            uploader._delete_files(it)
+            uploader._delete_files(it, db)
         done.append(it["id"])
     return {"ok": True, "action": action, "done": len(done), "skipped": len(skipped),
             "ids": done[:200]}
@@ -721,8 +723,7 @@ def delete_files(item_id: int):
         raise HTTPException(400, "仅已发布稿件可清理文件")
     if _item_busy(item_id):
         raise HTTPException(400, "该条目有任务在跑，等结束再清理")
-    uploader._delete_files(item)
-    db.update(item_id, file_path="", cover_path="", subtitle_path="")
+    uploader._delete_files(item, db)
     return {"ok": True}
 
 
@@ -1371,7 +1372,7 @@ def _reconcile():
         if uploader.all_selected_done(it, cfg):
             orphans.append(it["id"])
             if auto_del:
-                uploader._delete_files(it)
+                uploader._delete_files(it, db)
         else:
             pending.append(it["id"])
     if orphans:
