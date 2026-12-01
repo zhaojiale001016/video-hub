@@ -43,6 +43,17 @@ assert.ok(els.nav.innerHTML.includes(">6<"), "待下载应合并 new+downloaded"
 assert.ok(els.foot.innerHTML.includes("1 个失效"), els.foot.innerHTML);
 assert.ok(els.kpis.innerHTML.includes("其中 1 条处理中"));
 assert.ok(els.dashLogin.innerHTML.includes("抖音") && els.dashLogin.innerHTML.includes("badge err"));
+assert.ok(els.dashAuto.innerHTML.includes("全天") && !els.dashAuto.innerHTML.includes("不限"), "闲时窗空值应为全天");
+
+// 自动化卡: 配音开时展示模式·后端 + 线级例外 + 自动适配提示, 不是一个干巴巴的开
+run(`_auto = {settings: {idle_window: ""}, subtitles: {enabled: true, policy: {relax: "never"}},
+     dub: {enabled: true, mode: "commentary", backend: "edge", lines: {music: false, asmr: false}}}; _autoAt = Date.now()`);
+await run(`view = "dashboard"; loadAuto()`);
+const da = els.dashAuto.innerHTML;
+assert.ok(da.includes("commentary · edge"), "配音徽标缺模式·后端");
+assert.ok(da.includes("2 线关") && da.includes("自动适配"), "配音例外/适配提示缺失");
+assert.ok(da.includes("1 线定制"), "字幕线定制计数缺失");
+run(`_auto = null; _autoAt = 0`);
 
 // —— esc: 五个危险字符全转 ——
 assert.equal(run(`esc("<img src=x onerror='a(1)'> & \\"q\\"")`),

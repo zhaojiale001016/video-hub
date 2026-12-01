@@ -237,13 +237,24 @@ async function loadAuto() {
   if (view !== "dashboard") return;
   const s = _auto.settings || {}, on = v => v ? '<span class="badge ok">开</span>' : '<span class="badge">关</span>';
   const f = (k, v) => `<div class="f"><span>${k}</span><b>${v}</b></div>`;
+  // 配音不是"一开全开": 徽标旁标出例外, 悬停讲清三级判定
+  const dub = _auto.dub || {}, sub = _auto.subtitles || {};
+  const dubOff = Object.entries(dub.lines || {}).filter(([, v]) => v === false).map(([k]) => k);
+  const dubVal = !dub.enabled ? on(false) :
+    `<span class="badge ok" title="三级判定: 内容线开关(设置页) → 条目可单条指定强制/不配 → 口播过少的素材(纯音乐/空镜)自动跳过">${esc(dub.mode || "subtitle")} · ${esc(dub.backend || "edge")}</span>` +
+    (dubOff.length ? ` <small class="faint" title="已按线关闭: ${esc(dubOff.join("、"))}">${dubOff.length} 线关</small>` : "") +
+    ` <small class="faint" title="片长<10s、有效口播<30字、口播覆盖率<4% 的素材自动判不适合跳过">自动适配</small>`;
+  const subPol = Object.entries(sub.policy || {});
+  const subVal = !sub.enabled ? on(false) :
+    `<span class="badge ok">开</span>` +
+    (subPol.length ? ` <small class="faint" title="${esc(subPol.map(([k, v]) => `${k}: ${v}`).join("  "))}">${subPol.length} 线定制</small>` : "");
   setHtml($("dashAuto"), `<div class="facts">
     ${f("自动轮询", s.auto_poll_interval_min ? `每 ${s.auto_poll_interval_min} 分钟` : "关")}
     ${f("轮询后自动下载", on(s.auto_download_after_poll))}
-    ${f("闲时下载窗口", s.idle_window ? esc(s.idle_window) : "不限")}
+    ${f("闲时下载窗口", s.idle_window ? esc(s.idle_window) : "全天")}
     ${f("仅工作日", on(s.auto_workdays_only))}
-    ${f("中文字幕", on(_auto.subtitles?.enabled))}
-    ${f("TTS 配音", _auto.dub?.enabled ? `<span class="badge ok">${esc(_auto.dub.mode || "subtitle")} · ${esc(_auto.dub.backend || "edge")}</span>` : on(false))}
+    ${f("中文字幕", subVal)}
+    ${f("TTS 配音", dubVal)}
     ${f("LLM 元数据", on(S.llm_enabled))}
     ${f("发布后删文件", on(s.delete_after_publish))}</div>`);
 }
