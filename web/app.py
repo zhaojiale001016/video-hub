@@ -1108,7 +1108,7 @@ SETTINGS_SCHEMA = {
     "missions": {"enabled": bool, "match": dict},
     "dub": {
         "enabled": bool, "mode": str, "backend": str, "voice": str,
-        "speed": float, "bg_volume": float, "max_speed": float,
+        "speed": float, "pitch": int, "bg_volume": float, "max_speed": float,
         "lines": dict, "mute_orig": bool,
         "minimax_key_env": str, "minimax_model": str, "minimax_url": str,
         "doubao_appid_env": str, "doubao_token_env": str,

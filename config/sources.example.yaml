@@ -89,6 +89,7 @@ blacklist:
 #  backend: "edge"
 #  voice: ""              # 留空=后端默认(edge:zh-CN-YunxiNeural)
 #  speed: 1.0             # TTS语速
+#  pitch: 0               # 音调微调Hz(edge后端): 男声解说+8~+15更有神, 负值低沉
 #  bg_volume: 0.10        # 原声垫底音量0-1; commentary 配合 mute_orig:true 全静
 #  max_speed: 1.6         # 单条压缩上限, 超出截断
 #  lines: {}              # 按线开关 {adventure: false}; 订阅源线缺省全开,

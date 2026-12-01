@@ -467,9 +467,11 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
             log.warning("speech check failed: %s", e)
     # subs_only: 没有官方字幕就直接跳过
 
-    # 已烧过(video_sub.mp4)不重复烧——否则输入=输出会毁文件
+    # 已烧过(video_sub.mp4)不重复烧——否则输入=输出会毁文件。
+    # video_dub 也一样: 配音链路固定在烧录之后, video_dub 必然已带烧录字幕,
+    # 重跑时再烧会把字幕叠两层, 且 file_path 退回 video_sub 后配音守卫失效会叠双音轨
     if (sc.get("burn", True) and out.get("subtitle_path")
-            and Path(video).stem != "video_sub"):
+            and Path(video).stem not in ("video_sub", "video_dub")):
         progress.set_stage(iid, "烧录中", 0)
         burned = burn_subtitle(video, out["subtitle_path"], cfg, iid)
         if burned:

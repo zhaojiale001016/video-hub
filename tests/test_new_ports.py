@@ -321,3 +321,39 @@ def test_speech_check_tiny_clip_floor(monkeypatch):
     """2s 极短样本: 5s 下限防分母过小人为放大 cpm(幻觉两字不应判有语音)。"""
     sub = _fake_speech(monkeypatch, 2, ["谢谢"])
     assert sub.speech_check("x.mp4", {})["speech"] is False
+
+
+# ---- 重跑守卫: video_dub/video_sub 不得二次烧录 ----
+
+def _burn_guard_setup(tmp_path, monkeypatch, stem):
+    from pipeline import subtitle
+    d = tmp_path
+    video = d / f"{stem}.mp4"
+    video.write_bytes(b"x")
+    zh = d / "video.zh.srt"
+    zh.write_text("1\n00:00:00,000 --> 00:00:02,000\n你好世界\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(subtitle, "burn_subtitle",
+                        lambda *a, **k: (calls.append(a), None)[1])
+    item = {"id": 1, "file_path": str(video), "subtitle_path": str(zh), "line": "relax"}
+    # policy 无所谓: existing 已是中文字幕直接命中第一分支
+    cfg = {"subtitles": {"enabled": True, "burn": True, "policy": {"relax": "auto"}}}
+    return subtitle, item, cfg, calls
+
+
+def test_reburn_guard_video_dub(tmp_path, monkeypatch):
+    sub, item, cfg, calls = _burn_guard_setup(tmp_path, monkeypatch, "video_dub")
+    out = sub.ensure_zh_subtitle(item, cfg)
+    assert calls == [] and "file_path" not in out
+
+
+def test_reburn_guard_video_sub(tmp_path, monkeypatch):
+    sub, item, cfg, calls = _burn_guard_setup(tmp_path, monkeypatch, "video_sub")
+    out = sub.ensure_zh_subtitle(item, cfg)
+    assert calls == [] and "file_path" not in out
+
+
+def test_burn_runs_on_plain_video(tmp_path, monkeypatch):
+    sub, item, cfg, calls = _burn_guard_setup(tmp_path, monkeypatch, "video")
+    sub.ensure_zh_subtitle(item, cfg)
+    assert len(calls) == 1

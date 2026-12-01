@@ -28,6 +28,7 @@
 - **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
+- **配音在烧录后**: 链序固定 字幕烧录→配音换音轨, `video_dub.mp4` 必然已带烧录字幕; 重跑时两个守卫都按 stem 判断(video_sub/video_dub 都不再烧), 改任一处必须同步另一处
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿

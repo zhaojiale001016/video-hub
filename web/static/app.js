@@ -1095,6 +1095,7 @@ const SGROUPS = [
   ["dub.backend", "TTS 后端", "sel:edge|minimax|doubao|kokoro", "edge 免费默认; minimax/doubao 需 key; kokoro 本地模型"],
   ["dub.voice", "音色", "", "留空 = 后端默认 (edge: zh-CN-YunxiNeural)"],
   ["dub.speed", "语速", "float", "默认 1.0"],
+  ["dub.pitch", "音调微调", "int", "单位Hz, 0=音色本色; 男声解说 +8~+15 更有精气神, 负值压低沉"],
   ["dub.bg_volume", "原声垫底音量", "float", "0~1, 默认 0.10; 0 = 全静"],
   ["dub.max_speed", "单条压缩上限", "float", "默认 1.6: 配音超出字幕间隙时最多加速到此倍率, 再超则截断"],
   ["dub.lines", "按内容线开关", "dict", 'JSON: 线名 → true/false, 缺省全开。例 {"music":false}'],

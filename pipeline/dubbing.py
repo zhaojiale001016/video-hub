@@ -107,11 +107,14 @@ def _tts_backend(cfg: dict):
             log.warning("dub: edge-tts 未安装(pip install edge-tts)")
             return None
         rate = f"{int((speed - 1) * 100):+d}%"
+        # pitch 微调(Hz): 男声解说略升调更有精气神; 0=音色本色
+        pitch_hz = int(dc.get("pitch") or 0)
+        pitch = f"{pitch_hz:+d}Hz"
 
         def synth(text: str, out: str) -> bool:
             import asyncio
             async def _go():
-                await edge_tts.Communicate(text, voice, rate=rate).save(out)
+                await edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).save(out)
             try:
                 asyncio.run(_go())
                 return Path(out).exists() and Path(out).stat().st_size > 0
@@ -316,9 +319,13 @@ _COMM_SCHEMA = {"type": "object",
                 "required": ["segments"]}
 
 _COMM_SYSTEM = (
-    "你是短视频解说撰稿。根据给定的原片字幕(带秒级时间戳)写中文解说词。"
-    "要求: 口语化第三人称旁观叙述, 不照抄原句, 每段≤40字;"
-    "段落落在与内容对应的时间点上, 覆盖全片; 段数=片长(秒)/15 取整, 最少3段最多40段。"
+    "你是爆款短视频解说撰稿。根据给定的原片字幕(带秒级时间戳)写中文解说词, "
+    "写出来是要给TTS朗读的, 节奏和情绪比文采重要。要求:\n"
+    "1. 纯口语, 像跟朋友讲新鲜事, 短句为主, 多用句号/问号/感叹号切出停顿和语气起伏;\n"
+    "2. 有情绪: 惊叹/悬念/反转处用感叹句或反问(你猜怎么着/这也太狠了/好家伙), 别全程平铺直叙;\n"
+    "3. 开头第一段必须是钩子(冲突/悬念/反差), 把人留住;\n"
+    "4. 第三人称旁观叙述, 不照抄原句, 每段≤40字;\n"
+    "5. 段落落在与内容对应的时间点上, 覆盖全片; 段数=片长(秒)/15 取整, 最少3段最多40段。\n"
     "输出JSON: {\"segments\":[{\"t\":起点秒数,\"text\":\"解说句\"}]}。")
 
 
