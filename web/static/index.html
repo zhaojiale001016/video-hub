@@ -87,7 +87,7 @@
       <input id="impTitle" class="input" maxlength="80" placeholder="填了就原样用"></label>
     <label class="field"><span class="lab">简介 <small>可空</small></span>
       <textarea id="impDesc" class="textarea" rows="3" placeholder="填了就原样用；只写几个要点也行，可在详情里点「重生成」让 LLM 展开"></textarea></label>
-    <div class="g2" style="grid-template-columns:1.4fr 1fr 1fr">
+    <div class="g2" style="grid-template-columns:1.2fr 1fr 1fr 1fr">
       <label class="field"><span class="lab">标签 <small>逗号分隔</small></span>
         <input id="impTags" class="input" placeholder="可空"></label>
       <label class="field"><span class="lab">内容线</span>
@@ -96,6 +96,10 @@
         <select id="impSub" class="select">
           <option value="">跟随内容线</option><option value="never">不加字幕</option>
           <option value="auto">有语音才加</option><option value="always">强制转写烧录</option></select></label>
+      <label class="field"><span class="lab">配音</span>
+        <select id="impDub" class="select">
+          <option value="">跟随内容线</option><option value="off">不配音</option>
+          <option value="on">强制配音</option></select></label>
     </div>
     <label class="check"><input type="checkbox" id="impProc" checked>导入后立即处理（字幕 + 补全元数据 → 待发布）</label>
     <div class="bar hidden" id="impBar"><i style="width:0"></i></div>

@@ -536,3 +536,35 @@ def test_process_endpoint_only_for_local(app_client, monkeypatch):
     assert c.post(f"/api/items/{loc}/process").status_code == 400
     assert c.post("/api/items/999999/process").status_code == 404
     assert started == [loc]
+
+
+def test_patch_item_policies(app_client):
+    """条目级处理策略: sub_policy/dub_policy 可改, 非法值 400。"""
+    c, db = app_client
+    i = _ins(db, platform="local")
+    r = c.patch(f"/api/items/{i}", json={"dub_policy": "on", "sub_policy": "never"})
+    assert r.status_code == 200
+    it = db.get(i)
+    assert it["dub_policy"] == "on" and it["sub_policy"] == "never"
+    assert c.patch(f"/api/items/{i}", json={"dub_policy": "bogus"}).status_code == 400
+    assert c.patch(f"/api/items/{i}", json={"sub_policy": "bogus"}).status_code == 400
+    assert db.get(i)["dub_policy"] == "on"           # 非法值没写进去
+
+
+def test_import_accepts_dub_policy(app_client, monkeypatch, tmp_path):
+    c, db = app_client
+    import web.app as webapp
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    monkeypatch.setattr(webapp, "DATA_DIR", tmp_path)
+    monkeypatch.setitem(webapp.cfg, "settings",
+                        {**(webapp.cfg.get("settings") or {}),
+                         "download_dir": str(dl), "min_free_gb": 0,
+                         "trim_black_intro": False,
+                         "cover_line_policy": {"mine": "manual"}})
+    r = c.post("/api/import/upload", content=b"\x00" * 2048,
+               params={"filename": "v.mp4", "dub": "off", "process": "false"})
+    assert r.status_code == 200 and db.get(r.json()["id"])["dub_policy"] == "off"
+    bad = c.post("/api/import/upload", content=b"\x00" * 2048,
+                 params={"filename": "v2.mp4", "dub": "xx", "process": "false"})
+    assert bad.status_code == 400

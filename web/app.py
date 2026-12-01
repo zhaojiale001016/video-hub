@@ -495,6 +495,8 @@ class ItemPatch(BaseModel):
     pub_platforms: list[str] | None = None
     copyright: int | None = None
     dtime: int | None = None
+    sub_policy: str | None = None        # ''跟随线 / always / auto / subs_only / never
+    dub_policy: str | None = None        # ''跟随线 / on 强制配音 / off 不配音
 
 
 @app.patch("/api/items/{item_id}")
@@ -529,6 +531,14 @@ def patch_item(item_id: int, p: ItemPatch):
         fields["copyright"] = p.copyright
     if p.dtime is not None:
         fields["dtime"] = p.dtime
+    if p.sub_policy is not None:
+        if p.sub_policy not in ("", "always", "auto", "subs_only", "never"):
+            raise HTTPException(400, "sub_policy 须为 ''/always/auto/subs_only/never")
+        fields["sub_policy"] = p.sub_policy
+    if p.dub_policy is not None:
+        if p.dub_policy not in ("", "on", "off"):
+            raise HTTPException(400, "dub_policy 须为 ''/on/off")
+        fields["dub_policy"] = p.dub_policy
     db.update(item_id, **fields)
     return {"ok": True}
 
@@ -811,7 +821,8 @@ def _import_local(path: str, opts: dict, move: bool = False) -> dict:
             cover=str(opts.get("cover") or "").strip(),
             desc=str(opts.get("desc") or "").strip(),
             tags=_import_tags(opts.get("tags")),
-            subtitle=str(opts.get("subtitle") or "").strip(), move=move)
+            subtitle=str(opts.get("subtitle") or "").strip(),
+            dub=str(opts.get("dub") or "").strip(), move=move)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -845,7 +856,7 @@ def process_local(item_id: int):
 @app.post("/api/import/upload")
 async def import_upload(request: Request, filename: str, line: str = "local",
                         title: str = "", desc: str = "", tags: str = "",
-                        subtitle: str = "", process: bool = True):
+                        subtitle: str = "", dub: str = "", process: bool = True):
     """浏览器直接上传视频文件导入(请求体=文件字节, 流式落盘不进内存; 元数据走 query)。
     给本地原创线用: 不必知道文件在本机的绝对路径。封面另走 /api/items/{id}/cover?mode=upload
     ——要自带封面就先 process=false 导入, 传完封面再 POST /api/items/{id}/process 开始处理。"""
@@ -875,7 +886,7 @@ async def import_upload(request: Request, filename: str, line: str = "local",
         r = await run_in_threadpool(
             _import_local, str(tmp),
             {"line": line, "title": title, "desc": desc,
-             "tags": tags, "subtitle": subtitle}, True)
+             "tags": tags, "subtitle": subtitle, "dub": dub}, True)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     if not process:

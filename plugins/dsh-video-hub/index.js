@@ -174,13 +174,14 @@ const TOOLS = [
       desc: S('你的简介(给了原样用; 空则 LLM 写)'),
       tags: S('你的标签, 逗号分隔(给了原样用)'),
       subtitle: S('该条字幕策略 always/auto/subs_only/never, 空=跟随内容线'),
+      dub: S('该条配音策略 on强制/off不配, 空=跟随内容线'),
       process: B('是否立即处理, 默认 true'),
       cover: S('封面图绝对路径(可空: 自动用视频同目录同名图片, 再没有按内容线封面策略)'),
     }, ['path']),
     execute: (a) => call('POST', '/api/import', {
       body: { path: a.path, line: a.line || 'local', title: a.title || '',
               process: a.process !== false, cover: a.cover || '',
-              desc: a.desc || '', tags: a.tags || '', subtitle: a.subtitle || '' }, timeout: 15000 }),
+              desc: a.desc || '', tags: a.tags || '', subtitle: a.subtitle || '', dub: a.dub || '' }, timeout: 15000 }),
   },
   {
     name: 'hub_skip',

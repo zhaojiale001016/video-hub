@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **feat(dub)**: 配音从"线级一刀切"改为三级判定——`dub.lines` 线级开关 → 新增 `items.dub_policy` 条目级(详情/导入/cli/mcp 全入口可指定: on 强制配音盖过线关 / off 不配音) → `dubbing.suitability` 自动适配性: 片长<10s、有效口播<30字(音乐符不算)、口播覆盖率<4% 的素材自动判"不适合配音"跳过(纯音乐/ASMR/空镜不再被硬配), `dub_policy=on` 点名时阈值让位
+- **feat(ui)**: 条目详情新增「字幕策略/配音」两个下拉——`sub_policy` 列此前只在导入时可设, 现在未处理稿件都能改; PATCH 与两处 import 端点、cli `--dub`、mcp/插件 `hub_import` 同步接 `dub` 参数
+
 ## v2.6.0 (2026-12-01) — 控制台重做 + 配音 / 抖音源 / 多渠道通知 / 闲时窗 / 本地原创线
 
 **新功能**

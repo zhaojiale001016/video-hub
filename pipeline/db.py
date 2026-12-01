@@ -64,6 +64,8 @@ MIGRATIONS = [
     """ALTER TABLE items ADD COLUMN cover_text TEXT DEFAULT '';""",
     # v4: 条目级字幕策略覆盖——本地原创稿导入时可单独指定(不加/强制转写), 优先于源与内容线
     """ALTER TABLE items ADD COLUMN sub_policy TEXT DEFAULT '';""",
+    # v5: 条目级配音策略覆盖——''跟随内容线 / on 强制配音 / off 不配音
+    """ALTER TABLE items ADD COLUMN dub_policy TEXT DEFAULT '';""",
 ]
 
 

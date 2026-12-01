@@ -91,6 +91,8 @@ def main():
     p.add_argument("--tags", default="", help="你的标签, 逗号分隔(给了就原样用)")
     p.add_argument("--subtitle", default="", choices=["", "always", "auto", "subs_only", "never"],
                    help="该条字幕策略(默认跟随内容线): never=不加字幕, always=强制转写烧录")
+    p.add_argument("--dub", default="", choices=["", "on", "off"],
+                   help="该条配音策略(默认跟随内容线): on=强制配音, off=不配音")
     p.add_argument("--cover", default="", help="封面图路径(默认找视频同目录同名图片; 都没有按内容线封面策略)")
     p.add_argument("--no-process", action="store_true", help="只入库不处理(停 new)")
     p = sub.add_parser("release-plugin", help="DSH插件发版: 同步 package.json 版本+dsh-index.json 条目")
@@ -112,7 +114,7 @@ def main():
         try:
             r = downloader.import_local_file(
                 args.path, cfg, db, line=args.line, title=args.title, cover=args.cover,
-                desc=args.desc, subtitle=args.subtitle,
+                desc=args.desc, subtitle=args.subtitle, dub=args.dub,
                 tags=[t for t in args.tags.replace("，", ",").split(",") if t.strip()])
         except ValueError as e:
             sys.exit(f"导入失败: {e}")

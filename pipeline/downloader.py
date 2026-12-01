@@ -834,7 +834,7 @@ def _adopt_cover(src: Path, item_dir: Path) -> str:
 def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
                       title: str = "", source_name: str = "本地导入",
                       cover: str = "", desc: str = "", tags: list | None = None,
-                      subtitle: str = "", move: bool = False) -> dict:
+                      subtitle: str = "", dub: str = "", move: bool = False) -> dict:
     """把本地视频文件收进流水线: 复制进 download_dir/<id>/ 约定布局 + 封面。
     封面: cover 显式指定 → 否则视频同目录同名图片 → 都没有按内容线策略
     (auto/plain 抽帧, manual 留空)。自带封面原样使用不压字。
@@ -863,6 +863,8 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
         own = _sidecar_cover(p)
     if subtitle and subtitle not in ("always", "auto", "subs_only", "never"):
         raise ValueError("subtitle 须为 always/auto/subs_only/never")
+    if dub and dub not in ("on", "off"):
+        raise ValueError("dub 须为 on/off(空=跟随内容线)")
     tags = [str(t).strip().lstrip("#")[:20] for t in (tags or []) if str(t).strip()][:12]
     sid = "local-" + _local_fingerprint(p)
     item_id = db.insert_item({
@@ -890,7 +892,8 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
     (shutil.move if move else shutil.copy2)(str(p), str(dst))
     files = {"file_path": str(dst), "copyright": 1,   # 本地文件无出处→默认自制, 可抽屉改
              "title": title[:80], "description": desc or "",
-             "tags": json.dumps(tags, ensure_ascii=False), "sub_policy": subtitle or ""}
+             "tags": json.dumps(tags, ensure_ascii=False), "sub_policy": subtitle or "",
+             "dub_policy": dub or ""}
     if C.get_setting(cfg, "trim_black_intro", True) is not False:
         trim_leading_black(str(dst))            # 片头纯黑→平台首帧兜底全黑, 先剪掉
     it = {"orig_title": title or p.stem, "line": line or "local"}

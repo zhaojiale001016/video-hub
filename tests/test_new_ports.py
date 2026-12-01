@@ -156,13 +156,60 @@ def test_dub_subtitle_mode_needs_translated_srt(tmp_path, monkeypatch):
     assert called == []                       # 没走到 TTS 后端
 
 
+_DENSE_SRT = "".join(
+    f"{i+1}\n00:{i*3//60:02d}:{i*3%60:02d},000 --> 00:{(i*3+2)//60:02d}:{(i*3+2)%60:02d},000\n完整的一句中文口播内容\n\n"
+    for i in range(20))          # 60s 素材, ~220字口播, 覆盖率 2/3
+
+
+def test_dub_policy_item_override():
+    """dub_policy: off 一票否决; on 盖过内容线开关与 local 缺省; 空跟随线。"""
+    cfg = {"dub": {"enabled": True}}
+    assert not dubbing.enabled_for({"dub_policy": "off"}, cfg)
+    assert dubbing.enabled_for({"dub_policy": "on", "platform": "local"}, cfg)
+    assert dubbing.enabled_for({"dub_policy": "on", "line": "x"},
+                               {"dub": {"enabled": True, "lines": {"x": False}}})
+    assert not dubbing.enabled_for({"platform": "local"}, cfg)         # local 缺省关
+    assert dubbing.enabled_for({"line": "x"},
+                               {"dub": {"enabled": True, "lines": {"x": True}}})
+
+
+def test_dub_suitability(tmp_path):
+    """自动适配性: 纯音乐/无口播/太短的素材不适合配音。"""
+    m = tmp_path / "music.srt"
+    m.write_text("1\n00:00:01,000 --> 00:00:30,000\n♪♪♪ [Music]\n\n", encoding="utf-8")
+    ok, why = dubbing.suitability(str(m), 60.0)
+    assert not ok and "口播" in why
+    ok, _ = dubbing.suitability(str(m), 5.0)
+    assert not ok                                    # 太短
+    n = tmp_path / "n.srt"
+    n.write_text(_DENSE_SRT, encoding="utf-8")
+    ok, why = dubbing.suitability(str(n), 60.0)
+    assert ok, why
+
+
+def test_maybe_dub_skips_low_speech_material(tmp_path, monkeypatch):
+    """素材口播太少自动跳过; dub_policy=on 点名则阈值让位照常配。"""
+    import numpy as np
+    v = tmp_path / "video_sub.mp4"
+    v.write_bytes(b"x")
+    (tmp_path / "video.zh.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\n♪\n", encoding="utf-8")
+    monkeypatch.setattr(dubbing, "_tts_backend", lambda cfg: lambda t, o: True)
+    monkeypatch.setattr(dubbing, "_video_duration", lambda p: 60.0)
+    monkeypatch.setattr(dubbing, "_decode_mono", lambda p: np.ones(100, dtype=np.float32))
+    monkeypatch.setattr(dubbing, "_mix", lambda *a: True)
+    cfg = {"dub": {"enabled": True}}
+    assert dubbing.maybe_dub({"file_path": str(v), "id": 9}, cfg) == {}
+    r = dubbing.maybe_dub({"file_path": str(v), "id": 9, "dub_policy": "on"}, cfg)
+    assert r["file_path"].endswith("video_dub.mp4")          # on 放行
+
+
 def test_dub_bg_volume_zero_respected(tmp_path, monkeypatch):
     """bg_volume=0 是合法值(原声全静), 不能被 `or 0.10` 吞掉。"""
     import numpy as np
     v = tmp_path / "video_sub.mp4"
     v.write_bytes(b"x")
-    (tmp_path / "video.zh.srt").write_text(
-        "1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+    (tmp_path / "video.zh.srt").write_text(_DENSE_SRT, encoding="utf-8")
     monkeypatch.setattr(dubbing, "_tts_backend", lambda cfg: lambda text, out: True)
     monkeypatch.setattr(dubbing, "_video_duration", lambda p: 10.0)
     monkeypatch.setattr(dubbing, "_decode_mono", lambda p: np.ones(100, dtype=np.float32))

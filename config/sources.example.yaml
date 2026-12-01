@@ -93,6 +93,8 @@ blacklist:
 #  max_speed: 1.6         # 单条压缩上限, 超出截断
 #  lines: {}              # 按线开关 {adventure: false}; 订阅源线缺省全开,
                          # 本地原创稿(platform=local)缺省不开——自己的原声就是成片, 要配解说把该线显式写 true
+                         # 条目级可再覆盖: 详情/导入时按条指定强制配音(on)或不配音(off);
+                         # 口播内容太少/片太短的素材自动判不适合跳过, on 时让位
 #  minimax_key_env: "MINIMAX_API_KEY"      # 存环境变量名, 不存密钥
 #  minimax_model: "speech-2.8-turbo"
 #  doubao_appid_env: "DOUBAO_TTS_APP_ID"

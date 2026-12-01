@@ -135,10 +135,11 @@ def _hub_download(item_id=0, limit=0):
 
 
 def _hub_import(path, line="local", title="", process=True, cover="",
-                desc="", tags=None, subtitle=""):
+                desc="", tags=None, subtitle="", dub=""):
     return _req("POST", "/api/import", timeout=15, json={
         "path": path, "line": line, "title": title, "process": process,
-        "cover": cover, "desc": desc, "tags": tags or [], "subtitle": subtitle})
+        "cover": cover, "desc": desc, "tags": tags or [], "subtitle": subtitle,
+        "dub": dub})
 
 
 def _hub_skip(item_id, undo=False):
@@ -244,10 +245,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "item_id": _I, "limit": _I}}},
     {"name": "hub_import", "fn": _hub_import,
-     "description": "导入本地视频文件进流水线(本地线=原创线: 复制入下载目录, 默认自制版权, 不做撞稿预检, 不加侵权免责声明)。title/desc/tags 给了就原样保留, 没给的由 LLM 补。subtitle=该条字幕策略(always/auto/subs_only/never, 空=跟随内容线)。process=True 异步字幕+元数据→ready 返回 job_id; False 只入库停 new。cover=封面图路径(可空: 自动用视频同目录同名图片)",
+     "description": "导入本地视频文件进流水线(本地线=原创线: 复制入下载目录, 默认自制版权, 不做撞稿预检, 不加侵权免责声明)。title/desc/tags 给了就原样保留, 没给的由 LLM 补。subtitle=该条字幕策略(always/auto/subs_only/never, 空=跟随内容线)。process=True 异步字幕+元数据→ready 返回 job_id; False 只入库停 new。cover=封面图路径(可空: 自动用视频同目录同名图片)。dub=该条配音策略(on强制/off不配, 空=跟随内容线)",
      "inputSchema": {"type": "object", "properties": {
          "path": _S, "line": _S, "title": _S, "process": _B,
-         "cover": _S, "desc": _S, "subtitle": _S,
+         "cover": _S, "desc": _S, "subtitle": _S, "dub": _S,
          "tags": {"type": "array", "items": {"type": "string"}}},
          "required": ["path"]}},
     {"name": "hub_skip", "fn": _hub_skip,

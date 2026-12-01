@@ -179,8 +179,26 @@ await run(`downloadOne(21)`);
 assert.equal(calls[0][0], "/api/items/21/process");      // 本地稿走 import 任务族, 不排订阅源下载队
 run(`closeDrawer(); curOrigin = ""`);
 run(`openImport()`);                     // 先初始化弹窗元素, 假 DOM 才有 impLine 等
-run(`$("impLine").value = "vlog"; $("impTitle").value = " 我的标题 "; $("impTags").value = "a，b"; $("impSub").value = "never"; $("impDesc").value = ""`);
-assert.deepEqual(JSON.parse(run(`JSON.stringify(importOpts())`)), {line: "vlog", title: "我的标题", desc: "", tags: "a，b", subtitle: "never"});
+run(`$("impLine").value = "vlog"; $("impTitle").value = " 我的标题 "; $("impTags").value = "a，b"; $("impSub").value = "never"; $("impDesc").value = ""; $("impDub").value = "off"`);
+assert.deepEqual(JSON.parse(run(`JSON.stringify(importOpts())`)), {line: "vlog", title: "我的标题", desc: "", tags: "a，b", subtitle: "never", dub: "off"});
+
+// —— 条目级处理策略: 详情表单字幕/配音下拉回显并进 PATCH 体 ——
+run(`curItems = [{id: 30, status: "new", platform: "local", line: "local", orig_title: "t", uploader: "", tags: [],
+  sub_policy: "never", dub_policy: "off", file_path: "/d/30/v.mp4", extra_pub: "{}"}]; cur = "new"; hasMore = false; renderList()`);
+assert.ok(els.list.innerHTML.includes(">不配音<"), "dub_policy=off 卡片徽标缺失");
+await run(`openDrawer(30)`);
+dw = els.drawer.innerHTML;
+assert.ok(dw.includes('id="dwsub"') && dw.includes('id="dwdub"') &&
+          dw.includes('value="never" selected') && dw.includes('value="off" selected'), "策略下拉未回显");
+// 假 DOM 的表单值要塞进懒创建的 El: 先 $() 触发创建, 再让 save() 读到 off/never
+run(`for (const id of ["dwsub","dwdub","dwt","dwg","dwp","dwm","dwcr","dwdt"]) $(id)`);
+els.dwsub.value = "never"; els.dwdub.value = "off"; els.dwt.value = "t"; els.dwg.value = "";
+els.dwp.value = "21"; els.dwm.value = ""; els.dwcr.value = "1"; els.dwdt.value = "";
+calls.length = 0;
+await run(`save(30)`);
+assert.equal(JSON.parse(calls[0][1].body).dub_policy, "off", "save 没带 dub_policy");
+assert.equal(JSON.parse(calls[0][1].body).sub_policy, "never", "save 没带 sub_policy");
+run(`closeDrawer()`);
 
 // —— 设置: 每个字段都能渲染; 通知是结构化表单 ——
 run(`_cfg = {settings: {notify: {bark: "https://b/k/", email: {host: "smtp.x", ssl: false}}, idle_window: "02:00-07:00"}, dub: {enabled: true, backend: "edge"}, subtitles: {policy: {relax: "never"}}}`);

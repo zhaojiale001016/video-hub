@@ -33,7 +33,7 @@
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿
 - **published 不可 PATCH**(与线上稿件脱节), publish() 对 published 放行是为补投(去重保护)
 - **闲时窗**: `settings.idle_window="HH:MM-HH:MM"`(可跨零点)只 gate **自动**下载(process_new_items); 手动下载/发布/轮询不受限。`downloader.idle_window_open` 是判定入口
-- **配音腿**: `dub.enabled` 时 process_new_items 烧录后跑 `dubbing.maybe_dub` → 出 `video_dub.mp4` 并换 `file_path`(只换音轨不重编码); `video_dub` 文件名是防重跑守卫。`dub.lines` 按线开关; 后端 edge/minimax/doubao/kokoro 可拔插
+- **配音腿**: `dub.enabled` 时 process_new_items 烧录后跑 `dubbing.maybe_dub` → 出 `video_dub.mp4` 并换 `file_path`(只换音轨不重编码); `video_dub` 文件名是防重跑守卫。三级开关: `dub.lines` 线级 → `items.dub_policy` 条目级(on盖过线关/off否决) → `dubbing.suitability` 自动适配性(口播过少/太短自动跳过, policy=on 时让位); 后端 edge/minimax/doubao/kokoro 可拔插
 - **抖音源**: `sources[].kind: douyin` 或 url 为 douyin.com 域名 → `poll`/`download` 走 `douyin_src` 而非 yt-dlp; 用户主页订阅需 `douyin_cookie`(或环境变量), 单条视频/图集链接免 cookie
 - **多渠道推送**: `settings.notify` dict 配哪个推哪个(bark/ntfy/telegram/dingtalk/xizhi/pushplus/email); `notify.push` 由 `web/app.py::_notify` 统一调用, 与 macOS 桌面通知并行不互替
 - **whisper 资源策略**: `subtitles.whisper_profile`(eco/balanced/performance)映射 cpu_threads+进程 nice; 改动集中在 `subtitle._model`

@@ -38,14 +38,57 @@ def _dub_cfg(cfg: dict) -> dict:
     return cfg.get("dub") or {}
 
 
+# 条目级: dub_policy —— ''=跟随内容线 / on=强制配音 / off=不配音
+_DUB_POLICIES = ("", "on", "off")
+
+# 自动适配性阈值(非配置项——口径稳定, 不折腾设置页):
+# 素材里说话内容太少的片配音没意义(纯音乐/ASMR/空镜), 解说稿也写不出东西
+_MIN_DURATION = 10          # 片长下限(秒), 再短不折腾
+_MIN_SPEECH_CHARS = 30      # 有效口播字符下限(音乐符/纯语气词不算)
+_MIN_COVERAGE = 0.04        # 口播总时长占片长下限
+
+_MUSIC_RE = re.compile(r"[♪♫🎵🎶]|\[(?:music|applause)[^\]]*\]", re.I)
+
+
 def enabled_for(item: dict, cfg: dict) -> bool:
     dc = _dub_cfg(cfg)
     if not dc.get("enabled"):
         return False
+    pol = item.get("dub_policy") or ""
+    if pol == "off":
+        return False
+    if pol == "on":
+        return True                       # 用户点名要配, 内容线开关不再拦
     lines = dc.get("lines") or {}
     # 本地原创稿带的是创作者自己的原声: 缺省不配, 只有该线显式写 true 才配
     default = (item.get("platform") or "") != "local"
     return bool(lines.get(item.get("line", ""), default))  # 搬运线缺省全开, 可按线关
+
+
+def _speech_stats(srt_path: str, total_s: float) -> tuple[int, float]:
+    """素材的有效口播量: (字符数, 口播时长占片长比)。音乐标记不算口播。"""
+    chars, spoken = 0, 0.0
+    for st, en, tx in _sub._parse_blocks(
+            Path(srt_path).read_text(encoding="utf-8", errors="ignore")):
+        tx = re.sub(r"\s+", "", _MUSIC_RE.sub("", tx))
+        if not tx:
+            continue
+        chars += len(tx)
+        spoken += max(0.0, _sub._ts_sec(en) - _sub._ts_sec(st))
+    return chars, (spoken / total_s if total_s > 0 else 0.0)
+
+
+def suitability(srt_path: str, total_s: float) -> tuple[bool, str]:
+    """自动判断这条素材适不适合配音——不是配置开关, 是素材本身有没有可配的内容。
+    dub_policy=on 时不调用(用户显式点名, 阈值让位)。"""
+    if total_s < _MIN_DURATION:
+        return False, f"片长{total_s:.0f}s太短"
+    chars, cov = _speech_stats(srt_path, total_s)
+    if chars < _MIN_SPEECH_CHARS:
+        return False, f"口播内容过少({chars}字)"
+    if cov < _MIN_COVERAGE:
+        return False, f"口播覆盖率过低({cov:.0%})"
+    return True, ""
 
 
 # ---------------- TTS 后端 ----------------
@@ -336,6 +379,11 @@ def maybe_dub(item: dict, cfg: dict) -> dict:
     total = _video_duration(video)
     if total <= 0:
         return {}
+    if (item.get("dub_policy") or "") != "on":      # 未点名强制的才走自动适配性
+        ok, why = suitability(srt, total)
+        if not ok:
+            log.info("dub: #%s 不适合配音(%s), 跳过", item.get("id"), why)
+            return {}
     if mode == "commentary":
         segs = _commentary_segs(item, srt, total, cfg)
     else:

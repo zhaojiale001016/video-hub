@@ -363,7 +363,9 @@ function subBadge(it) {
 }
 function itemTags(it) {
   return `<span class="badge" style="${esc(lineBadge(it.line))}">${esc(`${lineIcon(it.line)} ${lineName(it.line)}`.trim())}</span>` +
-    (isLocal(it) ? `<span class="badge info" title="本地导入, 按原创线处理">原创</span>` : "") + subBadge(it) + extraBadges(it) + (it.dtime ? `<span class="badge vio">定时 ${fmtDtime(it.dtime)}</span>` : "");
+    (isLocal(it) ? `<span class="badge info" title="本地导入, 按原创线处理">原创</span>` : "") + subBadge(it) +
+    (it.dub_policy === "on" ? `<span class="badge vio" title="该条已指定强制配音">配音</span>` :
+     it.dub_policy === "off" ? `<span class="badge" title="该条已指定不配音">不配音</span>` : "") + extraBadges(it) + (it.dtime ? `<span class="badge vio">定时 ${fmtDtime(it.dtime)}</span>` : "");
 }
 // 已发布条目按策略删了本地文件, 封面 URL 会 404: 换成占位而不是裂图
 function imgFail(el) { el.outerHTML = `<div class="nocover">${ic("image", "lg")}<span>封面文件已清理</span></div>`; }
@@ -449,6 +451,20 @@ async function openDrawer(id) {
       <textarea id="dwd" rows="5" class="textarea">${esc(it.description || "")}</textarea></label>
     <label class="field"><span class="lab">标签 <small>逗号分隔, 最多 12 个</small></span>
       <input id="dwg" class="input" value="${esc((it.tags || []).join(", "))}"></label>
+    <div class="g2">
+      <label class="field"><span class="lab">字幕策略 <small>仅未处理的稿件生效; 已带字幕的稿件改此项不重跑</small></span>
+        <select id="dwsub" class="select">
+          <option value="" ${!it.sub_policy ? "selected" : ""}>跟随内容线</option>
+          <option value="always" ${it.sub_policy === "always" ? "selected" : ""}>强制转写烧录</option>
+          <option value="auto" ${it.sub_policy === "auto" ? "selected" : ""}>有语音才加</option>
+          <option value="subs_only" ${it.sub_policy === "subs_only" ? "selected" : ""}>只译官方字幕</option>
+          <option value="never" ${it.sub_policy === "never" ? "selected" : ""}>不加字幕</option></select></label>
+      <label class="field"><span class="lab">配音 <small>重新入库/处理时才跑; 口播太少的素材自动跳过</small></span>
+        <select id="dwdub" class="select">
+          <option value="" ${!it.dub_policy ? "selected" : ""}>跟随内容线</option>
+          <option value="on" ${it.dub_policy === "on" ? "selected" : ""}>强制配音</option>
+          <option value="off" ${it.dub_policy === "off" ? "selected" : ""}>不配音</option></select></label>
+    </div>
     <div class="sec"><div class="sh">发布平台 <small>至少勾一个</small></div>
       <div class="row wrap" style="gap:6px 16px">${enabledPlats().map(([p, c]) =>
         `<label class="check" title="${c.logged_in === false ? "该平台未登录, 投递会失败" : ""}">
@@ -603,6 +619,7 @@ async function save(id, btn) {
     title: $("dwt").value, description: $("dwd").value,
     tags: $("dwg").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
     tid: +$("dwp").value, mission_id: +($("dwm").value || 0), copyright: +$("dwcr").value || undefined,
+    sub_policy: $("dwsub").value, dub_policy: $("dwdub").value,
   };
   // 原本无显式勾选(null=跟随启用集)且现在全勾 → 不写字段, 保留动态语义
   if (!(dwSel === null && plats.length === dwplAll.length)) body.pub_platforms = plats;
@@ -613,6 +630,7 @@ async function save(id, btn) {
     const it = curItems.find(x => x.id === id);
     if (it) Object.assign(it, {title: body.title, description: body.description, tags: body.tags, tid: body.tid,
       mission_id: body.mission_id, copyright: body.copyright || it.copyright,
+      sub_policy: body.sub_policy, dub_policy: body.dub_policy,
       ...(body.pub_platforms ? {pub_platforms: JSON.stringify(body.pub_platforms)} : {}),
       ...(dtime !== undefined ? {dtime} : {})});
     if (body.pub_platforms) dwSel = new Set(body.pub_platforms);
@@ -731,7 +749,7 @@ function xhrUpload(url, file, onProg) {
 }
 function importOpts() {
   return {line: $("impLine").value.trim() || "local", title: $("impTitle").value.trim(), desc: $("impDesc").value.trim(),
-          tags: $("impTags").value.trim(), subtitle: $("impSub").value};
+          tags: $("impTags").value.trim(), subtitle: $("impSub").value, dub: $("impDub").value};
 }
 async function doImport(btn) {
   const opts = importOpts(), proc = $("impProc").checked;
