@@ -42,19 +42,20 @@ def is_enabled(cfg: dict) -> bool:
 
 
 def gen_json(cfg: dict, system: str, user: str,
-             schema: dict | None = None) -> dict | None:
-    """生成 JSON 结果，失败返回 None。schema 可自定义(默认标题schema)。"""
+             schema: dict | None = None, timeout: int | None = None) -> dict | None:
+    """生成 JSON 结果，失败返回 None。schema 可自定义(默认标题schema)。
+    timeout 秒覆盖 llm.timeout——长输出任务(解说稿)需要比默认值更大的上限。"""
     if backend(cfg) == "kscc":
-        return _kscc_gen_json(cfg, system, user, schema)
-    return _api_gen_json(cfg, system, user)
+        return _kscc_gen_json(cfg, system, user, schema, timeout)
+    return _api_gen_json(cfg, system, user, timeout)
 
 
 # ---------------- kscc CLI 后端 ----------------
 
 def _kscc_gen_json(cfg: dict, system: str, user: str,
-                   schema: dict | None = None) -> dict | None:
+                   schema: dict | None = None, timeout: int | None = None) -> dict | None:
     model = llm_cfg(cfg).get("model", "fb")
-    timeout = int(llm_cfg(cfg).get("timeout", 120))
+    timeout = int(timeout or llm_cfg(cfg).get("timeout", 120))
     prompt = f"{system}\n\n{user}"
     cmd = ["kscc", "-p", "--bare", "--model", model,
            "--output-format", "json",
@@ -84,7 +85,7 @@ def _kscc_gen_json(cfg: dict, system: str, user: str,
 
 # ---------------- OpenAI 兼容 API 后端 ----------------
 
-def _api_gen_json(cfg: dict, system: str, user: str) -> dict | None:
+def _api_gen_json(cfg: dict, system: str, user: str, timeout: int | None = None) -> dict | None:
     lc = llm_cfg(cfg)
     key = os.environ.get(lc.get("api_key_env", "LLM_API_KEY"), "")
     if not key:
@@ -100,7 +101,7 @@ def _api_gen_json(cfg: dict, system: str, user: str) -> dict | None:
                                {"role": "user", "content": user}],
                            "temperature": 0.7,
                            "response_format": {"type": "json_object"},
-                       }, timeout=lc.get("timeout", 45))
+                       }, timeout=timeout or lc.get("timeout", 45))
         r.raise_for_status()
         text = r.json()["choices"][0]["message"]["content"]
         s, e = text.find("{"), text.rfind("}")

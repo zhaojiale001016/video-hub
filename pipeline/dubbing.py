@@ -327,9 +327,10 @@ def _commentary_segs(item: dict, srt_path: str, total_s: float, cfg: dict) -> li
     if not cues:
         return []
     plain = "\n".join(f"[{_sub._ts_sec(s):.0f}s] {t}" for s, _, t in cues)
+    # 解说稿输出长(最多40段): 慢后端(本地CLI)上要几分钟, 给足 300s 上限
     data = llm.gen_json(cfg, _COMM_SYSTEM,
                         f"片长{int(total_s)}秒, 标题《{item.get('title') or item.get('orig_title')}》\n"
-                        f"字幕:\n{plain[:12000]}", schema=_COMM_SCHEMA)
+                        f"字幕:\n{plain[:12000]}", schema=_COMM_SCHEMA, timeout=300)
     segs = []
     for s in ((data or {}).get("segments") or []):
         try:

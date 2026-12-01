@@ -234,6 +234,23 @@ def test_narration_slot_respects_next_cue():
     assert track[int(sr * 1.6)] == 0.0
 
 
+def test_llm_timeout_override_passthrough(monkeypatch):
+    """gen_json(timeout=) 覆盖 llm.timeout: 解说稿这类长输出不能再吃默认 120s。"""
+    import subprocess as sp
+    from pipeline import llm
+    seen = {}
+    class P:
+        returncode = 0
+        stdout = '{"structured_output": {"x": 1}}'
+        stderr = ""
+    monkeypatch.setattr(sp, "run", lambda *a, **k: seen.update(timeout=k.get("timeout")) or P())
+    cfg = {"llm": {"backend": "kscc", "timeout": 120}}
+    llm.gen_json(cfg, "s", "u", timeout=300)
+    assert seen["timeout"] == 300
+    llm.gen_json(cfg, "s", "u")
+    assert seen["timeout"] == 120                      # 不传仍吃配置值
+
+
 def test_whisper_profile_mapping():
     from pipeline import subtitle
     assert subtitle._whisper_profile({"subtitles": {"whisper_profile": "eco"}})["nice"] == 19
