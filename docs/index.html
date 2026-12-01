@@ -217,7 +217,7 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v2.6.0</span>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v2.8.0</span>
   <h1>订阅源进。<br><em>各平台的稿件出。</em></h1>
   <p class="lead">video-hub 把你选的外网订阅源、以及你自己拍的本地视频，跑成同一条显式流水线：下载、字幕、中文配音、中文元数据、审核、逐平台投递。每一步可观察、可干预、可补投——全部跑在你自己的机器上，不依赖任何托管服务。</p>
   <div class="cta">
@@ -293,7 +293,7 @@ footer a:hover { color: var(--text); }
     <div class="card step"><span class="n">02</span><h3>撞稿预检</h3><div class="mod">precheck</div>
       <p>下载前按目标平台搜相似稿（B站 + YouTube 可搜）。相似度 ≥0.72 拦截全部平台腿，≥0.85 直接跳过并清文件。本地原创稿不做此检——防的是搬别人搬过的稿。</p></div>
     <div class="card step"><span class="n">03</span><h3>下载入库</h3><div class="mod">yt-dlp · douyindl</div>
-      <p>清晰度上限、代理、每日额度、磁盘水位都是守卫。顺手修剪片头黑段、按源配置抹水印、出横版 + 3:4 竖版封面并压中文钩子字。</p></div>
+      <p>清晰度上限、代理、每日额度、磁盘水位都是守卫。顺手修剪片头黑段、按源配置抹水印（<code>watermark_enabled</code> 总开关默认关）、出横版 + 3:4 竖版封面并压中文钩子字。</p></div>
     <div class="card step"><span class="n">04</span><h3>字幕：生肉 → 熟肉</h3><div class="mod">whisper</div>
       <p>按内容线配策略 <code>always / auto / subs_only / never</code>。auto 先试转前 3 分钟，VAD 过滤幻觉、有解说才全片转写翻译，烧录或外挂可选。</p></div>
     <div class="card step"><span class="n">05</span><h3>中文配音 <span class="new">新</span></h3><div class="mod">dubbing</div>
@@ -320,8 +320,8 @@ footer a:hover { color: var(--text); }
     <p>v2.6 新增三块能力。它们都是可选项、默认关闭——不开，流水线和以前完全一样。</p></div>
   <div class="grid g3">
     <div class="card"><div class="lab"><b>DUBBING</b><span class="new">新</span></div><h3>TTS 中文配音</h3>
-      <p><b>subtitle</b> 模式逐条把译出的中文字幕读出来，落在原字幕时间点上，超出间隙按比例压缩。<b>commentary</b> 模式让 LLM 读字幕写第三人称解说稿再配音，原声压低垫底——从搬运稿到二创解说稿的最低成本路径。</p>
-      <p>后端可插拔：<code>edge</code>（免费，默认）、<code>minimax</code>、<code>doubao</code>、<code>kokoro</code>（本地）。可按内容线开关。</p></div>
+      <p><b>subtitle</b> 模式逐条把译出的中文字幕读出来，落在原字幕时间点上，超出间隙按比例压缩。<b>commentary</b> 模式让 LLM 读字幕写第三人称解说稿再配音，原声压低垫底——从搬运稿到二创解说稿的最低成本路径；配音成功后改烧<b>解说稿字幕</b>，听到的和读到逐字一致。</p>
+      <p>三级判定：内容线开关 → 条目级 <code>dub_policy</code> 点名强制/关闭 → 自动适配（片长过短、口播过少、覆盖率过低的纯音乐/ASMR/空镜自动跳过不硬配）。后端可插拔：<code>edge</code>（免费，默认，支持音调微调）、<code>minimax</code>、<code>doubao</code>、<code>kokoro</code>（本地）。</p></div>
     <div class="card"><div class="lab"><b>SOURCES</b><span class="new">新</span></div><h3>抖音源</h3>
       <p>订阅源新增 <code>kind: douyin</code>。单条视频 / 图集链接走 F2 → DLPanda → HelloTik → PeanutDL 四级解析链，免 cookie。用户主页订阅需要 f2 和抖音 cookie。</p>
       <p>下载产物和 yt-dlp 线同布局，黑段修剪、封面、字幕、配音流程完全复用。</p></div>
@@ -341,9 +341,9 @@ footer a:hover { color: var(--text); }
       <table class="t">
         <thead><tr><th>平台</th><th>封面</th><th>定时</th><th>说明</th></tr></thead>
         <tbody>
-          <tr><td>哔哩哔哩<small>biliup-rs</small></td><td>横版</td><td>✓</td><td>分区 / 活动匹配 / 版权类型，内建通道</td></tr>
+          <tr><td>哔哩哔哩<small>biliup-rs</small></td><td>横版</td><td>✓</td><td>分区 / 版权类型 / 活动单向外匹配（关键词命中活动即候选，语境一致加权排前）</td></tr>
           <tr><td>快手<small>kuaishou</small></td><td>竖封优先</td><td>✓</td><td>扫码验证等待、描述回读校验、发布后核验封面</td></tr>
-          <tr><td>视频号<small>tencent</small></td><td>横竖双槽</td><td>✓</td><td>可填内容标注</td></tr>
+          <tr><td>视频号<small>tencent</small></td><td>横竖双槽</td><td>✓</td><td>内容标注 / 原创声明(auto|always|never，创作者分成计划前提)</td></tr>
           <tr><td>抖音<small>douyin</small></td><td>横竖双槽</td><td>✓</td><td>短信验证码可从控制台投喂</td></tr>
           <tr><td>小红书 / YouTube<small>xiaohongshu · youtube</small></td><td>✓</td><td>✓</td><td>—</td></tr>
           <tr><td>百家号 / 微博 / Instagram / 支付宝 / 虎扑</td><td>✓</td><td>✗</td><td>定时参数自动略过</td></tr>
