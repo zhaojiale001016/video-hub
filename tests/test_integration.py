@@ -508,6 +508,10 @@ def test_publish_local_item_skips_collision_check(app_client, monkeypatch, tmp_p
     monkeypatch.setattr(uploader._dl if hasattr(uploader, "_dl") else __import__("pipeline.downloader", fromlist=["x"]),
                         "_frame_luminance", lambda p: 100)
     monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
+    # 平台启用名单来自本机私有配置(overrides.json 不入库): CI 干净配置里 kuaishou 未启用,
+    # publish 会在撞稿预检前就因"勾选平台均未启用"抛出——与配置解耦钉死
+    from pipeline import multipub as _mp
+    monkeypatch.setattr(_mp, "enabled_platforms", lambda cfg: ["kuaishou"])
     ids = {}
     for plat in ("local", "youtube"):
         i = _ins(db, platform=plat)
