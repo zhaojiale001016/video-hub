@@ -167,9 +167,10 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 ## 投稿活动
 
 - **仅自制稿(copyright=1)可参加**，转载稿 B站直接拒绝(21071)
-- 发布前按业务线关键词(`missions.match`)自动匹配活动，话题 tag 自动并入标签
+- 发布前按业务线关键词(`missions.match`)自动匹配活动：命中活动名/描述即候选, 语境一致的优先，话题 tag 自动并入标签
 - `cli.py missions` 手动查看；卡片"活动ID"框可手动指定（空=自动）
 - 创作激励/电磁力等账号级计划无需配置，账号开通后投稿自动累计
+- **视频号声明原创**：创作者分成计划前提。本地原创线稿件投递时自动勾选(`extra_platforms.tencent.declare_original=auto`), 平台页可改 always/never——搬运内容勾原创会被平台处罚
 
 ## 投稿命令等价物
 
