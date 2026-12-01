@@ -23,7 +23,7 @@ Plugins → 实验插件开「Custom plugin indexes」→ Discover → Add index
 dsh plugin --profile <profile> add \
   'zhaojiale001016/video-hub#path:/plugins/dsh-video-hub'
 # 固定版本: 在 #path: 前再加一段 #<tag>, 如
-# 'zhaojiale001016/video-hub#v2.7.0#path:/plugins/dsh-video-hub'
+# 'zhaojiale001016/video-hub#v2.8.0#path:/plugins/dsh-video-hub'
 ```
 
 **③ 本地目录（开发调试）**
