@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.2.0 (2026-12-02) — 下载质量打分 + ready积压出水口 + 源持久化修复
+
+**新功能**
+
+- **feat(select)**: 下载挑选从"先到先得"升级为质量打分——`view_count` 发现期捕获+轮询再遇单调回填(backlog 库存条目逐轮获得质量信号), 综合分=播放量(log10 压缩, 新片取中性不歧视)×0.6 + 时长适配(4-35分钟甜区, 超长软惩罚)×0.4; 权重 `select_w_popularity/select_w_duration` 可调。发布侧同样复用打分: 每日名额投当前最优稿而非仅最新
+- **feat(mix)**: 混线轮转按天旋转起点线——额度大于线数时的奖励槽位不再永远喂固定前几线, 类型多样性在时间维度摊平; 每日自动下载默认 5→10
+- **feat(ready-aging)**: ready 积压老化出水口——加工完毕超 `ready_stale_days`(默认12, 0=关闭)未发布自动跳过+清文件, `ready_stale_by_line` 按线收紧(时效线如 sports/esports 建议 6 天); 此前 new 有出水口 ready 没有, 磁盘占用+时效稿放成废稿
+
+**修复**
+
+- **fix(sources)**: UI 加/改/删源持久化改写回 sources.yaml 而非 overrides——列表型数据进覆盖层会形成快照, 永久遮蔽 yaml 后续手工编辑(实测坑过: UI加源后 yaml 新源全部不生效)
+- **fix(frontend)**: 自动化面板首屏竞态——`loadAuto` 仅进视图时渲染一次, 首批 stats 未回时 LLM 元数据恒显示关且不自愈; 现随 stats 刷新(含30s周期)重渲
+
 ## v3.1.0 (2026-12-02) — SponsorBlock 净片 + 配音逐词对齐 + 全局审查修复
 
 **新功能**

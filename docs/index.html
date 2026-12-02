@@ -217,7 +217,7 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.1.0</span>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.2.0</span>
   <h1>素材进。<br><em>选题、剪辑、分发、反馈一起转。</em></h1>
   <p class="lead">video-hub 是本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件进，沉淀为可全文检索的素材资产；再由证据驱动的 AI 剪辑工坊做二创，经审核后逐平台分发，并把发布数据回流成下一轮选题建议。每一步可观察、可干预、可补投——全部跑在你自己的机器上。</p>
   <div class="cta">
@@ -385,12 +385,13 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>IDLE WINDOW</b><span class="new">新</span></div><h3>闲时下载窗口</h3><p><code>idle_window: 02:00-07:00</code>——下载、转写、烧录这类重活只在窗内自动跑，支持跨零点。手动触发不受限。</p></div>
     <div class="card"><div class="lab"><b>NOTIFY</b><span class="new">新</span></div><h3>多渠道推送</h3><p>任务完成 / 失败、稿件下架时推到手机：Bark、ntfy、Telegram、钉钉、息知、PushPlus、邮件。与桌面通知并行。</p></div>
     <div class="card"><div class="lab"><b>RESOURCE</b><span class="new">新</span></div><h3>转写资源策略</h3><p><code>eco / balanced / performance</code> 三档控制 whisper 的线程数与进程优先级，后台转写不卡前台。</p></div>
-    <div class="card"><div class="lab"><b>QUOTA</b></div><h3>每日额度</h3><p>下载、投稿各有每日上限，用完自动停、明天继续。额度按内容线轮转均摊。</p></div>
+    <div class="card"><div class="lab"><b>QUOTA</b></div><h3>每日额度</h3><p>下载、投稿各有每日上限，用完自动停、明天继续。额度不再先到先得：播放量(log压缩)+时长甜区打分挑最优稿，按内容线轮转均摊、起点线按天旋转。</p></div>
     <div class="card"><div class="lab"><b>SCHEDULE</b></div><h3>错峰定时</h3><p>定时档位自动分配，平台间再按 <code>offset_min</code> 错开，避免同刻多平台发布。</p></div>
     <div class="card"><div class="lab"><b>RESILIENCE</b></div><h3>断网熔断</h3><p>网络类错误留队重试不改状态，连续 3 条熔断本轮；单条累计 3 次才判失败。</p></div>
     <div class="card"><div class="lab"><b>RECONCILE</b></div><h3>启动调和</h3><p>进程死在任务中途的残留：启动时清孤儿文件、清卡死进度、报告断档条目。</p></div>
     <div class="card"><div class="lab"><b>VERIFY</b></div><h3>存活巡检</h3><p>复核已发稿件，下架 / 退回标出并通知；顺带回流 B站播放、点赞、收藏、评论。</p></div>
     <div class="card"><div class="lab"><b>BACKUP</b></div><h3>每日快照</h3><p>sqlite 队列每天一份在线备份，保留最近 7 份；任务历史落盘，重启后仍可查。</p></div>
+    <div class="card"><div class="lab"><b>DRAIN</b><span class="new">v3.2</span></div><h3>积压出水口</h3><p>待下载超期跳过清理，加工完毕超 <code>ready_stale_days</code> 未发布也自动跳过+清文件——时效稿（体育/电竞）可按线收紧，不再放成废稿占磁盘。</p></div>
     <div class="card"><div class="lab"><b>GUARD</b></div><h3>来源守卫</h3><p>非本机 Host 一律 403；写请求跨源一律 403——浏览器里别的网页动不了你的队列。</p></div>
     <div class="card"><div class="lab"><b>DOCTOR</b></div><h3>体检</h3><p><code>cli.py doctor</code> 一次查完登录态、活动、队列、今日额度与二进制解析。</p></div>
   </div>

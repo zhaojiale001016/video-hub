@@ -35,6 +35,9 @@
 - **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 批量历史补建走 `assets.refresh_all_assets`/`POST /api/assets/refresh`; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义。素材库默认 `require_file=true` 只展示 Path 真实存在的可剪辑资产, 不能用 DB 悬空 file_path 当作可用
 - **分平台文案**: `items.platform_meta` JSON 只能经 `pmeta.clean` 清洗入库; 投递读取统一走 `pmeta.variant(item, platform)`——B站 biliup 与 sau 腿都必须用它, 不能各自直接读 title/description/tags
 - **RSS/单链接/插件**: `kind: rss` 由 `rss_src.poll` 入库; 任意链接入队走 `POST /api/import-url`/`ingest.import_url`; 浏览器扩展 Origin 只对 `/api/import-url` 放行, 其他写接口不得放宽
+- **下载/发布质量打分**: `downloader.select_score`(播放量 log10×w_p + 时长甜区×w_d) → `rank_for_download` 排序, 发布侧 publish-all 复用同套打分+轮转; `items.view_count` 发现期捕获+轮询再遇单调回填(NULL=无数据, 与0区分)
+- **源列表持久化**: UI 增删改源写回 `sources.yaml`(`_persist_sources`), **不进 overrides**——列表型数据进覆盖层会快照遮蔽 yaml 后续手工编辑; overrides 只放标量/dict 型设置
+- **ready 出水口**: `_prune_stale_ready` 每日任务, `ready_stale_days`(默认12,0=关)+`ready_stale_by_line` 按线收紧; 只清订阅源稿(origin=feed), 本地导入豁免
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿
