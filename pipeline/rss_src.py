@@ -40,6 +40,38 @@ def _link(el) -> str:
     return ""
 
 
+def _parse_dur(text: str) -> int:
+    """itunes:duration 三种写法('HH:MM:SS'/'MM:SS'/秒数) → 秒, 解析失败 0。"""
+    parts = (text or "").strip().split(":")
+    try:
+        if len(parts) == 1:
+            return int(float(parts[0]))
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + int(float(parts[1]))
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(float(parts[2]))
+    except (ValueError, TypeError):
+        return 0
+    return 0
+
+
+def _duration(el) -> int:
+    """摘条目时长秒数: itunes:duration 文本 或 media:content 等元素的 duration 属性(秒)。
+    feed 不带时长则 0——时长过滤与质量打分对空值都按无数据处理。"""
+    for ch in el.iter():
+        tag = ch.tag.rsplit("}", 1)[-1].lower()
+        if tag == "duration" and (ch.text or "").strip():
+            d = _parse_dur(ch.text)
+            if d:
+                return d
+        attr = (ch.attrib.get("duration") or "").strip()
+        if attr and attr.replace(".", "", 1).isdigit():
+            d = int(float(attr))
+            if d:
+                return d
+    return 0
+
+
 def _entries(xml_text: str) -> list[dict]:
     root = ET.fromstring(xml_text)
     nodes = root.findall(".//item") or root.findall(".//{*}entry")
@@ -63,7 +95,8 @@ def _entries(xml_text: str) -> list[dict]:
         if link:
             out.append({"id": guid or link, "url": link, "title": title or link,
                         "desc": re.sub(r"<[^>]+>", " ", desc)[:2000],
-                        "uploader": author, "upload_date": upload})
+                        "uploader": author, "upload_date": upload,
+                        "duration": _duration(e)})
     return out
 
 
@@ -109,7 +142,7 @@ def poll(src: dict, cfg: dict, db) -> dict:
                 "platform": platform, "source_id": sid,
                 "source_url": e["url"], "orig_title": e["title"],
                 "orig_desc": e["desc"], "uploader": e["uploader"],
-                "duration": 0, "upload_date": e["upload_date"],
+                "duration": e.get("duration") or 0, "upload_date": e["upload_date"],
                 "tid": src.get("tid") or 0}
         if db.insert_item(item) is not None:
             stats["new"] += 1

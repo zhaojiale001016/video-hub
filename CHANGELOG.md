@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.2.2 (2026-12-02) — RSS 时长过滤真正生效 + 官网勘误
+
+**修复**
+
+- **fix(rss)**: RSS 条目时长解析——摘 `itunes:duration`(秒/MM:SS/HH:MM:SS 三种写法)与 `media:content` 的 duration 属性; 此前入库 `duration=0` 导致源级 `min_duration/max_duration` 过滤对 RSS 恒不触发(表单/hint 承诺了却实际空转), 现在带时长的 feed(RSSHub 播客类/媒体类)真正生效, 时长入库同时喂下载质量打分的时长甜区
+- **docs(site)**: llms.txt sqlite 迁移版本号 v6→v7 勘误(v7 随 v3.2.0 `view_count` 引入, 当时漏记); 官网 `<title>`/`og:title` 从老定位"搬运流水线"对齐"AI 视频内容操作系统"(v3.0.1 meta 对齐时只改了 description)
+
 ## v3.2.1 (2026-12-02) — 变现链审查修复: 视频号原创声明假生效
 
 **修复**

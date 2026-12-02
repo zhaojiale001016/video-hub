@@ -100,6 +100,43 @@ def test_rss_poll_inserts_and_filters(tmp_path, monkeypatch):
     assert len(rows) == 1 and rows[0]["platform"] == "youtube" and rows[0]["source_id"] == "abc123XYZ"
 
 
+def test_rss_duration_parsing():
+    from pipeline.rss_src import _parse_dur
+    assert _parse_dur("3600") == 3600 and _parse_dur("12:30") == 750
+    assert _parse_dur("1:02:30") == 3750 and _parse_dur("bad") == 0 and _parse_dur("") == 0
+    xml = """<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+      xmlns:media="http://search.yahoo.com/mrss/"><channel>
+      <item><title>A</title><link>https://x/a</link><itunes:duration>12:30</itunes:duration></item>
+      <item><title>B</title><link>https://x/b</link><media:content url="https://x/b.mp4" duration="601"/></item>
+      <item><title>C</title><link>https://x/c</link></item>
+    </channel></rss>"""
+    rows = _entries(xml)
+    assert rows[0]["duration"] == 750 and rows[1]["duration"] == 601 and rows[2]["duration"] == 0
+
+
+def test_rss_duration_filter_and_store(tmp_path, monkeypatch):
+    # feed 带时长时: min/max_duration 过滤真正生效, 且时长入库喂质量打分
+    from pipeline import rss_src
+    db = mkdb(tmp_path)
+    xml = """<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+      <item><title>太短</title><link>https://www.youtube.com/watch?v=shortAA11</link>
+        <itunes:duration>2:00</itunes:duration></item>
+      <item><title>刚好</title><link>https://www.youtube.com/watch?v=goodAA112</link>
+        <itunes:duration>10:00</itunes:duration></item>
+      <item><title>无时长不过滤</title><link>https://www.youtube.com/watch?v=noneAA112</link></item>
+    </channel></rss>"""
+    class R:
+        text = xml
+        def raise_for_status(self): pass
+    monkeypatch.setattr(rss_src.httpx, "get", lambda *a, **kw: R())
+    src = {"name": "feed1", "kind": "rss", "url": "https://feed",
+           "min_duration": 300, "max_duration": 1200}
+    st = rss_src.poll(src, {"settings": {}}, db)
+    assert st["found"] == 3 and st["new"] == 2 and st["skipped"] == 1
+    rows = {r["source_id"]: r for r in db.list_items(limit=10)}
+    assert rows["goodAA112"]["duration"] == 600 and rows["noneAA112"]["duration"] == 0
+
+
 def test_import_url_dedup(tmp_path, monkeypatch):
     from pipeline import ingest
     db = mkdb(tmp_path)
