@@ -1,0 +1,88 @@
+"""下载挑选打分与排序: view_count 质量信号 + 时长甜区 + 排序稳定性。"""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from pipeline.downloader import _pop_score, _dur_score, select_score, rank_for_download, _interleave_by_line
+
+
+def test_pop_score_log_scale():
+    assert _pop_score(None) == 0.5                  # 无数据=中性(不歧视新片)
+    assert _pop_score(1_000_000) == 1.0             # 1M+ 满分
+    assert abs(_pop_score(10_000) - 4 / 6) < 0.01   # 10k≈0.67
+    assert abs(_pop_score(1_000) - 0.5) < 0.01
+    assert _pop_score(0) < 0.2                      # 真0播放=低分(与None区分)
+
+
+def test_dur_score_sweet_spot():
+    assert _dur_score(20 * 60) == 1.0               # 20分钟甜区
+    assert _dur_score(4 * 60) == 1.0
+    assert _dur_score(35 * 60) == 1.0
+    assert _dur_score(50 * 60) == 0.7               # 长片软惩罚
+    assert _dur_score(90 * 60) == 0.4               # 超长重惩罚
+    assert _dur_score(90) == 0.3                    # <2min 太碎
+    assert _dur_score(3 * 60) == 0.7                # 2-4min 中等
+    assert _dur_score(0) == 0.6                     # 未知时长中性偏上
+
+
+def test_select_score_weights_configurable():
+    it = {"view_count": 1_000_000, "duration": 20 * 60}
+    assert abs(select_score(it, None) - 1.0) < 0.01                 # 默认权重满分
+    cfg = {"settings": {"select_w_popularity": 1.0, "select_w_duration": 0.0}}
+    assert abs(select_score(it, cfg) - 1.0) < 0.01
+    it2 = {"view_count": 100, "duration": 90 * 60}
+    assert select_score(it, None) > select_score(it2, None)         # 爆款甜区 > 冷片超长
+
+
+def test_rank_orders_by_score_then_recency():
+    items = [
+        {"id": 1, "view_count": 100, "duration": 600},        # 低分
+        {"id": 2, "view_count": 500_000, "duration": 600},    # 高分
+        {"id": 3, "view_count": 500_000, "duration": 600},    # 同分, id新→排前
+    ]
+    out = rank_for_download(items)
+    assert [x["id"] for x in out] == [3, 2, 1]
+
+
+def test_rank_then_interleave_keeps_line_mix():
+    """高分集中单线时不挤占其他线: interleave 后每线第一条仍按分数内序。"""
+    items = [
+        {"id": 1, "line": "a", "view_count": 900_000, "duration": 600},
+        {"id": 2, "line": "a", "view_count": 800_000, "duration": 600},
+        {"id": 3, "line": "b", "view_count": 100, "duration": 600},
+    ]
+    mixed = _interleave_by_line(rank_for_download(items))
+    lines = [x["line"] for x in mixed]
+    assert lines[0] == "a" and lines[1] == "b"      # 线轮转仍在
+    assert mixed[0]["id"] == 1                      # a线内高分先出
+
+
+def test_view_count_migration_and_insert(tmp_path):
+    """v7迁移后 insert_item 落 view_count; 旧行保持 NULL。"""
+    from pipeline.db import DB
+    db = DB(str(tmp_path / "t.db"))
+    cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(items)")}
+    assert "view_count" in cols
+    rid = db.insert_item({"source_name": "s", "line": "l", "platform": "yt",
+                          "source_id": "x1", "view_count": 42000})
+    assert db.get(rid)["view_count"] == 42000
+    rid2 = db.insert_item({"source_name": "s", "line": "l", "platform": "yt",
+                           "source_id": "x2"})
+    assert db.get(rid2)["view_count"] is None       # 未捕获=NULL, 与0区分
+
+
+def test_touch_view_count_backfill(tmp_path):
+    """轮询回填: NULL→有值, 单调只涨不跌。"""
+    from pipeline.db import DB
+    db = DB(str(tmp_path / "t.db"))
+    rid = db.insert_item({"source_name": "s", "line": "l", "platform": "yt", "source_id": "v1"})
+    assert db.get(rid)["view_count"] is None
+    db.touch_view_count("yt", "v1", 5000)          # 回填
+    assert db.get(rid)["view_count"] == 5000
+    db.touch_view_count("yt", "v1", 3000)          # 跌了不更新
+    assert db.get(rid)["view_count"] == 5000
+    db.touch_view_count("yt", "v1", 9000)          # 涨了刷新
+    assert db.get(rid)["view_count"] == 9000
+    db.touch_view_count("yt", "nonexistent", 100)  # 不存在不炸

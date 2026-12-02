@@ -115,10 +115,15 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
             "uploader": e.get("uploader") or e.get("channel") or info.get("uploader") or "",
             "duration": e.get("duration") or 0,
             "upload_date": e.get("upload_date") or "",
+            "view_count": e.get("view_count"),
             "tid": src.get("tid") or 0,
         }
         if db.insert_item(item) is not None:
             stats["new"] += 1
+        elif item["view_count"] is not None:
+            # 老条目回填/刷新播放量: flat数据本轮反正已拉, 零额外请求——
+            # backlog里view_count=NULL的库存条目逐轮获得质量信号, 挑选打分随之生效
+            db.touch_view_count(item["platform"], vid, item["view_count"])
     return stats
 
 
@@ -660,10 +665,9 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                  if (it := db.get(i)) and it.get("status") in ("new", "downloaded")]
     else:
         # downloaded=上次中途被杀的半成品(文件在但没字幕/元数据)，一并捞回来续跑
-        items = sorted(
-            (it for s in ("new", "downloaded")
-             for it in db.list_items(status=s, limit=limit or 10 ** 6)),
-            key=lambda x: -x["id"])
+        items = rank_for_download(
+            [it for s in ("new", "downloaded")
+             for it in db.list_items(status=s, limit=limit or 10 ** 6)], cfg)
         # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满
         if C.get_setting(cfg, "download_mix_lines", True) is not False:
             items = _interleave_by_line(items)
@@ -768,7 +772,7 @@ _MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(�
 
 def _interleave_by_line(items: list[dict]) -> list[dict]:
     """内容线轮转混排: 每线轮流取一条(a,b,c,a,b,c…), 任一线耗尽自然让位。
-    线内保持传入顺序(id倒序, 新先下)。日额度因此跨线均摊。"""
+    线内保持传入顺序。日额度因此跨线均摊。"""
     lanes: dict[str, list[dict]] = {}
     order: list[str] = []
     for it in items:
@@ -786,6 +790,47 @@ def _interleave_by_line(items: list[dict]) -> list[dict]:
                 progressed = True
         if not progressed:
             return out
+
+
+def _pop_score(vc) -> float:
+    """播放量得分 0-1: log10 压缩量级差(1M=1.0, 100k≈0.83, 10k≈0.67, 1k=0.5)。
+    None(刚发布无数据/未捕获)取中性0.5——不歧视新片, 也不奖励。"""
+    import math
+    if vc is None:
+        return 0.5
+    return min(math.log10(max(vc, 0) + 1) / 6.0, 1.0)
+
+
+def _dur_score(dur) -> float:
+    """时长适配分 0-1: 4-35分钟是搬运甜区(信息密度够+处理成本可控);
+    过长软惩罚——60min+的下载/转写/烧录成本是甜区的3倍+, 命中率却不更高。"""
+    m = (dur or 0) / 60
+    if m <= 0:
+        return 0.6
+    if m < 2:
+        return 0.3
+    if m < 4:
+        return 0.7
+    if m <= 35:
+        return 1.0
+    if m <= 60:
+        return 0.7
+    return 0.4
+
+
+def select_score(item: dict, cfg: dict | None = None) -> float:
+    """下载挑选综合分 = 流行度×w_p + 时长适配×w_d。
+    权重 settings.select_w_popularity/select_w_duration 可调(默认0.6/0.4)。"""
+    st = (cfg or {}).get("settings") or {}
+    wp = float(st["select_w_popularity"]) if st.get("select_w_popularity") is not None else 0.6
+    wd = float(st["select_w_duration"]) if st.get("select_w_duration") is not None else 0.4
+    return wp * _pop_score(item.get("view_count")) + wd * _dur_score(item.get("duration"))
+
+
+def rank_for_download(items: list[dict], cfg: dict | None = None) -> list[dict]:
+    """下载挑选排序: 综合分降序, 同分按发现顺序(id倒序=新发现的先)。
+    替代原纯id倒序——此前不分内容质量, backlog深了以后先到先得纯属运气。"""
+    return sorted(items, key=lambda it: (-select_score(it, cfg), -(it.get("id") or 0)))
 
 
 LOCAL_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".flv", ".avi", ".ts", ".m4v"}

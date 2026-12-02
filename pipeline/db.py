@@ -89,6 +89,8 @@ MIGRATIONS = [
        CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
          title, orig_title, description, tags, uploader, subtitle_text,
          item_id UNINDEXED, tokenize='trigram');""",
+    # v7: 发现期播放量——下载挑选的质量信号(NULL=未捕获/太新无数据, 与0次播放区分)
+    """ALTER TABLE items ADD COLUMN view_count INTEGER DEFAULT NULL;""",
 ]
 
 
@@ -131,15 +133,15 @@ class DB:
             cur = self.conn.execute(
             """INSERT OR IGNORE INTO items
                (source_name, line, platform, source_id, source_url, orig_title,
-                orig_desc, uploader, duration, upload_date, status, tid, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?, 'new', ?, ?, ?)""",
+                orig_desc, uploader, duration, upload_date, status, tid, view_count, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?, 'new', ?, ?, ?, ?)""",
             (
                 item.get("source_name", ""), item.get("line", ""),
                 item.get("platform", ""), item["source_id"],
                 item.get("source_url", ""), item.get("orig_title", ""),
                 item.get("orig_desc", ""), item.get("uploader", ""),
                 item.get("duration") or 0, item.get("upload_date", ""),
-                item.get("tid") or 0, now, now,
+                item.get("tid") or 0, item.get("view_count"), now, now,
             ),
         )
             self.conn.commit()
@@ -148,6 +150,16 @@ class DB:
     def get(self, item_id: int) -> dict | None:
         row = self.conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         return dict(row) if row else None
+
+    def touch_view_count(self, platform: str, source_id: str, vc: int) -> None:
+        """轮询再遇时回填/刷新播放量: NULL→有值, 或单调递增才更新(只涨不跌)。"""
+        with self._lock:
+            self.conn.execute(
+                """UPDATE items SET view_count=?
+                   WHERE platform=? AND source_id=?
+                     AND (view_count IS NULL OR view_count < ?)""",
+                (vc, platform, source_id, vc))
+            self.conn.commit()
 
     def find_source(self, platform: str, source_id: str) -> dict | None:
         row = self.conn.execute("SELECT * FROM items WHERE platform=? AND source_id=?",

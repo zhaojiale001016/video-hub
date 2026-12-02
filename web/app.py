@@ -1466,7 +1466,8 @@ SETTINGS_SCHEMA = {
         "precheck_before_download": bool, "biliup_bin": str,
         "biliup_cookie": str, "download_dir": str, "archive_file": str,
         "stale_days": int, "publish_slot_gap_h": int,
-        "precheck_threshold": float, "precheck_autoskip": float,
+        "precheck_threshold": float, "precheck_autoskip": float, "select_w_popularity": float,
+           "select_w_duration": float,
         "submit_api": str, "tencent_content_label": str,
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}

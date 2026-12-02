@@ -19,6 +19,9 @@ settings:
   default_copyright: 1           # 1=自制(可参加活动) 2=转载(需source,禁活动)
   daily_download_limit: 5        # 每日自动下载+生成上限；手动单条下载不受限
   download_mix_lines: true       # 按内容线轮转下载: 每日额度跨线均摊, 不被单一线吃满
+  # ---- 下载挑选打分(每日额度花在刀刃上) ----
+  select_w_popularity: 0.6   # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
+  select_w_duration: 0.4     # 时长适配权重(4-35分钟甜区, 过长软惩罚=处理成本高)
   download_dir: "data/downloads"
   db_file: "data/pipeline.db"
   archive_file: "data/downloaded.archive"
