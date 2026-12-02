@@ -22,6 +22,8 @@ settings:
   # ---- 下载挑选打分(每日额度花在刀刃上) ----
   select_w_popularity: 0.6   # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
   select_w_duration: 0.4     # 时长适配权重(4-35分钟甜区, 过长软惩罚=处理成本高)
+  ready_stale_days: 12         # ready老化: 加工完毕超N天未发布自动跳过+清文件(0=关闭)
+  ready_stale_by_line: {}      # 按线收紧, 时效线建议 {"sports":6,"esports":6}
   download_dir: "data/downloads"
   db_file: "data/pipeline.db"
   archive_file: "data/downloaded.archive"

@@ -764,3 +764,62 @@ def test_persist_sources_writes_yaml_not_overrides(app_client, monkeypatch, tmp_
     if ov.exists():
         assert "sources" not in json.loads(ov.read_text(encoding="utf-8")), "overrides 不应再持有 sources 快照"
 
+
+
+def test_prune_stale_ready(app_client, monkeypatch, tmp_path):
+    """ready老化: 超期feed稿跳过+删文件; 新稿/本地稿不碰; 按线收紧生效。"""
+    c, db = app_client
+    import web.app as webapp
+    import time as _t
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    now = int(_t.time())
+    old_feed = _ins(db)
+    db.update(old_feed, status="ready", file_path=str(v), downloaded_at=now - 15 * 86400)
+    new_feed = _ins(db)
+    db.update(new_feed, status="ready", downloaded_at=now - 2 * 86400)
+    old_local = _ins(db, platform="local")
+    db.update(old_local, status="ready", downloaded_at=now - 30 * 86400)
+    monkeypatch.setattr(webapp.C, "get_setting",
+                        lambda cfg, k, d=None: {"ready_stale_days": 12}.get(k, d))
+    webapp._prune_stale_ready()
+    assert db.get(old_feed)["status"] == "skipped"
+    assert not v.exists(), "超期ready的文件应被清理"
+    assert db.get(new_feed)["status"] == "ready"
+    assert db.get(old_local)["status"] == "ready", "本地导入稿不受老化影响"
+
+    # 按线收紧: sports 6天 → 7天的sports稿被清, 同岁数的music留下
+    v2 = tmp_path / "v2.mp4"
+    v2.write_bytes(b"x")
+    sp = _ins(db, line="sports")
+    db.update(sp, status="ready", file_path=str(v2), downloaded_at=now - 7 * 86400)
+    mu = _ins(db, line="music")
+    db.update(mu, status="ready", downloaded_at=now - 7 * 86400)
+    monkeypatch.setattr(webapp.C, "get_setting",
+                        lambda cfg, k, d=None: {"ready_stale_days": 12,
+                                                "ready_stale_by_line": {"sports": 6}}.get(k, d))
+    webapp._prune_stale_ready()
+    assert db.get(sp)["status"] == "skipped"
+    assert db.get(mu)["status"] == "ready"
+
+
+def test_publish_all_quality_order(app_client, monkeypatch):
+    """发布排序: 一键发布按质量分+混线, 不再是纯id倒序。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import uploader
+    # 三条ready: id最新的是低质, id最旧的是爆款 → 爆款应先发
+    lo = _ins(db, view_count=50, duration=5400)                       # id小+低质+超长
+    hi = _ins(db, view_count=800000, duration=600)                      # 爆款甜区
+    mid = _ins(db, view_count=None, duration=600)
+    for i in (lo, hi, mid):
+        db.update(i, status="ready")
+    order = []
+    monkeypatch.setattr(uploader, "publish",
+                        lambda iid, cfg, db, **kw: order.append(iid) or "")
+    monkeypatch.setattr(webapp.db, "published_today", lambda: 0)
+    monkeypatch.setattr(webapp.C, "get_setting",
+                        lambda cfg, k, d=None: 99 if k == "daily_upload_limit" else d)
+    webapp._publish_all_job(schedule=False)
+    assert order[0] == hi, f"爆款应第一个发, 实际顺序 {order}"
+    assert order[-1] == lo, "低质超长应最后"

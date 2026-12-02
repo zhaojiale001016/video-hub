@@ -1397,6 +1397,8 @@ const SGROUPS = [
   ["settings.precheck_threshold", "撞稿阈值", "float", "默认 0.72, 命中即拦截"],
   ["settings.precheck_autoskip", "自动跳过阈值", "float", "默认 0.85, 命中即跳过 + 清理"],
   ["settings.select_w_popularity", "挑选·播放量权重", "float", "默认 0.6; 下载打分=播放量×此 + 时长×下项"],
+  ["settings.ready_stale_days", "ready老化天数", "int", "加工完毕超N天未发布自动跳过+清文件, 默认12, 0=关闭"],
+  ["settings.ready_stale_by_line", "ready老化按线收紧", "dict", 'JSON: 线名→天数, 时效线收紧。例 {"sports":6,"esports":6}'],
   ["settings.select_w_duration", "挑选·时长权重", "float", "默认 0.4; 4-35分钟甜区, 超长软惩罚"],
   ["settings.publish_slots", "定时档位", "csv", "逗号分隔, 如 12:00,18:00,21:00"],
   ["settings.publish_slot_gap_h", "定时间隔下限 (小时)", "int", "默认 4"],

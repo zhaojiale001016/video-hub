@@ -1162,7 +1162,13 @@ def _publish_all_job(schedule: bool):
     limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
     used_slots: set = set()
     results = []
-    for item in db.list_items(status="ready", limit=10 ** 6):
+    ready = db.list_items(status="ready", limit=10 ** 6)
+    # 复用下载打分+跨线轮转: 发布名额给质量最高的稿而非仅最新的,
+    # ready积压深时每天3个名额始终投当前最优, 时效线也不会被单线吃满
+    ready = downloader._interleave_by_line(
+        downloader.rank_for_download(ready, cfg),
+        rotate=int(time.time() // 86400))
+    for item in ready:
         if db.published_today() >= limit:
             _job_log("publish-all", f"达到每日上限 {limit}，剩余留待明天")
             break
@@ -1474,7 +1480,8 @@ SETTINGS_SCHEMA = {
         "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
         "sponsorblock": str,                # off(默认)|remove(切掉)|mark(只标章节) SponsorBlock 净片, 仅 YouTube
         "sponsorblock_cats": list,          # 切掉类别, 默认 sponsor/selfpromo/interaction/intro/outro
-        "idle_window": str,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
+        "idle_window": str, "ready_stale_days": int,
+           "ready_stale_by_line": dict,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
         "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
         "notify": dict,                     # 多渠道推送 {bark,ntfy,telegram_*,dingtalk,xizhi,pushplus,email}
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
@@ -1674,6 +1681,7 @@ def _scheduler():
             _poll_and_record()
             _backup_db()
             _prune_stale_new()
+            _prune_stale_ready()
             dead = uploader.verify_published(cfg, db)
             for d in dead:
                 if d.get("alive") is False:
@@ -1712,6 +1720,36 @@ def _prune_stale_new(max_age_days: int = 0):
             log.info("prune: %d stale new items auto-skipped", len(stale))
     except Exception:
         log.exception("prune_stale_new failed")
+
+
+def _prune_stale_ready():
+    """ready 积压老化: 加工完毕却久未发布的稿 → 自动跳过+删文件(同手动skip)。
+    new 有 stale_days 管, ready 此前没有出水口——文件占着磁盘, 时效稿(体育/电竞)还会放成废稿。
+    ready_stale_days 全局阈值(默认12, 0=关闭); ready_stale_by_line 可按线收紧,
+    例 {"sports":6,"esports":6}——赛事稿过期快。只清订阅源稿, 本地导入不碰。"""
+    try:
+        base = int(C.get_setting(cfg, "ready_stale_days", 12) or 0)
+        if base <= 0:
+            return
+        by_line = C.get_setting(cfg, "ready_stale_by_line") or {}
+        now = time.time()
+        cut = 0
+        for r in db.list_items(status="ready", limit=5000, origin="feed"):
+            days = int(by_line.get(r.get("line") or "", base))
+            if days <= 0:
+                continue
+            # 以加工完成时间(downloaded_at)起算, 没有就用入队时间兜底
+            t0 = r.get("downloaded_at") or r.get("created_at") or 0
+            if t0 and (now - t0) > days * 86400:
+                db.set_status(r["id"], "skipped",
+                              fail_reason=f"ready积压>{days}天自动跳过(可在已跳过里恢复)")
+                uploader._delete_files(r, db)
+                cut += 1
+        if cut:
+            _notify("ready积压清理", f"{cut} 条加工完毕超期未发布的稿已自动跳过并清理文件")
+            log.info("prune: %d stale ready items auto-skipped", cut)
+    except Exception:
+        log.exception("prune_stale_ready failed")
 
 
 def _backup_db():
