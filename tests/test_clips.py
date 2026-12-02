@@ -104,3 +104,54 @@ def test_evidence_cache_reuses_expensive_detection(tmp_path, monkeypatch):
     src.write_bytes(b"fake-changed")
     clips.build_evidence(item, {})
     assert calls["scene"] == 2
+
+
+def test_evidence_includes_embedded_chapters(tmp_path, monkeypatch):
+    """yt-dlp 默认把 YouTube 章节嵌进 mp4——证据包要读出来给 LLM 当语义分段线索。"""
+    from pipeline import clips
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    monkeypatch.setattr(clips.assets, "probe_media",
+                        lambda fp: {"exists": True, "duration": 100, "width": 100, "height": 100})
+    monkeypatch.setattr(clips, "detect_scenes", lambda fp, d: [])
+    monkeypatch.setattr(clips, "detect_silences", lambda fp, d: [])
+    monkeypatch.setattr(clips, "read_chapters", lambda fp: [
+        {"start": 0.0, "end": 30.0, "title": "开场"},
+        {"start": 30.0, "end": 100.0, "title": "正片"}])
+    ev = clips.build_evidence({"id": 1, "file_path": str(v), "title": "t"})
+    assert ev["chapters"][1]["title"] == "正片"
+    assert ev["chapters"][0]["end"] == 30.0
+
+
+def test_evidence_without_chapters_empty_list(tmp_path, monkeypatch):
+    """无章节(非 YouTube/本地片)不影响证据包。"""
+    from pipeline import clips
+    v = tmp_path / "v.mp4"
+    v.write_bytes(b"x")
+    monkeypatch.setattr(clips.assets, "probe_media",
+                        lambda fp: {"exists": True, "duration": 10, "width": 100, "height": 100})
+    monkeypatch.setattr(clips, "detect_scenes", lambda fp, d: [])
+    monkeypatch.setattr(clips, "detect_silences", lambda fp, d: [])
+    monkeypatch.setattr(clips, "read_chapters", lambda fp: [])
+    ev = clips.build_evidence({"id": 1, "file_path": str(v), "title": "t"})
+    assert ev["chapters"] == []
+
+
+def test_read_chapters_parses_ffprobe_json(tmp_path, monkeypatch):
+    """ffprobe 输出解析: start/end 转 float, tags.title 缺失给空串; 异常返回 []。"""
+    import json as _json
+    from pipeline import clips
+
+    class R:
+        returncode = 0
+        stdout = _json.dumps({"chapters": [
+            {"start_time": "0.000000", "end_time": "12.500000", "tags": {"title": "intro"}},
+            {"start_time": "12.500000", "end_time": "60.000000", "tags": {}}]})
+
+    monkeypatch.setattr(clips.subprocess, "run", lambda *a, **k: R())
+    ch = clips.read_chapters("x.mp4")
+    assert ch == [{"start": 0.0, "end": 12.5, "title": "intro"},
+                  {"start": 12.5, "end": 60.0, "title": ""}]
+    monkeypatch.setattr(clips.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("no ffprobe")))
+    assert clips.read_chapters("x.mp4") == []

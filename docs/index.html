@@ -333,7 +333,7 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>ASSET</b><span class="new">v3</span></div><h3>素材库 + 全文检索</h3>
       <p>视频不再是一次性任务，而是长期资产：媒体信息、QA、字幕文本、剪辑子资产都挂在母素材上。SQLite FTS5 覆盖标题 / 简介 / 标签 / UP主 / 字幕，中文子串也能搜。</p></div>
     <div class="card"><div class="lab"><b>STUDIO</b><span class="new">v3</span></div><h3>证据驱动的 AI 剪辑</h3>
-      <p>先抽字幕 cue、场景边界、静音段和口播密度，再让 LLM 引用真实时间证据出剪辑计划；本地 validator 拒绝越界/重叠，ffmpeg 确定性渲染 9:16、16:9、1:1、4:3 并做完整解码 QA。</p></div>
+      <p>先抽字幕 cue、场景边界、静音段、口播密度和内嵌章节（YouTube 作者标注的语义分段），再让 LLM 引用真实时间证据出剪辑计划；本地 validator 拒绝越界/重叠，ffmpeg 确定性渲染 9:16、16:9、1:1、4:3 并做完整解码 QA。</p></div>
     <div class="card"><div class="lab"><b>INGEST</b><span class="new">v3</span></div><h3>RSS / 单链接 / 浏览器插件</h3>
       <p>任意 yt-dlp 链接粘贴入队；RSS/Atom 源兼容 RSSHub 并可按关键词过滤；Chrome 插件把当前页或右键链接一键发到本机队列。</p></div>
   </div>

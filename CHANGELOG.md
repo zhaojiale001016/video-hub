@@ -5,6 +5,7 @@
 **新功能**
 
 - **feat(sponsorblock)**: `settings.sponsorblock` 净片——接入 yt-dlp 原生 SponsorBlock(众包广告段库, 仅覆盖 YouTube, 其余源自动跳过): `remove` = 下载时 ffmpeg 直接切掉赞助广告/求三连互动/片头/片尾段, 比片头黑段修剪深一层; `mark` = 只写章节不删(无损零额外耗时); 类别可用 `sponsorblock_cats` 自定义, 默认 sponsor/selfpromo/interaction/intro/outro
+- **feat(clips)**: 章节进证据包——yt-dlp 默认把 YouTube 作者标注的章节嵌进下载的 mp4, 证据包现在用 ffprobe 读出 `chapters`(start/end/title)并注入剪辑提示词: LLM 选段可按作者标注的语义分段取舍, 比纯场景边界高一层
 
 **修复(全局审查)**
 

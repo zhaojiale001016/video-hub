@@ -110,6 +110,25 @@ def detect_silences(video: str, duration: float) -> list[dict]:
         return []
 
 
+def read_chapters(video: str) -> list[dict]:
+    """读 mp4 内嵌章节(yt-dlp 默认嵌入 YouTube 章节)。章节标题是现成的语义分段线索,
+    比纯场景边界高一层——LLM 选段可以直接按"正片/高光"章节名取舍。"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json",
+                            "-show_chapters", video],
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            return []
+        out = []
+        for c in (json.loads(r.stdout or "{}").get("chapters") or []):
+            out.append({"start": round(float(c.get("start_time") or 0), 2),
+                        "end": round(float(c.get("end_time") or 0), 2),
+                        "title": str((c.get("tags") or {}).get("title") or "")})
+        return out[:100]
+    except Exception:
+        return []
+
+
 def _evidence_cache(video: str, subtitle: str = "") -> tuple[Path, dict]:
     """证据包缓存签名: 视频/字幕的大小+mtime 任一变化即失效。"""
     def sig(path):
@@ -144,12 +163,13 @@ def build_evidence(item: dict, cfg: dict | None = None) -> dict:
     cues = parse_srt(sub)
     scenes = detect_scenes(fp, duration)
     silences = detect_silences(fp, duration)
+    chapters = read_chapters(fp)
     spoken = sum(max(0, c["end"] - c["start"]) for c in cues)
     silence_total = sum(max(0, x["end"] - x["start"]) for x in silences)
     ev = {
         **dynamic, "duration": round(duration, 2),
         "width": media.get("width") or 0, "height": media.get("height") or 0,
-        "cues": cues, "scenes": scenes, "silences": silences,
+        "cues": cues, "scenes": scenes, "silences": silences, "chapters": chapters,
         "stats": {"cue_count": len(cues), "scene_count": len(scenes),
                   "speech_ratio": round(min(1, spoken / max(duration, 1)), 3),
                   "silence_ratio": round(min(1, silence_total / max(duration, 1)), 3)},
@@ -248,8 +268,11 @@ def make_plan(evidence: dict, cfg: dict, target_sec: int = 60,
     system = """你是短视频高光剪辑师。只能根据给定字幕时间戳和场景边界选段。
 输出 JSON: title/summary/hook/segments。segments 每段 start/end 必须是输入证据范围内的真实秒数,
 不得重叠, 总时长接近目标时长。优先保留信息密度高、情绪强、画面变化明显的片段。"""
+    chs = evidence.get("chapters") or []
+    ch_hint = ("章节(作者标注的语义分段, 选段优先对齐章节边界): "
+               + "; ".join(f"{c['start']:.0f}-{c['end']:.0f}s {c['title']}" for c in chs[:30]) + "\n") if chs else ""
     user = (f"片长: {evidence['duration']}秒, 目标成片: {target_sec}秒\n"
-            f"标题: {evidence.get('title','')}\n场景边界: {evidence.get('scenes', [])[:120]}\n"
+            f"标题: {evidence.get('title','')}\n{ch_hint}场景边界: {evidence.get('scenes', [])[:120]}\n"
             f"静音段: {evidence.get('silences', [])[:80]}\n字幕证据:\n{_compress_cues(evidence.get('cues') or [])}")
     data = llm.gen_json(cfg, system, user, PLAN_SCHEMA, timeout=int((cfg.get("llm") or {}).get("timeout", 120) or 120)) if llm.is_enabled(cfg) else None
     if data:
