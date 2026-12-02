@@ -28,6 +28,8 @@
 - **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
+- **SponsorBlock 净片**: `settings.sponsorblock`(off/remove/mark)+`sponsorblock_cats` 注入下载 opts, 仅 YouTube 有效; remove 会重编码
+- **配音逐词对齐**: edge 后端 stream 收 WordBoundary→`segs[].words`; `_build_narration` 回记 placed_at/time_ratio(截断≠压缩不缩放); `_commentary_srt` 有词出短语级 cue 否则槽位兜底
 - **配音在烧录后**: 链序固定 字幕烧录→配音换音轨, `video_dub.mp4` 必然已带烧录字幕; 重跑时两个守卫都按 stem 判断(video_sub/video_dub 都不再烧), 改任一处必须同步另一处
 - **v3 资产/剪辑/运营底座**: sqlite v6 增 `media_info/qa_report/platform_meta/subtitle_text` + `clips/post_metrics/items_fts`; clips 是母素材子资产不替代 items 状态机, 转发布走 `clips.clip_to_item` 复制成 `platform=local` 新条目后接原处理链。LLM 剪辑计划必须经 `clips.validate_plan` 时间越界/重叠校验, 渲染命令只能由本地 `_ffmpeg_concat_cmd` 确定性生成; 该命令必须保持分段 input seek(每段 `-ss/-t` 独立输入), 不能退回整片 trim 解码。证据包走 `build_evidence` 文件签名缓存, 不要绕过缓存重复做场景/静音检测
 - **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 批量历史补建走 `assets.refresh_all_assets`/`POST /api/assets/refresh`; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义。素材库默认 `require_file=true` 只展示 Path 真实存在的可剪辑资产, 不能用 DB 悬空 file_path 当作可用
