@@ -320,7 +320,7 @@ footer a:hover { color: var(--text); }
     <p>v3 把“加工”扩成完整创作层：更宽采集、更深二创、更长周期的素材资产。配音/抖音源仍是可选项、默认关闭。</p></div>
   <div class="grid g3">
     <div class="card"><div class="lab"><b>DUBBING</b><span class="new">新</span></div><h3>TTS 中文配音</h3>
-      <p><b>subtitle</b> 模式逐条把译出的中文字幕读出来，落在原字幕时间点上，超出间隙按比例压缩。<b>commentary</b> 模式让 LLM 读字幕写第三人称解说稿再配音，原声压低垫底——从搬运稿到二创解说稿的最低成本路径；配音成功后改烧<b>解说稿字幕</b>，听到的和读到逐字一致。</p>
+      <p><b>subtitle</b> 模式逐条把译出的中文字幕读出来，落在原字幕时间点上，超出间隙按比例压缩。<b>commentary</b> 模式让 LLM 读字幕写第三人称解说稿再配音，原声压低垫底——从搬运稿到二创解说稿的最低成本路径；配音成功后改烧<b>解说稿逐词对齐字幕</b>，听到的和读到逐字一致。</p>
       <p>三级判定：内容线开关 → 条目级 <code>dub_policy</code> 点名强制/关闭 → 自动适配（片长过短、口播过少、覆盖率过低的纯音乐/ASMR/空镜自动跳过不硬配）。后端可插拔：<code>edge</code>（免费，默认，支持音调微调）、<code>minimax</code>、<code>doubao</code>、<code>kokoro</code>（本地）。</p></div>
     <div class="card"><div class="lab"><b>SOURCES</b><span class="new">新</span></div><h3>抖音源</h3>
       <p>订阅源新增 <code>kind: douyin</code>。单条视频 / 图集链接走 F2 → DLPanda → HelloTik → PeanutDL 四级解析链，免 cookie。用户主页订阅需要 f2 和抖音 cookie。</p>

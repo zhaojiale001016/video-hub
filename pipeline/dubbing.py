@@ -129,14 +129,30 @@ def _tts_backend(cfg: dict):
 
         def synth(text: str, out: str) -> bool:
             import asyncio
+            words: list[dict] = []
+
             async def _go():
-                await edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).save(out)
+                buf = bytearray()
+                # stream 边合成边吐 WordBoundary(offset/duration 单位 100ns,
+                # 已在输出音频时间轴上, 含 rate 变速)——配音/字幕逐词对齐的原料
+                async for chunk in edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).stream():
+                    if chunk["type"] == "audio":
+                        buf.extend(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        words.append({"t": round(chunk["offset"] / 1e7, 3),
+                                      "dur": round(chunk["duration"] / 1e7, 3),
+                                      "text": str(chunk["text"])})
+                Path(out).write_bytes(bytes(buf))
             try:
                 asyncio.run(_go())
-                return Path(out).exists() and Path(out).stat().st_size > 0
+                ok = Path(out).exists() and Path(out).stat().st_size > 0
+                synth.last_words = words if ok else []
+                return ok
             except Exception as e:
                 log.info("edge-tts failed: %s", e)
+                synth.last_words = []
                 return False
+        synth.last_words = []
         return synth
 
     if backend == "minimax":
@@ -274,6 +290,7 @@ def _synth_all(segs: list[dict], synth, workdir: Path, item_id: int) -> list[dic
             a = _decode_mono(clip)
             if len(a):
                 s["audio"] = a
+                s["words"] = list(getattr(synth, "last_words", None) or [])
                 out.append(s)
         if item_id:
             progress.set_stage(item_id, "配音中", (i + 1) / len(segs) * 0.7,
@@ -295,6 +312,13 @@ def _build_narration(segs: list[dict], total_s: float, cfg: dict) -> np.ndarray:
         slot = _fit(s["audio"], hard_end - start, max_speed)
         end = start + len(slot)
         track[start:end] += slot                           # 重叠相加兜底
+        # 逐词对齐用的实际放置参数。只有线性重采样才算时间缩放;
+        # 截断是原速播放被切断, 词偏移不缩放(越界词由槽边界钳掉)
+        s["placed_at"] = round(start / _SR, 3)
+        max_len = hard_end - start
+        compressed = (0 < max_len < len(s["audio"])
+                      and len(s["audio"]) / max_len <= max_speed)
+        s["time_ratio"] = round(len(slot) / len(s["audio"]), 4) if compressed else 1.0
     return np.clip(track, -1, 1)
 
 
@@ -444,14 +468,49 @@ def _maybe_dub_impl(item: dict, cfg: dict) -> dict:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+_PUNCT = tuple("，。！？；,.!?;")  # 顿号不断: 并列词内断句会碎
+
+
+def _phrase_cues(seg: dict, next_t: float, total_s: float) -> list[dict]:
+    """单段 → 短语级 cue: edge-tts WordBoundary 词时间戳经压缩比缩放+放置点平移到
+    视频时间轴, 标点断句/超 16 字强断。无 words(非 edge 后端)返回 [] 走槽位兜底。"""
+    words = seg.get("words") or []
+    if not words:
+        return []
+    placed = float(seg.get("placed_at") if seg.get("placed_at") is not None else seg["t"])
+    ratio = float(seg.get("time_ratio") or 1.0)
+    slot_end = min(next_t, total_s)
+    groups, cur, first = [], [], None
+    for w in words:
+        if first is None:
+            first = w
+        cur.append(w)
+        txt = "".join(x["text"] for x in cur)
+        if txt.rstrip().endswith(_PUNCT) or len(txt) >= 16:
+            groups.append((first, cur[-1], txt)); cur, first = [], None
+    if cur:
+        groups.append((first, cur[-1], "".join(x["text"] for x in cur)))
+    out = []
+    for f, last, txt in groups:
+        st = max(seg["t"], min(placed + f["t"] * ratio, slot_end))
+        en = max(st + 0.3, min(placed + (last["t"] + last["dur"]) * ratio, slot_end))
+        out.append({"start": round(st, 3), "end": round(en, 3), "text": txt})
+    return out
+
+
 def _commentary_srt(segs: list[dict], total_s: float) -> str:
-    """配音段落 → srt 文本: cue 区间=本段起点→下一段起点(末段到片尾)。"""
-    lines = []
+    """配音段落 → srt 文本。有 WordBoundary 的段(edge 后端)出短语级逐词对齐 cue;
+    没有的段退回槽位 cue(本段起点→下一段起点)。"""
+    lines, n = [], 0
     for i, sgm in enumerate(segs):
-        start = sgm["t"]
-        end = segs[i + 1]["t"] if i + 1 < len(segs) else total_s
-        end = max(start + 0.5, end - 0.15)           # 段间微缝, 防叠字
-        lines.append(f"{i + 1}\n{_sub._ts(start)} --> {_sub._ts(end)}\n{sgm['text']}\n")
+        nxt = segs[i + 1]["t"] if i + 1 < len(segs) else total_s
+        cues = _phrase_cues(sgm, nxt, total_s)
+        if not cues:
+            end = max(sgm["t"] + 0.5, nxt - 0.15)    # 段间微缝, 防叠字
+            cues = [{"start": sgm["t"], "end": end, "text": sgm["text"]}]
+        for c in cues:
+            n += 1
+            lines.append(f"{n}\n{_sub._ts(c['start'])} --> {_sub._ts(c['end'])}\n{c['text']}\n")
     return "\n".join(lines)
 
 
