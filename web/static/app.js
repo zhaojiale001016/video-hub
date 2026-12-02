@@ -160,7 +160,7 @@ async function loadStats() {
   Object.assign(lineIcons, S.line_icons || {});
   Object.keys(S.line_icons || {}).forEach(l => linesSeen.add(l));
   renderNav(); renderFoot();
-  if (view === "dashboard") drawDash();
+  if (view === "dashboard") { drawDash(); loadAuto(); }   // loadAuto 随 stats 刷新重渲: 首屏竞态自愈
   if (view === "queue") drawQueueBar();
 }
 async function loadAll(btn) {
