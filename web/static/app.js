@@ -262,7 +262,7 @@ async function loadAuto() {
     ${f("仅工作日", on(s.auto_workdays_only))}
     ${f("中文字幕", subVal)}
     ${f("TTS 配音", dubVal)}
-    ${f("LLM 元数据", on(S.llm_enabled))}
+    ${f("LLM 元数据", on(s.llm_enabled))}
     ${f("发布后删文件", on(s.delete_after_publish))}</div>`);
 }
 
