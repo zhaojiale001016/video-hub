@@ -1409,7 +1409,7 @@ const SGROUPS = [
   ["settings.default_copyright", "默认版权 (仅 B站)", "copy", "转载稿不能参加活动"],
   ["settings.submit_api", "B站投稿接口", "sel:app|web", "默认 app; web 接口已被 B站废弃"],
   ["settings.tencent_content_label", "视频号标注", "", "none = 不勾任何标注; 可填如 含AI生成内容"],
-  ["missions.enabled", "自动参加 B站活动", "bool", "仅自制稿, 按内容线关键词双向匹配"],
+  ["missions.enabled", "自动参加 B站活动", "bool", "仅自制稿: 关键词命中活动即候选, 语境一致加权排前"],
   ["settings.cover_hook_text", "封面钩子字", "bool", "给源封面压中文钩子标题; 抽帧兜底封面恒压字"],
   ["settings.cover_strict", "封面必须设上", "bool", "重试 3 次仍失败则发布前中止该平台腿(可重投)"],
   ["settings.watermark_enabled", "去水印总开关", "bool", "按源上配置的 watermark 矩形 delogo(会重编码)"],

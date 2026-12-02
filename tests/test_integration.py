@@ -91,11 +91,17 @@ def test_put_settings_extra_platform_fields_persist(app_client, monkeypatch):
     monkeypatch.setattr(webapp.C, "update_overrides", lambda f: None)
     r = c.put("/api/settings", json={
         "extra_platforms": {"douyin": {"cover": "auto", "offset_min": 30,
-                                       "headed": True, "declaration": "AI生成"}}})
+                                       "headed": True, "declaration": "AI生成"},
+                            "tencent": {"declare_original": "always"}}})
     assert r.status_code == 200
     ep = webapp.cfg.get("extra_platforms", {}).get("douyin", {})
     assert ep["cover"] == "auto" and ep["offset_min"] == 30
     assert ep["headed"] is True and ep["declaration"] == "AI生成"
+    # declare_original 也不能被白名单吞掉(视频号原创声明=创作者分成前提)
+    tc = webapp.cfg.get("extra_platforms", {}).get("tencent", {})
+    assert tc.get("declare_original") == "always"
+    assert c.put("/api/settings", json={
+        "extra_platforms": {"tencent": {"declare_original": "bogus"}}}).status_code == 400
     # 非法值应被 400 拦住
     assert c.put("/api/settings", json={
         "extra_platforms": {"douyin": {"cover": "bogus"}}}).status_code == 400

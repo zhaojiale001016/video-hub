@@ -1592,9 +1592,13 @@ def put_settings(body: dict = Body(...)):
                             except (TypeError, ValueError):
                                 raise HTTPException(
                                     400, f"extra_platforms.{k}.offset_min 非法")
+                        if v.get("declare_original") is not None and \
+                                v["declare_original"] not in ("auto", "always", "never"):
+                            raise HTTPException(
+                                400, f"extra_platforms.{k}.declare_original 非法: {v['declare_original']!r}")
                         cur.update({kk: v[kk] for kk in (
                             "enabled", "account", "cover", "offset_min",
-                            "headed", "declaration") if kk in v})
+                            "headed", "declaration", "declare_original") if kk in v})
                     elif k == "cover_line_policy":
                         for pk, pv in v.items():
                             if pv not in downloader.COVER_POLICIES:
