@@ -18,6 +18,10 @@ def app_client(tmp_path, monkeypatch):
     import web.app as webapp
     tmpdb = DB(str(tmp_path / "t.db"))
     monkeypatch.setattr(webapp, "db", tmpdb)
+    from pipeline import config as C
+    monkeypatch.setattr(C, "OVERRIDES", tmp_path / "ov.json")
+    monkeypatch.setattr(C, "DEFAULT_CONFIG", tmp_path / "src.yaml")  # 防测试写入真实 sources.yaml
+    (tmp_path / "src.yaml").write_text("sources: []\n", encoding="utf-8")
     from fastapi.testclient import TestClient
     return TestClient(webapp.app), tmpdb
 
@@ -743,3 +747,20 @@ def test_refresh_assets_all_endpoint(app_client, monkeypatch):
     monkeypatch.setattr(assets_mod, "refresh_all_assets", lambda db, cfg: {"scanned": 1, "refreshed": 1})
     r = c.post("/api/assets/refresh")
     assert r.status_code == 200 and r.json()["job_id"]
+
+def test_persist_sources_writes_yaml_not_overrides(app_client, monkeypatch, tmp_path):
+    """回归: UI加源必须写回 sources.yaml——若写进 overrides 会快照遮蔽 yaml 手工编辑。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setitem(webapp.cfg, "sources", [])
+    r = c.post("/api/sources", json={"name": "persisttest", "kind": "channel", "line": "vlog",
+                                     "url": "https://www.youtube.com/@x/videos"})
+    assert r.status_code == 200
+    import yaml as y
+    from pipeline import config as C
+    written = y.safe_load((tmp_path / "src.yaml").read_text(encoding="utf-8"))
+    assert any(s["name"] == "persisttest" for s in written.get("sources", [])), "yaml 应含新源"
+    ov = tmp_path / "ov.json"
+    if ov.exists():
+        assert "sources" not in json.loads(ov.read_text(encoding="utf-8")), "overrides 不应再持有 sources 快照"
+

@@ -6,6 +6,8 @@ import sqlite3
 import threading
 import time
 import uuid
+
+import yaml
 from pathlib import Path
 
 import httpx
@@ -1367,8 +1369,15 @@ def sources():
 
 
 def _persist_sources():
-    """当前生效源列表整体写入覆盖层(增删/开关统一走这条)。"""
-    C.update_overrides(lambda o: o.__setitem__("sources", cfg.get("sources", [])))
+    """当前生效源列表写回 sources.yaml。不走进覆盖层——列表型数据进 overrides 会形成快照,
+    永久遮蔽 sources.yaml 的后续手工编辑(实测坑过: UI加源后 yaml 新源全部不生效)。"""
+    path = C.DEFAULT_CONFIG
+    try:
+        base = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        base = {}
+    base["sources"] = cfg.get("sources", [])
+    path.write_text(yaml.safe_dump(base, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 @app.post("/api/sources")
