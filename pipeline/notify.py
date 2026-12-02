@@ -17,6 +17,7 @@ settings.notify 里配哪个渠道就推哪个，全部可选、可多路并发:
 """
 import json
 import logging
+import re
 import smtplib
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
@@ -38,7 +39,9 @@ def _post(url: str, payload: dict, ok) -> bool:
         r = httpx.post(url, json=payload, timeout=10)
         return ok(r)
     except Exception as e:
-        log.info("push %s failed: %s", url[:60], e)
+        # Bark/钉钉/PushPlus 的 token 就在 URL 路径里——日志只留 host, 不落密钥
+        host = re.sub(r"^(https?://[^/]+).*", r"\1/…", url)
+        log.info("push %s failed: %s", host, e)
         return False
 
 

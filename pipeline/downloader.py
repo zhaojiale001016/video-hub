@@ -150,7 +150,9 @@ def idle_window_open(cfg: dict, now: float | None = None) -> bool:
 
 def download_item(item: dict, cfg: dict) -> dict:
     """下载视频+封面+字幕到 data/downloads/<id>/，返回文件路径。"""
-    if item.get("platform") == "local" and not item.get("source_url"):
+    if item.get("platform") == "local":
+        # local 条目(本地导入/clip 转条目)的内容只存在于本机——source_url 可能是
+        # clip 继承的母片链接, 放行重下会把母片全片拉下来覆盖剪辑语义
         raise RuntimeError("本地稿件的视频文件已清理, 无处可重下——请重新导入原文件(同内容会复活本条目)")
     item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(item["id"])
     import shutil
