@@ -467,6 +467,173 @@ def test_commentary_burn_skipped_when_input_already_burned():
     assert 'Path(video).stem == "video"' in src
 
 
+# ---- 烧录 PNG 固定画布 + ASS 残留清洗 ----
+
+def test_render_cue_png_fixed_canvas():
+    """长短文本的 cue PNG 尺寸必须一致——混合尺寸进单条 image2 流会让
+    ffmpeg 帧索引错乱, 表现为字幕错位/成片缺失(对话密集视频全灭)。"""
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    short = subtitle._render_cue_png("短句", 1920, font, 60, 6)
+    long_ = subtitle._render_cue_png(
+        "这是一条足够长的测试字幕内容它一定会换行成为两行显示的效果因为实在是太长了",
+        1920, font, 60, 6)
+    assert short is not None and long_ is not None
+    assert short.size == long_.size                     # 宽×高完全一致
+    # 两行长文本的非透明像素必须比单行短句多(画布不是纯空白)
+    import numpy as np
+    alpha_short = np.array(short)[:, :, 3]
+    alpha_long = np.array(long_)[:, :, 3]
+    assert alpha_long.sum() > alpha_short.sum() > 0
+
+
+def test_render_cue_png_bottom_anchored():
+    """底部对齐: 单行与两行文本(同字号, 不触发缩字)的底边应在同一高度。"""
+    import numpy as np
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    one_line = np.array(subtitle._render_cue_png("短句", 1920, font, 60, 6))[:, :, 3]
+    two_line = np.array(subtitle._render_cue_png("长" * 40, 1920, font, 60, 6))[:, :, 3]
+    def bottom_row(a):
+        rows = np.nonzero(a.any(axis=1))[0]
+        return rows.max() if len(rows) else -1
+    # 40字在1766px宽内正好两行, 不触发缩字号; 底边差不超过描边抖动
+    assert abs(bottom_row(one_line) - bottom_row(two_line)) <= 4
+    # 且两行文本顶部更高(向上生长而非向下漂移)
+    def top_row(a):
+        rows = np.nonzero(a.any(axis=1))[0]
+        return rows.min() if len(rows) else -1
+    assert top_row(two_line) < top_row(one_line)
+
+
+def test_reuse_existing_transcript(tmp_path, monkeypatch):
+    """半成品续跑: video.orig.srt 存在且可解析就不重跑整片转写(重启续跑关键路径)。"""
+    from pipeline import subtitle
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    orig = tmp_path / "video.orig.srt"
+    orig.write_text("1\n00:00:00,000 --> 00:00:02,000\nhello world\n", encoding="utf-8")
+    monkeypatch.setattr(subtitle, "_transcribe_full",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应重转")))
+    assert subtitle._reuse_or_transcribe(str(video), {}) == str(orig)
+    # 空壳/不存在则真转写
+    orig.write_text("", encoding="utf-8")
+    monkeypatch.setattr(subtitle, "_transcribe_full", lambda *a, **k: "fresh")
+    assert subtitle._reuse_or_transcribe(str(video), {}) == "fresh"
+    orig.unlink()
+    assert subtitle._reuse_or_transcribe(str(video), {}) == "fresh"
+
+
+def _probe(font):
+    from PIL import Image, ImageDraw
+    return ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+
+
+def test_layout_lines_no_punct_at_line_start():
+    """换行禁则: 闭标点(，。、)永远不许出现在行首。"""
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    probe = _probe(font)
+    # 构造: 逗号恰好落在硬断行位置的文本
+    txt = "我刚装好了梦想中的动力锻锤，它可真大，但我的锻造车间只是勉强够用。"
+    lines = subtitle._layout_lines(txt, 1100, font, probe)
+    assert lines and len(lines) == 2
+    assert lines[1][0] not in "，。、！？；："     # 行首无闭标点
+    assert lines[0][-1] not in "“（《「"          # 行尾无开标点
+
+
+def test_layout_lines_latin_word_atomic():
+    """拉丁词原子: Deadlock 不许断成 Deadl+ock。"""
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    probe = _probe(font)
+    txt = "Deadlock 是 Valve 最新的 Deadlock 项目 Deadlock 3D MOBA Deadlock"
+    lines = subtitle._layout_lines(txt, 1100, font, probe)
+    assert lines and len(lines) == 2
+    for ln in lines:
+        assert "Deadl" not in ln or "Deadlock" in ln
+    joined = lines[0] + lines[1]
+    assert joined.count("Deadlock") == 4          # 词完整保留
+
+
+def test_layout_lines_prefers_punct_break():
+    """断行优先落在标点边界(短语边界), 即使两行略失衡。"""
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    probe = _probe(font)
+    txt = "先听我说完事，然后再来讨论细节安排"
+    lines = subtitle._layout_lines(txt, 660, font, probe)
+    assert len(lines) == 2
+    assert lines[0].endswith("，")
+
+
+def test_layout_lines_single_line_when_fits():
+    from pipeline import subtitle
+    font = subtitle._font(60)
+    probe = _probe(font)
+    assert subtitle._layout_lines("短句", 1766, font, probe) == ["短句"]
+
+
+def test_resegment_words_sentence_units():
+    """重分句: 按句末标点断, 不再腰斩句子。"""
+    from pipeline import subtitle
+    # 模拟 whisper 词流: 句边界清楚(各句时长都>1s, 不触发碎句合并)
+    ws = []
+    t = 0.0
+    for w in "Hi there my friend. This is a long one, we keep going. Bye.".split():
+        ws.append((t, t + 0.4, " " + w))
+        t += 0.4
+    cues = subtitle._resegment_words(ws)
+    texts = [c[2] for c in cues]
+    assert any(tx.endswith("friend.") for tx in texts)   # 第一句独立
+    assert not any(tx.endswith("going") and not tx.endswith("going.") for tx in texts)
+    # 时间戳单调
+    assert all(cues[i][1] <= cues[i+1][0] + 0.01 for i in range(len(cues)-1))
+
+
+def test_resegment_words_merges_tiny():
+    """碎句闪屏(<1s)向后合并。"""
+    from pipeline import subtitle
+    ws = [(0.0, 0.3, " Yes."), (0.4, 0.7, " I"), (0.7, 1.1, " think"),
+          (1.1, 1.5, " so."), (1.6, 2.2, " Really"), (2.2, 3.0, " now.")]
+    cues = subtitle._resegment_words(ws)
+    durs = [c[1] - c[0] for c in cues]
+    assert len(cues) < 3                      # 碎句被并掉了
+    assert all(d >= 0.5 for d in durs)
+
+
+def test_resegment_words_splits_long():
+    """超长句按子句标点二分, 不产生 10s+ 的巨型 cue。"""
+    from pipeline import subtitle
+    ws = []
+    t = 0.0
+    words = ("one two three four, five six seven eight, nine ten eleven twelve, "
+             "thirteen fourteen fifteen sixteen.").split()
+    for w in words:
+        ws.append((t, t + 1.0, " " + w))
+        t += 1.0
+    cues = subtitle._resegment_words(ws, max_chars=60, max_dur=5.0)
+    assert len(cues) > 1
+    assert all(c[1] - c[0] <= 8.5 for c in cues)   # 都控制在可范围(二分粒度允许余量)
+    assert all(c[2] for c in cues)
+
+
+def test_parse_blocks_strips_ass_artifacts():
+    """ASS 压制源字幕(油管原样吐出)的 \\h 硬空格/{\\an8}覆写块/\\N 硬换行必须洗掉,
+    否则会烧进画面并喂给翻译。"""
+    from pipeline import subtitle
+    srt = ("1\n00:00:01,000 --> 00:00:03,000\n"
+           "{\\an8}Hello\\h\\h World \\h again\n"
+           "\n"
+           "2\n00:00:04,000 --> 00:00:06,000\n"
+           "line one\\Nline two\n")
+    blocks = subtitle._parse_blocks(srt)
+    assert len(blocks) == 2
+    assert blocks[0][2] == "Hello World again"
+    assert "\\h" not in blocks[0][2] and "\\N" not in blocks[1][2]
+    assert blocks[1][2] == "line one\nline two"
+
+
 def test_tencent_declare_original_env_matrix(monkeypatch):
     """视频号声明原创环境变量: auto 仅 local 勾; always 恒勾; never 恒不勾; 搬运默认不勾。"""
     import sys

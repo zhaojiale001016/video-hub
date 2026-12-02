@@ -17,7 +17,7 @@ META_SCHEMA = {
     "type": "object",
     "properties": {
         "title": {"type": "string", "description": "短视频投稿标题,全中文为主,含标点≤55字"},
-        "desc": {"type": "string", "description": "投稿简介,80~200字"},
+        "desc": {"type": "string", "description": "投稿简介,80~200字,看点编号格式正确,语句通顺"},
         "tags": {"type": "array", "items": {"type": "string"},
                  "description": "5~8个标签,优先中文"},
     },

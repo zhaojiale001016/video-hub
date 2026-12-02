@@ -21,7 +21,7 @@ SYSTEM = """你是短视频多平台搬运号运营，负责把外网优质视�
 根据视频信息输出 JSON：{"title": "...", "desc": "...", "tags": ["..."]}
 要求：
 - title 全中文为主(歌名/人名可留原文)，含标点总长≤55字，突出看点和情绪价值，不夸大不标题党
-- desc 80~200字：一句话内容概括 + 2~3个看点 + 结尾固定加一句免责声明，不提来源链接/转载/原作者
+- desc 80~200字：一句话内容概括 + 2~3个看点 + 结尾固定加一句免责声明；如需编号，格式为“看点一：…；看点二：…；看点三：…”或“①…②…③…”，语句通顺；不提来源链接/转载/原作者
 - tags 5~8个：优先中文，必含原作者/频道名，每个≤12字
 - 只输出 JSON，不要解释"""
 
@@ -32,7 +32,7 @@ SYSTEM_ORIGINAL = """你是创作者本人的运营助手，为创作者自己�
 要求：
 - 第一人称创作者口吻，不出现"搬运/转载/外网/原作者/侵权"等字样，不加任何免责声明
 - title 含标点总长≤55字，突出看点，不夸大不标题党；创作者已给出标题时在其基础上润色，保留原意和关键词
-- desc 60~200字：一句话内容概括 + 2~3个看点；创作者给了简介要点就围绕要点展开，不编造视频里没有的内容
+- desc 60~200字：一句话内容概括 + 2~3个看点；如需编号，格式为“看点一：…；看点二：…；看点三：…”或“①…②…③…”；创作者给了简介要点就围绕要点展开，不编造视频里没有的内容
 - tags 5~8个：内容主题词，每个≤12字，不放人名频道名
 - 只输出 JSON，不要解释"""
 DEFAULT_ORIGINAL_STYLE = "原创短视频通用风格：真实自然，突出内容本身的看点与信息量，口语化"
@@ -73,6 +73,12 @@ def _clip_tags(tags: list, src_tags: list) -> list:
     return out
 
 
+def _clean_desc(desc: str) -> str:
+    """LLM 简介入库前轻量清洗: 修掉“看点点一”这类编号叠字并补标准分隔符。"""
+    return re.sub(r"看点{2,}([一二三四五六七八九十123456789①②③④⑤⑥⑦⑧⑨])(?:\s*是)?\s*[:：，,、]?",
+                  r"看点\1：", (desc or "").strip())
+
+
 def gen_meta(item: dict, cfg: dict, db=None) -> dict:
     """生成 {title, desc, tags, tid}。LLM 失败自动退回模板。"""
     src = C.get_source(cfg, item.get("source_name", "")) or {}
@@ -93,7 +99,7 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
         data = llm.gen_json(cfg, SYSTEM_ORIGINAL, user)
         if data and data.get("title"):
             return {"title": _clip_title(data["title"]),
-                    "desc": (data.get("desc") or "").replace(DISCLAIMER, "").strip(),
+                    "desc": _clean_desc((data.get("desc") or "").replace(DISCLAIMER, "")),
                     "tags": _clip_tags(data.get("tags"), _own_tags(item)),
                     "tid": tid}
         log.warning("item %s llm failed, fallback to template", item.get("id"))
@@ -115,7 +121,7 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
         data = llm.gen_json(cfg, SYSTEM, user)
         if data and data.get("title"):
             return {"title": _clip_title(data["title"]),
-                    "desc": (data.get("desc") or ""),
+                    "desc": _clean_desc(data.get("desc") or ""),
                     "tags": _clip_tags(data.get("tags"), src_tags),
                     "tid": tid}
         log.warning("item %s llm failed, fallback to template", item.get("id"))

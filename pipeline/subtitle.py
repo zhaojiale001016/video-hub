@@ -54,10 +54,22 @@ def _apply_nice(target: int):
         pass
 
 
+def _clean_cue_text(body: str) -> str:
+    r"""cue 正文清洗: 除 HTML 标签外还要清 ASS 残留——上传者用 ASS 压制的源字幕
+    (油管会直接原样吐出)经 ffmpeg 转 srt 后 {\an8} 覆写块、\h 硬空格、\N 硬换行
+    全成字面文本, 不洗会烧进画面/喂给翻译。"""
+    body = re.sub(r"<[^>]+>", "", body)
+    body = re.sub(r"\{[^}]*\}", "", body)          # {\an8} 等 ASS 覆写块
+    body = body.replace("\\h", " ")                 # ASS 硬空格
+    body = body.replace("\\N", "\n")                # ASS 硬换行
+    body = re.sub(r"[ \t]{2,}", " ", body)          # \h 成对出现塌出的多余空格
+    return "\n".join(ln.strip() for ln in body.split("\n") if ln.strip())
+
+
 def _parse_blocks(text: str) -> list[tuple[str, str, str]]:
     blocks = []
     for m in SRT_RE.finditer(text):
-        body = re.sub(r"<[^>]+>", "", m.group(4)).strip()
+        body = _clean_cue_text(m.group(4))
         if body:
             blocks.append((m.group(2), m.group(3), body))
     return blocks
@@ -121,23 +133,49 @@ def speech_check(video_path: str, cfg: dict) -> dict:
 
 
 def _transcribe_full(video_path: str, cfg: dict, item_id: int = 0) -> str | None:
-    """全片转写 → 原文 srt。"""
+    """全片转写 → 原文 srt。词级时间戳开启, 产出先过 `_resegment_words` 重分句:
+    whisper 原生 segment 是 30s 窗口机械切片(句子腰斩/多句挤坨), 直接逐段翻译
+    出来的是读不通的碎片; 按句重断后翻译单元完整, cue 时长也贴阅读习惯。
+    词级数据缺失(模型/后端异常)时退回原 segment 粒度, 不让转写失败。"""
     from . import progress
     audio = _load_audio(video_path)
     total = len(audio) / 16000                       # 16kHz 单声道
-    segments, _ = _model(cfg).transcribe(audio, beam_size=3, vad_filter=True)
+    segments, _ = _model(cfg).transcribe(audio, beam_size=3, vad_filter=True,
+                                         word_timestamps=True)
+    cues: list[tuple[float, float, str]] = []
+    seg_list = list(segments)
+    all_words = [w for s in seg_list if s.words for w in
+                 ((wd.start, wd.end, wd.word) for wd in s.words)]
+    if all_words:
+        cues = _resegment_words(all_words)
+    if not cues:                                     # 词级缺失兜底: 原 segment 粒度
+        cues = [(s.start, s.end, s.text.strip()) for s in seg_list if s.text.strip()]
     out = str(Path(video_path).with_name("video.orig.srt"))
     lines = []
-    for i, s in enumerate(segments, 1):
-        if s.text.strip():
-            lines.append(f"{i}\n{_ts(s.start)} --> {_ts(s.end)}\n{s.text.strip()}\n")
+    for i, (st, en, tx) in enumerate(cues, 1):
+        if tx.strip():
+            lines.append(f"{i}\n{_ts(st)} --> {_ts(en)}\n{tx.strip()}\n")
         if item_id:
-            progress.set_stage(item_id, "转写中", min(s.end / max(total, 1), 0.99),
-                               f"{int(s.end)}s/{int(total)}s")
+            progress.set_stage(item_id, "转写中", min(en / max(total, 1), 0.99),
+                               f"{int(en)}s/{int(total)}s")
     if not lines:
         return None
     Path(out).write_text("\n".join(lines), encoding="utf-8")
     return out
+
+
+def _reuse_or_transcribe(video_path: str, cfg: dict, item_id: int = 0) -> str | None:
+    """半成品续跑复用转写稿: video.orig.srt 是转写末尾一次性落盘的, 存在且可解析
+    即完整——重启/中断后续跑不再花十几分钟重转整片。不存在/空壳才真转写。"""
+    orig = Path(video_path).with_name("video.orig.srt")
+    if orig.exists():
+        try:
+            if _parse_blocks(orig.read_text(encoding="utf-8", errors="ignore")):
+                log.info("reuse existing transcript: %s", orig)
+                return str(orig)
+        except OSError:
+            pass
+    return _transcribe_full(video_path, cfg, item_id)
 
 
 LINES_SCHEMA = {"type": "object",
@@ -199,6 +237,7 @@ def _video_size(video_path: str) -> tuple[int, int]:
         return 1920, 1080
 
 
+_FONT_CACHE: dict = {}
 _FONT_CANDIDATES = [
     # macOS
     "/System/Library/Fonts/PingFang.ttc",
@@ -215,13 +254,30 @@ _FONT_CANDIDATES = [
 
 
 def _font(size: int):
+    """ttc 是多 face 合集: 必须显式挑简体 face(名字含 SC/GB/Hans)——大陆排版规范
+    标点沉字脚; 港台 face(TC/HK, 如 STHeiti 下标0的 Heiti TC)标点悬在字腰,
+    烧出来 `，`/`。` 垂直居中漂浮。默认下标0在好几个系统字体里恰恰是港台 face。"""
     from PIL import ImageFont
+    key = str(size)
+    hit = _FONT_CACHE.get(key)
+    if hit:
+        return hit
     for p in _FONT_CANDIDATES:
-        if Path(p).exists():
+        if not Path(p).exists():
+            continue
+        faces = []
+        for idx in range(12):
             try:
-                return ImageFont.truetype(p, size)
+                faces.append(ImageFont.truetype(p, size, index=idx))
             except OSError:
-                continue
+                break
+        if not faces:
+            continue
+        sc = [f for f in faces if any(k in (f.getname()[0] or "") for k in ("SC", "GB", "Hans"))]
+        font = sc[0] if sc else faces[0]
+        if len(_FONT_CACHE) < 16:
+            _FONT_CACHE[key] = font
+        return font
     return ImageFont.load_default()
 
 
@@ -241,7 +297,7 @@ def _wrap_lines(text: str, max_w: int, font) -> list:
             continue
         cur = ""
         for ch in raw:
-            if probe.textlength(cur + ch, font=font) > max_w and cur:
+            if _measure(cur + ch, font, probe) > max_w and cur:
                 lines.append(cur)
                 cur = ch
             else:
@@ -251,26 +307,206 @@ def _wrap_lines(text: str, max_w: int, font) -> list:
     return lines
 
 
+# ---- 字幕排版(分句+换行禁则) ----
+# 行首禁则: 闭标点/连字符号不许起行; 行尾禁则: 开标点不许留行尾。
+_NO_LINE_START = set("，。、！？；：”’）》】」…—·,.!?;:%)]}‰")
+# 全角标点压缩: CJK 字体的标点 glyph 悬在 1em 方框中间, 前后全是缝(看着像居中漂着)。
+# 排版前进宽压到 0.55em 逼近铅排半角效果; 测量与逐字渲染必须用同一套规则, 否则居中对齐错位。
+_PUNCT_CMP = set("，。、！？；：”’“‘（）《》【】「」…—·")
+_PUNCT_ADV = 0.55
+
+
+def _measure(text: str, font, probe) -> float:
+    """排版宽度测量: 标点按压缩前进宽累计, 与逐字压缩渲染严格一致。"""
+    w = 0.0
+    for ch in text:
+        cw = probe.textlength(ch, font=font)
+        w += cw * _PUNCT_ADV if ch in _PUNCT_CMP else cw
+    return w
+_NO_LINE_END = set("“‘（《【「([{")
+_LATIN_RE = re.compile(r"[A-Za-z0-9]+(?:[-.'/][A-Za-z0-9]+)*")
+
+
+def _tokenize(text: str) -> list[str]:
+    """排版原子单元: 拉丁词/数字串整体原子(防 Deadlock 断成 Deadl+ock),
+    空白与闭标点吸入前一单元(行首永不带空格/闭标点), 其余逐字。"""
+    units = []
+    i, n = 0, len(text)
+    while i < n:
+        m = _LATIN_RE.match(text, i)
+        if m:
+            units.append(m.group(0))
+            i = m.end()
+        else:
+            units.append(text[i])
+            i += 1
+    tokens: list[str] = []
+    for u in units:
+        if tokens and (u in (" ", "\t") or (len(u) == 1 and u in _NO_LINE_START)):
+            tokens[-1] += u                       # 贴前: 断行不会落在标点左侧
+        elif len(u) == 1 and u in _NO_LINE_END:
+            tokens.append(u)                      # 开标点先自立, 扫描时与后一单元合并
+        else:
+            tokens.append(u)
+    # 开标点并入后一单元(防行尾留开括号/开引号)
+    merged: list[str] = []
+    for t in tokens:
+        if merged and len(merged[-1]) == 1 and merged[-1] in _NO_LINE_END:
+            merged[-1] += t
+        else:
+            merged.append(t)
+    return merged
+
+
+def _layout_lines(text: str, max_w: int, font, probe) -> list | None:
+    """单行逻辑文本 → 1~2 行排版; 两行都放不下返回 None(调用方缩字号重试)。
+    断点扫描全量 token 边界: 硬规则=两行都≤max_w 且行尾不留开标点;
+    评分=两行宽度差(均衡) - 标点/空格边界奖励(短语边界优先)。"""
+    raw = text.strip()
+    if not raw:
+        return []
+    if _measure(raw, font, probe) <= max_w:
+        return [raw]
+    tokens = _tokenize(raw)
+    if len(tokens) < 2:
+        return [raw]
+    best = None
+    for k in range(1, len(tokens)):
+        l1 = "".join(tokens[:k]).rstrip()
+        l2 = "".join(tokens[k:]).lstrip()
+        if not l1 or not l2 or l1[-1] in _NO_LINE_END:
+            continue
+        w1 = _measure(l1, font, probe)
+        w2 = _measure(l2, font, probe)
+        if w1 > max_w or w2 > max_w:
+            continue
+        score = abs(w1 - w2)
+        if l1[-1] in "，。、！？；：,.!?;: ":
+            score -= max_w * 0.3                # 短语边界重赏: 宁失衡也不断在词中
+        elif l1[-1].isalnum() and l2[0].isalnum():
+            score += max_w * 0.1                # 字母/汉字直接相连处断行轻罚
+        if best is None or score < best[0]:
+            best = (score, l1, l2)
+    if best:
+        return [best[1], best[2]]
+    return None
+
+
+# ---- whisper 词级重分句 ----
+_SENT_END = (".", "!", "?", "。", "！", "？")
+_CLAUSE = (",", ";", ":", "—", "，", "；", "：", "、")
+
+
+def _words_text(ws: list) -> str:
+    return re.sub(r"\s+", " ", "".join(w[2] for w in ws)).strip()
+
+
+def _split_long(ws: list, max_chars: int, max_dur: float, depth: int = 0) -> list:
+    """超长征句按子句标点二分递归; 无子句点时按词数硬切(长 cue 比断句更糟)。"""
+    dur = ws[-1][1] - ws[0][0]
+    chars = len(_words_text(ws))
+    if (dur <= max_dur and chars <= max_chars) or len(ws) < 4 or depth >= 4:
+        return [ws]
+    total = dur
+    # 候选: 子句标点结尾的词位置, 离时间中点越近越好
+    mid_t = ws[0][0] + total / 2
+    cands = [(abs(ws[i][1] - mid_t), i) for i in range(1, len(ws) - 1)
+             if ws[i][2].rstrip().endswith(_CLAUSE)]
+    if not cands:                             # 无标点: 词数中点硬切
+        cands = [(abs(i - len(ws) / 2), i) for i in range(1, len(ws) - 1)]
+    if not cands:
+        return [ws]
+    _, cut = min(cands)
+    return (_split_long(ws[:cut + 1], max_chars, max_dur, depth + 1)
+            + _split_long(ws[cut + 1:], max_chars, max_dur, depth + 1))
+
+
+def _resegment_words(words: list, max_chars: int = 80, max_dur: float = 6.0,
+                     min_dur: float = 1.0) -> list:
+    """whisper 词级流 [(start,end,text)] → 句子级 cue [(start,end,text)]。
+    原生 segment 是 30s 窗口的机械切片: 句子被腰斩(“这个”结尾 dangling)、
+    多句挤一坨, 逐行翻译把碎片直译出去根本读不通。按句末标点重断,
+    碎句顺并(防闪屏), 长句按子句标点二分。输出只喂翻译/检索, 不上屏。"""
+    if not words:
+        return []
+    sents: list[list] = []
+    cur: list = []
+    for w in words:
+        cur.append(w)
+        if w[2].rstrip().endswith(_SENT_END):
+            sents.append(cur)
+            cur = []
+    if cur:
+        sents.append(cur)
+    # 碎句向后合并: 闪屏 cue(<1s)并入后句, 以不超时长/字数上限为界
+    merged: list[list] = []
+    for s in sents:
+        if (merged and merged[-1][-1][1] - merged[-1][0][0] < min_dur
+                and s[-1][1] - merged[-1][0][0] <= max_dur
+                and len(_words_text(merged[-1])) + len(_words_text(s)) <= max_chars):
+            merged[-1] = merged[-1] + s
+        else:
+            merged.append(list(s))
+    # 前向兜底: 尾句若碎, 回并前句
+    if len(merged) >= 2 and merged[-1][-1][1] - merged[-1][0][0] < min_dur:
+        if merged[-1][-1][1] - merged[-2][0][0] <= max_dur:
+            merged[-2] += merged[-1]
+            merged.pop()
+    out = []
+    for s in merged:
+        for piece in _split_long(s, max_chars, max_dur):
+            out.append((piece[0][0], piece[-1][1], _words_text(piece)))
+    return out
+
+
+def _layout_text(text: str, max_w: int, font, probe) -> list | None:
+    """多行输入逐逻辑行排版汇总。任一逻辑行排不进2行返回 None。"""
+    out = []
+    for ln in (ln.strip() for ln in text.split("\n") if ln.strip()):
+        laid = _layout_lines(ln, max_w, font, probe)
+        if laid is None:
+            return None
+        out += laid
+    return out
+
+
 def _render_cue_png(text: str, video_w: int, font, font_size: int, stroke: int):
-    """透明背景居中白字黑边 PNG，宽度0.92倍画面。超2行自动缩字号适配。"""
+    """透明背景居中白字黑边 PNG，宽度0.92倍画面。超2行自动缩字号适配。
+    画布高度必须逐 cue 固定(2行初始字号封顶, 文本底部对齐)——所有 PNG 进
+    同一条 concat 流喂 ffmpeg, 尺寸混合会让流内帧处理错乱(字幕错位/成片缺失)。
+    换行走 `_layout_lines` 排版禁则: 拉丁词原子/闭标点不行首/开标点不行尾/
+    标点边界优先, 不再是任意字符硬断。"""
     from PIL import Image, ImageDraw
     max_w = int(video_w * 0.92)
-    lines = _wrap_lines(text, max_w, font)
-    if not lines:
+    canvas_h = int(font_size * 1.4) * 2 + stroke * 4   # 固定画布: 与行数/缩字号无关
+    if not text.strip():
         return None
-    while len(lines) > 2 and font_size > 16:   # 长台词缩字号压回2行
-        font_size = int(font_size * 0.82)
+    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    lines = []
+    while True:
+        laid = _layout_text(text, max_w, font, probe)
+        if laid is not None and len(laid) <= 2:
+            lines = laid
+            break
+        if font_size <= 16:                   # 缩到头还排不下: 逐字硬断兜底
+            lines = laid or _wrap_lines(text, max_w, font)
+            break
+        font_size = int(font_size * 0.82)     # 长台词缩字号压回2行
         font = _font(font_size)
         stroke = max(2, font_size // 9)
-        lines = _wrap_lines(text, max_w, font)
+    if not lines:
+        return None
     lh = int(font_size * 1.4)
-    img = Image.new("RGBA", (max_w, lh * len(lines) + stroke * 4), (0, 0, 0, 0))
+    img = Image.new("RGBA", (max_w, canvas_h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    y = stroke * 2
+    y = canvas_h - stroke * 2 - lh * len(lines)   # 底部对齐: 单行/两行底边同高
     for ln in lines:
-        x = (max_w - d.textlength(ln, font=font)) / 2
-        d.text((x, y), ln, font=font, fill=(255, 255, 255, 255),
-               stroke_width=stroke, stroke_fill=(0, 0, 0, 220))
+        x = (max_w - _measure(ln, font, d)) / 2
+        for ch in ln:               # 逐字渲染: 标点压缩前进宽, 其余保持字体原步进
+            d.text((x, y), ch, font=font, fill=(255, 255, 255, 255),
+                   stroke_width=stroke, stroke_fill=(0, 0, 0, 220))
+            cw = d.textlength(ch, font=font)
+            x += cw * _PUNCT_ADV if ch in _PUNCT_CMP else cw
         y += lh
     return img
 
@@ -311,8 +547,11 @@ def _run_ffmpeg_progress(cmd: list[str], total_sec: float, item_id: int,
 def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
                   out_name: str = "video_sub.mp4") -> str | None:
     """中文字幕烧进画面：Pillow 渲染 PNG → ffmpeg overlay(本机ffmpeg无libass)。
-    单遍烧录: cue 图写成 image2 序列单输入 + split/select 分支 overlay,
-    避免每 cue 一个 -i 输入——~180+输入时 ffmpeg 解码线程耗尽(rc=221)。
+    单 overlay + concat 时间线: cue PNG 按显示时长写进 concat demuxer 清单,
+    间隙填透明 blank——整条字幕轨只是一条稀疏图片流, 一次 overlay 完事。
+    不要退回 split/select 多 overlay 链: 每条 overlay 都自动挂一个格式转换 scaler,
+    几百条 cue 时 scaler 上下文把线程/内存耗尽(rc=187 swscale 初始化失败),
+    且每帧要穿过几百个 filter, CPU 白白放大几百倍。
     字号按分辨率自适应，位置/样式可配置。out_name 可改输出文件名
     (commentary 配音链烧解说稿字幕时用别的名字, 再原子替换回 video_dub.mp4)。"""
     sc = cfg.get("subtitles", {})
@@ -325,9 +564,13 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
     if not blocks:
         log.warning("burn skipped: no cues parsed from %s", srt_path)
         return None
+    # concat 时间线要求升序: 手工/转制出来的 srt 偶尔乱序, 排序兜底
+    blocks.sort(key=lambda b: _ts_sec(b[0]))
     vw, vh = _video_size(video_path)
     # 字幕组惯例: 字高≈画面1/18, 距底≈7.5%高度, 粗描边; 1080p≈60px/margin≈81
-    font_size = int(sc.get("font_size") or 0) or max(24, round(vh / 18))
+    # 竖屏另受宽度钳制: 一行至少容15个全角字, 否则抖音竖屏(1080宽)会缩成每行9字没法读
+    width_cap = round(vw * 0.92 / 15)
+    font_size = int(sc.get("font_size") or 0) or min(max(24, round(vh / 18)), width_cap)
     margin_v = int(sc.get("margin_v") or 0) or round(vh * 0.075)
     font = _font(font_size)
     stroke = max(2, font_size // 9)
@@ -360,24 +603,41 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
         if not pngs:
             log.warning("burn skipped: no overlay images rendered")
             return None
-        n = len(pngs)
-        # 单序列输入 + 每 cue 一个 select/tpad-free 分支;
-        # overlay eof_action=repeat: 次要流一帧后 EOF, 最后一帧持续可用
-        graph = [f"[1:v]split={n}" + "".join(f"[s{j}]" for j in range(n))]
-        last = "0:v"
+        # 与 cue PNG 同尺寸的透明 blank 填充间隙(尺寸不一致会坏流, 见 _render_cue_png)
+        from PIL import Image
+        first_img = Image.open(tmp / "cue_0000.png")
+        Image.new("RGBA", first_img.size, (0, 0, 0, 0)).save(tmp / "blank.png")
+        # concat 时间线: blank(间隙)/cue(时长)交替, 尾部压一个长 blank 收掉余量
+        entries: list[tuple[str, float]] = []
+        t = 0.0
+        n_usable = 0
         for j, (st, en) in enumerate(pngs):
-            graph.append(
-                f"[s{j}]select='eq(n,{j})',setpts=PTS-STARTPTS[p{j}]")
-            graph.append(
-                f"[{last}][p{j}]overlay=x=(W-w)/2:y=H-h-{margin_v}:"
-                f"enable='between(t,{_ts_sec(st)},{_ts_sec(en)})'"
-                f":eof_action=repeat[v{j}]")
-            last = f"v{j}"
+            st_s, en_s = _ts_sec(st), _ts_sec(en)
+            if en_s <= st_s:
+                continue                       # 零/负时长坏 cue 直接丢
+            if st_s > t + 0.02:
+                entries.append(("blank.png", st_s - t))
+            dur = en_s - max(st_s, t)          # 重叠 cue 截首保尾(结束时间对齐)
+            if dur <= 0.02:
+                continue
+            entries.append((f"cue_{j:04d}.png", dur))   # j 与渲染落盘序号一致, 跳过不错位
+            t = max(t, en_s)
+            n_usable += 1
+        entries.append(("blank.png", 43200))   # 收尾透明垫, 覆盖任意余长
+        if not n_usable:
+            log.warning("burn skipped: no usable cue timings")
+            return None
+        cl = ["ffconcat version 1.0"]
+        for f, dur in entries:
+            cl.append(f"file '{tmp}/{f}'\nduration {dur:.3f}")
+        cl.append(f"file '{tmp}/blank.png'")   # concat 末条 duration 不生效, 补一条兜底
+        (tmp / "cues.concat").write_text("\n".join(cl), encoding="utf-8")
         r = _run_ffmpeg_progress(
             ["ffmpeg", "-y", "-i", video_path,
-             "-framerate", "1", "-i", str(tmp / "cue_%04d.png"),
-             "-filter_complex", ";\n".join(graph),
-             "-map", f"[{last}]", "-map", "0:a?",
+             "-f", "concat", "-safe", "0", "-i", str(tmp / "cues.concat"),
+             "-filter_complex",
+             f"[0:v][1:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:eof_action=repeat[v]",
+             "-map", "[v]", "-map", "0:a?",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
              "-c:a", "copy", out],
             total_sec, item_id, 0, 1)
@@ -448,7 +708,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
     elif policy == "always":                                # 无条件转写
         try:
             progress.set_stage(iid, "转写中")
-            raw = _transcribe_full(video, cfg, iid)
+            raw = _reuse_or_transcribe(video, cfg, iid)
             sp = _zh_from_transcript(raw, zh_path, cfg, iid)
             if sp:
                 out["subtitle_path"] = sp
@@ -461,7 +721,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
             log.info("item %s speech_check: %s", item.get("id"), chk)
             if chk["speech"]:
                 progress.set_stage(iid, "转写中")
-                raw = _transcribe_full(video, cfg, iid)
+                raw = _reuse_or_transcribe(video, cfg, iid)
                 sp = _zh_from_transcript(raw, zh_path, cfg, iid)
                 if sp:
                     out["subtitle_path"] = sp
