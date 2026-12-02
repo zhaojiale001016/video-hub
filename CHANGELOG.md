@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.2.1 (2026-12-02) — 变现链审查修复: 视频号原创声明假生效
+
+**修复**
+
+- **fix(settings)**: `extra_platforms.tencent.declare_original` 被 PUT `/api/settings` 白名单吞掉——平台卡「声明原创」下拉切换提示成功, 实际静默丢弃, 视频号原创声明(v2.8 起的创作者分成前提)从未真正可配。补白名单 + `auto/always/never` 非法值 400 校验
+- **fix(frontend)**: 设置页 B站活动匹配文案过时——v2.8 已改单向外匹配, UI 还写"双向匹配"
+
 ## v3.2.0 (2026-12-02) — 下载质量打分 + ready积压出水口 + 源持久化修复
 
 **新功能**
