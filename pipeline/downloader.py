@@ -668,9 +668,10 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         items = rank_for_download(
             [it for s in ("new", "downloaded")
              for it in db.list_items(status=s, limit=limit or 10 ** 6)], cfg)
-        # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满
+        # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满。
+        # 按天旋转起点线——奖励槽位(额度>线数时)逐日在各线间轮转, 类型多样性拉满
         if C.get_setting(cfg, "download_mix_lines", True) is not False:
-            items = _interleave_by_line(items)
+            items = _interleave_by_line(items, rotate=int(time.time() // 86400))
     cap = int(C.get_setting(cfg, "daily_download_limit", 0) or 0)
     results = []
     net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
@@ -770,9 +771,11 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
 _NET_BREAK = 3          # 连续 N 条网络类失败 → 熔断本轮
 _MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(防"看着像网络"的坏稿永久堵队头)
 
-def _interleave_by_line(items: list[dict]) -> list[dict]:
+def _interleave_by_line(items: list[dict], rotate: int = 0) -> list[dict]:
     """内容线轮转混排: 每线轮流取一条(a,b,c,a,b,c…), 任一线耗尽自然让位。
-    线内保持传入顺序。日额度因此跨线均摊。"""
+    线内保持传入顺序。日额度因此跨线均摊。
+    rotate>0 时轮转起点线偏移——额度>线数时多余的奖励槽位不再永远喂给固定前几线,
+    按天旋转后一周内各线均沾(类型多样性在时间维度上也摊平)。"""
     lanes: dict[str, list[dict]] = {}
     order: list[str] = []
     for it in items:
@@ -781,6 +784,9 @@ def _interleave_by_line(items: list[dict]) -> list[dict]:
             lanes[ln] = []
             order.append(ln)
         lanes[ln].append(it)
+    if rotate and len(order) > 1:
+        k = rotate % len(order)
+        order = order[k:] + order[:k]
     out: list[dict] = []
     while True:
         progressed = False

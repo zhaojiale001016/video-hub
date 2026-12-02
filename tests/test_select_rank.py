@@ -86,3 +86,17 @@ def test_touch_view_count_backfill(tmp_path):
     db.touch_view_count("yt", "v1", 9000)          # 涨了刷新
     assert db.get(rid)["view_count"] == 9000
     db.touch_view_count("yt", "nonexistent", 100)  # 不存在不炸
+
+
+def test_interleave_rotation_fairness():
+    """按天旋转: 奖励槽位不固定喂前几线——rotate=0/1 时首槽线不同, 各线逐日轮庄。"""
+    items = [{"id": i, "line": ln, "view_count": 100, "duration": 600}
+             for i, ln in enumerate(["a", "a", "b", "c"], 1)]
+    day0 = _interleave_by_line(items, rotate=0)
+    day1 = _interleave_by_line(items, rotate=1)
+    assert day0[0]["line"] == "a"          # 不旋转时 a 先
+    assert day1[0]["line"] == "b"          # 旋转1位后 b 先(奖励槽让给b)
+    assert {x["line"] for x in day0[:3]} == {"a", "b", "c"}   # 多样性保持
+    # 单线时旋转不炸
+    one = _interleave_by_line([{"id": 1, "line": "x"}], rotate=5)
+    assert len(one) == 1
