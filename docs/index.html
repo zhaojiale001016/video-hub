@@ -217,7 +217,7 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.0.1</span>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.1.0</span>
   <h1>素材进。<br><em>选题、剪辑、分发、反馈一起转。</em></h1>
   <p class="lead">video-hub 是本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件进，沉淀为可全文检索的素材资产；再由证据驱动的 AI 剪辑工坊做二创，经审核后逐平台分发，并把发布数据回流成下一轮选题建议。每一步可观察、可干预、可补投——全部跑在你自己的机器上。</p>
   <div class="cta">
@@ -293,7 +293,7 @@ footer a:hover { color: var(--text); }
     <div class="card step"><span class="n">02</span><h3>撞稿预检</h3><div class="mod">precheck</div>
       <p>下载前按目标平台搜相似稿（B站 + YouTube 可搜）。相似度 ≥0.72 拦截全部平台腿，≥0.85 直接跳过并清文件。本地原创稿不做此检——防的是搬别人搬过的稿。</p></div>
     <div class="card step"><span class="n">03</span><h3>下载入库</h3><div class="mod">yt-dlp · douyindl</div>
-      <p>清晰度上限、代理、每日额度、磁盘水位都是守卫。顺手修剪片头黑段、按源配置抹水印（<code>watermark_enabled</code> 总开关默认关）、出横版 + 3:4 竖版封面并压中文钩子字。</p></div>
+      <p>清晰度上限、代理、每日额度、磁盘水位都是守卫。顺手修剪片头黑段、SponsorBlock 众包段库切掉赞助广告/求三连段（<code>sponsorblock</code>=remove/mark，仅 YouTube）、按源配置抹水印（<code>watermark_enabled</code> 总开关默认关）、出横版 + 3:4 竖版封面并压中文钩子字。</p></div>
     <div class="card step"><span class="n">04</span><h3>字幕：生肉 → 熟肉</h3><div class="mod">whisper</div>
       <p>按内容线配策略 <code>always / auto / subs_only / never</code>。auto 先试转前 3 分钟，VAD 过滤幻觉、有解说才全片转写翻译，烧录或外挂可选。</p></div>
     <div class="card step"><span class="n">05</span><h3>中文配音 <span class="new">新</span></h3><div class="mod">dubbing</div>

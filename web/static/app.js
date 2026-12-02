@@ -1409,6 +1409,8 @@ const SGROUPS = [
   ["settings.cover_hook_text", "封面钩子字", "bool", "给源封面压中文钩子标题; 抽帧兜底封面恒压字"],
   ["settings.cover_strict", "封面必须设上", "bool", "重试 3 次仍失败则发布前中止该平台腿(可重投)"],
   ["settings.watermark_enabled", "去水印总开关", "bool", "按源上配置的 watermark 矩形 delogo(会重编码)"],
+  ["settings.sponsorblock", "SponsorBlock 净片", "sel:off|remove|mark", "仅 YouTube(众包段库): remove=切掉广告/求三连段, mark=只标章节不删"],
+  ["settings.sponsorblock_cats", "净片类别", "csv", "默认 sponsor,selfpromo,interaction,intro,outro"],
   ["settings.cover_settle_s", "封面落账等待 (秒)", "float", "默认 3: 封面确认后到点「发布」之间的等待"],
   ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组"],
   ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],

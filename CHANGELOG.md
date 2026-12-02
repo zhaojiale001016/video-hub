@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.1.0 (2026-12-02) — SponsorBlock 净片 + 全局审查修复
+
+**新功能**
+
+- **feat(sponsorblock)**: `settings.sponsorblock` 净片——接入 yt-dlp 原生 SponsorBlock(众包广告段库, 仅覆盖 YouTube, 其余源自动跳过): `remove` = 下载时 ffmpeg 直接切掉赞助广告/求三连互动/片头/片尾段, 比片头黑段修剪深一层; `mark` = 只写章节不删(无损零额外耗时); 类别可用 `sponsorblock_cats` 自定义, 默认 sponsor/selfpromo/interaction/intro/outro
+
+**修复(全局审查)**
+
+- **fix(downloader)**: `platform=local` 条目无条件拒绝重下——clip 转条目继承母素材 source_url, skip 清理文件+unskip 回 new 后旧守卫放行, yt-dlp 会把母片全片拉下来覆盖剪辑语义并带着错内容进配音/发布链
+- **fix(notify)**: 推送失败日志 `url[:60]` 会把 Bark/钉钉/PushPlus 路径里的 token 写进日志——改为只记 host
+
 ## v3.0.1 (2026-12-01) — v3 真实使用审查修复: 素材可见性 + 索引补建 + 长视频剪辑性能
 
 **修复**

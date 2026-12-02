@@ -1462,6 +1462,8 @@ SETTINGS_SCHEMA = {
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}
         "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
+        "sponsorblock": str,                # off(默认)|remove(切掉)|mark(只标章节) SponsorBlock 净片, 仅 YouTube
+        "sponsorblock_cats": list,          # 切掉类别, 默认 sponsor/selfpromo/interaction/intro/outro
         "idle_window": str,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
         "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
         "notify": dict,                     # 多渠道推送 {bark,ntfy,telegram_*,dingtalk,xizhi,pushplus,email}

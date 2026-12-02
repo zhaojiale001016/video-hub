@@ -44,6 +44,10 @@ settings:
   precheck_before_download: true # 下载前先按目标平台搜撞稿(B站/YouTube可搜), ≥85%相似直接跳过
   # idle_window: "02:00-07:00"   # 闲时窗: 自动下载(含转写/烧录等重活)只在窗内跑,
                                 # 支持跨零点; 轮询/发布/手动下载不受限
+  # sponsorblock: remove         # SponsorBlock 净片(仅 YouTube 有众包段库, 其余源自动跳过):
+                                # remove = 下载时 ffmpeg 直接切掉赞助广告/求三连/片头片尾段;
+                                # mark = 只标章节不删(无损不增耗时); 不配/off = 不动
+  # sponsorblock_cats: [sponsor, selfpromo, interaction, intro, outro]  # 切掉类别(默认值即此)
   # douyin_cookie: ""            # 抖音用户主页订阅源必填(或环境变量 DOUYIN_COOKIE);
                                 # 单条视频/图集链接源不需要
   # notify:                      # 多渠道推送: 配哪个渠道推哪个, 全可选

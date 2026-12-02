@@ -18,6 +18,9 @@ from .db import DB
 
 log = logging.getLogger("downloader")
 
+# SponsorBlock 默认切掉类别: 赞助广告/自我推广/求三连互动/片头/片尾(众包库仅覆盖 YouTube)
+SB_DEFAULT_CATS = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
+
 
 def _base_opts(cfg: dict) -> dict:
     opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True,
@@ -205,6 +208,12 @@ def download_item(item: dict, cfg: dict) -> dict:
                 return f"时长不足 {int(dur)}s"
             return None
         opts["match_filter"] = _dur_filter
+    # SponsorBlock 净片(仅 YouTube 有众包段库, 其余源 yt-dlp 自行跳过):
+    # remove=ffmpeg 直接切掉广告/求三连/片头片尾段; mark=只标章节不删(无损,不增耗时)
+    sb = str(C.get_setting(cfg, "sponsorblock") or "").strip().lower()
+    if sb in ("remove", "mark"):
+        cats = C.get_setting(cfg, "sponsorblock_cats") or SB_DEFAULT_CATS
+        opts[f"sponsorblock_{sb}"] = set(cats)
     url = item["source_url"]
     if not url:
         raise RuntimeError("no source_url")
