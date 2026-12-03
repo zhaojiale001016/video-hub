@@ -6,8 +6,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from pipeline import missions
 
 
-def _cfg(match):
-    return {"settings": {}, "sources": [], "missions": {"enabled": True, "match": match}}
+def _cfg(match, use_llm=False):
+    return {"settings": {}, "sources": [], "llm": {"enabled": False},
+            "missions": {"enabled": True, "llm": use_llm, "match": match}}
 
 
 def _fake(monkeypatch, ms):
@@ -19,14 +20,24 @@ M = [{"mission_id": 1, "name": "我在B站做美食", "desc": "投稿美食制�
      {"mission_id": 3, "name": "搞笑小剧场", "desc": "投稿小剧场赢现金", "tag": "搞笑"}]
 
 
-def test_mission_text_hit_without_ctx_now_matches(monkeypatch):
-    """放宽核心: 外语片译制标题字面不含关键词(丛林小屋≠探险), 只命中活动文本也该能参加。"""
+def test_mission_cross_domain_no_match(monkeypatch):
+    """错配防线: 活动关键词未在稿件语境同现 → 宁可不参加。
+    修马蹄被"美食"词拖进美食活动是真实事故: 错配(审核拒稿/蹭活动嫌疑)
+    成本远高于漏配(视频照常发布)。"""
     _fake(monkeypatch, M)
     cfg = _cfg({"adventure": ["旅途", "探险"]})
     item = {"title": "丛林里的秘密小屋", "tags": '["荒野建造"]', "orig_title": "jungle hut",
             "uploader": "Primitive", "tid": 0, "source_name": "", "line": "adventure"}
+    assert missions.pick_mission(cfg, "adventure", item) is None
+
+
+def test_mission_two_way_hit_matches(monkeypatch):
+    """关键词同现于活动名与稿件语境 → 正常参加。"""
+    _fake(monkeypatch, M)
+    cfg = _cfg({"adventure": ["旅途", "探险"]})
+    item = {"title": "徒步穿越雨林之旅", "tags": '["旅途","户外"]', "line": "adventure"}
     m = missions.pick_mission(cfg, "adventure", item)
-    assert m and m["mission_id"] == 2          # 旅途命中活动文本即可, 不再要求语境同现
+    assert m and m["mission_id"] == 2
 
 
 def test_ctx_hit_outranks_plain_hit(monkeypatch):
@@ -67,3 +78,52 @@ def test_unknown_line_returns_none(monkeypatch):
     _fake(monkeypatch, M)
     cfg = _cfg({"music": ["美食"]})
     assert missions.pick_mission(cfg, "nosuchline", {"title": "x"}) is None
+
+
+# ---------- LLM 语义匹配 ----------
+
+def _llm_cfg(match):
+    return {"settings": {}, "sources": [], "llm": {"enabled": True, "backend": "api"},
+            "missions": {"enabled": True, "llm": True, "match": match}}
+
+
+def _fake_llm(monkeypatch, missions_list, answer):
+    monkeypatch.setattr(missions, "fetch_missions", lambda c, force=False: missions_list)
+    monkeypatch.setattr(missions.llm if hasattr(missions, "llm") else missions,
+                        "is_enabled", lambda c: True, raising=False)
+    import pipeline.llm as llmmod
+    monkeypatch.setattr(llmmod, "is_enabled", lambda c: True)
+    monkeypatch.setattr(llmmod, "gen_json", lambda c, s, u, schema=None, timeout=None: answer)
+
+
+def test_llm_picks_semantic_fit(monkeypatch):
+    """词汇鸿沟用例: 风暴视频语义贴合"看世界"活动, 即便字面零重合。"""
+    item = {"title": "【风暴实拍】完美龙卷风", "tags": '["风暴","自然"]',
+            "line": "weather", "tid": 0, "source_name": ""}
+    _fake_llm(monkeypatch, M, {"choose": 2, "reason": "自然力量实拍贴合看世界主题"})
+    m = missions.pick_mission(_llm_cfg({"weather": ["自然"]}), "weather", item)
+    assert m and m["mission_id"] == 2
+
+
+def test_llm_zero_means_no_participation(monkeypatch):
+    """模型明确判断无贴合 → 不参加, 不再落回关键词兜底。"""
+    item = {"title": "【沉浸式修马蹄】生锈马蹄变镜面", "tags": '["修复"]',
+            "line": "relax", "tid": 0, "source_name": ""}
+    _fake_llm(monkeypatch, M, {"choose": 0, "reason": "修马蹄与所有活动主题不符"})
+    assert missions.pick_mission(_llm_cfg({"relax": ["美食", "解压"]}), "relax", item) is None
+
+
+def test_llm_invalid_id_falls_back_to_keyword(monkeypatch):
+    """模型返回候选外id → 回退关键词严格双向; 双向也无同现则不参加。"""
+    item = {"title": "随便一个视频", "tags": "[]", "line": "relax", "tid": 0, "source_name": ""}
+    _fake_llm(monkeypatch, M, {"choose": 999, "reason": "幻觉"})
+    assert missions.pick_mission(_llm_cfg({"relax": ["美食"]}), "relax", item) is None
+
+
+def test_llm_none_falls_back_to_keyword(monkeypatch):
+    """LLM调用失败 → 关键词严格双向兜底仍工作: 美食稿配美食活动。"""
+    item = {"title": "糖果工厂流水线", "tags": '["美食","工厂"]', "line": "factory",
+            "tid": 0, "source_name": ""}
+    _fake_llm(monkeypatch, M, None)
+    m = missions.pick_mission(_llm_cfg({"factory": ["美食"]}), "factory", item)
+    assert m and m["mission_id"] == 1

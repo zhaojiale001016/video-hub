@@ -141,6 +141,71 @@ def _tid_name(tid: int) -> str:
         return ""
 
 
+MISSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "choose": {"type": "integer",
+                   "description": "最贴合活动的mission_id; 没有真正合适的=0"},
+        "reason": {"type": "string", "description": "一句话理由, 中文"},
+    },
+    "required": ["choose", "reason"],
+}
+
+
+def _item_ctx(item: dict, cfg: dict) -> str:
+    """稿件语境文本: 供关键词同现与LLM判断共用。"""
+    try:
+        tags = json.loads(item.get("tags") or "[]")
+    except Exception:
+        tags = []
+    src = C.get_source(cfg, item.get("source_name") or "") or {}
+    return " ".join([item.get("title") or "", " ".join(tags),
+                     src.get("category") or "", _tid_name(item.get("tid") or 0),
+                     item.get("orig_title") or "", item.get("uploader") or ""])
+
+
+def _pick_mission_llm(cfg: dict, line: str, item: dict, missions: list[dict],
+                      ctx: str) -> dict | None:
+    """LLM语义匹配: 关键词匹配解不开词汇鸿沟(风暴↔看世界/荒野↔旅途),
+    而错配成本远高于漏配——让模型判断"内容是否真的贴合活动主题"。
+    返回 None 表示LLM不可用/无效, 调用方回退关键词严格匹配。"""
+    from . import llm
+    if not item or not llm.is_enabled(cfg):
+        return None
+    # 同一mission_id可能挂多个子话题名, 去重后全量喂给模型(几十个活动prompt很小)
+    seen, acts = set(), []
+    for m in missions:
+        if m["mission_id"] in seen:
+            continue
+        seen.add(m["mission_id"])
+        desc = (m.get("desc") or "")[:60]
+        acts.append(f"{m['mission_id']} | {m['name']} | {desc}")
+    if not acts:
+        return None
+    system = ("你是短视频投稿活动匹配助手。判断稿件内容是否真正适合参加某个平台活动。\n"
+              "规则: 稿件内容必须确实贴合活动主题才可选; 错配(不相关内容蹭活动)危害"
+              "远大于不参加; 拿不准就不选(choose=0); 最多选一个。")
+    user = (f"稿件: 内容线={line} 语境={ctx[:400]}\n\n"
+            "可参加活动(mission_id | 名称 | 描述):\n" + "\n".join(acts[:80]))
+    out = llm.gen_json(cfg, system, user, schema=MISSION_SCHEMA)  # 用llm.timeout默认(300s): kscc后端冷启动+生成常超60s
+    if not out:
+        return None
+    try:
+        choose = int(out.get("choose") or 0)
+    except (TypeError, ValueError):
+        return None
+    if choose <= 0:
+        log.info("llm mission: 无贴合活动(%s)", str(out.get("reason"))[:60])
+        return {"mission_id": 0}            # 显式判断"不参加", 不再走关键词兜底
+    for m in missions:
+        if m["mission_id"] == choose:
+            log.info("llm mission: %s(%s) — %s", m["name"], choose,
+                     str(out.get("reason"))[:60])
+            return m
+    log.warning("llm mission: 返回了候选外id %s, 回退关键词", choose)
+    return None
+
+
 def pick_mission(cfg: dict, line: str, item: dict | None = None) -> dict | None:
     """给条目挑活动：关键词必须同时出现在活动名和条目上下文里，
     避免"A类视频跑去参加B类活动"这种错配。"""
@@ -152,28 +217,28 @@ def pick_mission(cfg: dict, line: str, item: dict | None = None) -> dict | None:
     if not missions:
         return None
     # 条目上下文: 生成标题+标签+品类+分区名+原标题+UP主
-    ctx = ""
-    if item:
-        try:
-            tags = json.loads(item.get("tags") or "[]")
-        except Exception:
-            tags = []
-        src = C.get_source(cfg, item.get("source_name") or "") or {}
-        ctx = " ".join([item.get("title") or "", " ".join(tags),
-                        src.get("category") or "", _tid_name(item.get("tid") or 0),
-                        item.get("orig_title") or "", item.get("uploader") or ""])
+    ctx = _item_ctx(item, cfg) if item else ""
+    # LLM语义匹配优先: 返回活动=参加; 返回mission_id=0的哨兵=模型明确判断无贴合, 不参加;
+    # 返回None=LLM不可用/异常, 回退关键词严格双向匹配。
+    if mc.get("llm", True) is not False and ctx:
+        r = _pick_mission_llm(cfg, line, item, missions, ctx)
+        if r is not None:
+            return None if r.get("mission_id") == 0 else r
     # 打分: 关键词命中活动名/描述是基础分(必须≥1才候选), 命中稿件语境额外加权。
-    # 语境命中只排序不设门槛——关键词本就是按线配置的, 线级语义已经框定范围;
-    # 老逻辑要求双向命中, 外语片的译制标题/标签常常字面不含关键词("丛林小屋"
-    # 不含"探险"), 大面积错过本属同一主题的活动。
+    # 语境双向门槛: 命中活动的关键词必须也在稿件语境同现, 否则宁可不参加。
+    # 错配成本(活动审核拒稿/蹭活动嫌疑)远高于漏配成本(视频照常发布)——
+    # 修马蹄进美食活动这类污染词错配("美食"同时挂在relax/factory/food词表)
+    # 比"丛林小屋漏配旅行活动"危害大得多, 不对称成本决定严格化。
     best, best_score = None, 0
     for m in missions:
         text = m["name"] + m.get("desc", "")
-        hits = sum(1 for kw in prefs if kw in text)
-        if not hits:
+        kws = [kw for kw in prefs if kw in text]
+        if not kws:
             continue
-        ctx_bonus = sum(1 for kw in prefs if kw in text and ctx and kw in ctx)
-        score = hits * 2 + ctx_bonus
+        ctx_hits = sum(1 for kw in kws if ctx and kw in ctx)
+        if ctx and not ctx_hits:
+            continue                    # 有语境证据却零同现 = 跨领域错配, 拦下
+        score = len(kws) * 2 + ctx_hits
         if score > best_score:
             best, best_score = m, score
     return best

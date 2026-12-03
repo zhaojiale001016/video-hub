@@ -19,11 +19,11 @@ def _patch(monkeypatch, bili_hit=None, yt_hit=None, sessdata=True):
     monkeypatch.setattr(missions, "_sessdata", lambda c: sessdata)
     calls = []
 
-    def fake_bili(c, q, k, mid, bvs):
+    def fake_bili(c, q, k, mid, bvs, excl=frozenset()):
         calls.append("bilibili")
         return bili_hit
 
-    def fake_yt(c, q, k, mid, bvs):
+    def fake_yt(c, q, k, mid, bvs, excl=frozenset()):
         calls.append("youtube")
         return yt_hit
 

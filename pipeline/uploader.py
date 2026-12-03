@@ -242,7 +242,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         for dup in db.list_items(status="published", limit=1000):
             t = dup.get("title") or ""
             if t and (t == item["title"]
-                      or _pc._sim(t, item["title"]) >= 0.9):
+                      or _pc._collision_sim(t, item["title"]) >= 0.9):
                 raise PublishError(
                     f"标题与已发布 #{dup['id']} 高度相似(全平台拦截), 请改标题或跳过")
     check_daily_limit(db, cfg)      # 全局限额: sau-only 稿件同样受控
