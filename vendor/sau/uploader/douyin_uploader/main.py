@@ -5,6 +5,7 @@ import asyncio
 import inspect
 import os
 import sys
+import time
 from pathlib import Path
 
 from patchright.async_api import Page
@@ -23,6 +24,52 @@ from utils.log import douyin_logger
 
 DOUYIN_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 DOUYIN_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
+
+# [video-hub patch] 无界 while True 循环加截止时间——文件被拒收/风控拦截/页面改版时
+# 原实现无限空转(实测 27min 视频进不了发布页, 循环空点发布 19min 不死)。
+DY_ENTER_PUBLISH_TIMEOUT_S = int(os.getenv("SAU_DY_ENTER_PUBLISH_TIMEOUT_S", "600"))
+DY_UPLOAD_PROGRESS_TIMEOUT_S = int(os.getenv("SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S", "1800"))
+DY_PUBLISH_WAIT_TIMEOUT_S = int(os.getenv("SAU_DY_PUBLISH_WAIT_TIMEOUT_S", "300"))
+
+
+async def _dy_visible_error_text(page) -> str:
+    """抓页面可见报错文案(上传被拒/校验失败/风控提示), 供超时异常带上现场。
+    抖音对超长/超大文件的客户端拒收提示一般落在 error/toast/modal 类节点里。"""
+    try:
+        return await page.evaluate(
+            """() => {
+                const keys = ['超出', '限制', '不支持', '失败', '错误', '验证', '风控', '重新登录'];
+                const nodes = document.querySelectorAll(
+                    '[class*="error"], [class*="toast"], [class*="message"], [class*="modal"], [class*="notice"], [class*="tips"], [role="alert"]');
+                const out = [];
+                for (const n of nodes) {
+                    if (n.offsetParent === null) continue;
+                    const t = (n.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (t && t.length < 200 && keys.some(k => t.includes(k)) && !out.includes(t)) out.push(t);
+                }
+                return out.slice(0, 3).join(' | ');
+            }""") or ""
+    except Exception:
+        return ""
+
+
+async def _dy_timeout_shot(page, tag: str) -> None:
+    """超时现场整页截图, 落 SAU_DEBUG_DIR(默认 logs/), 供事后对照真实页面。"""
+    try:
+        d = os.getenv("SAU_DEBUG_DIR") or "logs"
+        Path(d).mkdir(parents=True, exist_ok=True)
+        shot = Path(d) / f"dy_{tag}_{int(time.time())}.png"
+        await page.screenshot(path=str(shot), full_page=True)
+        douyin_logger.warning(_msg("📸", f"超时现场截图: {shot}"))
+    except Exception:
+        pass
+
+
+async def _dy_raise_timeout(page, tag: str, what: str, timeout_s: int) -> None:
+    err = await _dy_visible_error_text(page)
+    await _dy_timeout_shot(page, tag)
+    raise RuntimeError(
+        f"{what}(超时 {timeout_s}s){('——页面可见报错: ' + err) if err else ''}")
 
 
 def _msg(emoji: str, text: str) -> str:
@@ -1005,6 +1052,7 @@ class DouYinVideo(DouYinBaseUploader):
         await upload_input.wait_for(state="attached", timeout=60000)
         await upload_input.set_input_files(self.file_path)
 
+        enter_deadline = time.monotonic() + DY_ENTER_PUBLISH_TIMEOUT_S
         while True:
             try:
                 await page.wait_for_url(
@@ -1022,6 +1070,9 @@ class DouYinVideo(DouYinBaseUploader):
                     douyin_logger.info(_msg("🥳", "已经进入 version_2 发布页面"))
                     break
                 except Exception:
+                    if time.monotonic() > enter_deadline:
+                        # [video-hub patch] 文件被拒收/风控拦截/页面改版时不再无限空转
+                        await _dy_raise_timeout(page, "enter_publish", "选中文件后迟迟进不了发布页(文件可能被拒收或风控拦截)", DY_ENTER_PUBLISH_TIMEOUT_S)
                     douyin_logger.debug(_msg("🧍", "还没进到视频发布页面，小人继续等一会"))
                     await asyncio.sleep(0.5)
 
@@ -1030,7 +1081,12 @@ class DouYinVideo(DouYinBaseUploader):
         await self.fill_title_and_description(page, self.title, self.desc, self.tags)
         douyin_logger.info(_msg("🏷️", f"小人一共贴了 {len(self.tags)} 个话题"))
 
+        upload_deadline = time.monotonic() + DY_UPLOAD_PROGRESS_TIMEOUT_S
         while True:
+            if time.monotonic() > upload_deadline:
+                # [video-hub patch] 上传卡死不再无限等(大文件慢上行可临时调大 SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S);
+                # 必须在 try 外抛出——循环体内的 except Exception 会吞掉它
+                await _dy_raise_timeout(page, "upload_progress", "视频上传迟迟未完成", DY_UPLOAD_PROGRESS_TIMEOUT_S)
             try:
                 number = await page.locator('[class^="long-card"] div:has-text("重新上传")').count()
                 if number > 0:
@@ -1070,7 +1126,12 @@ class DouYinVideo(DouYinBaseUploader):
             await self.set_schedule_time_douyin(page, self.publish_date)
 
         sms_prompt_logged = False
+        publish_deadline = time.monotonic() + DY_PUBLISH_WAIT_TIMEOUT_S
         while True:
+            if time.monotonic() > publish_deadline:
+                # [video-hub patch] 风控/验证/校验挡住时不再无限空点发布(实测空转19min);
+                # 必须在 try 外抛出——循环体内的 except Exception 会吞掉它
+                await _dy_raise_timeout(page, "publish_wait", "发布迟迟未跳转成功页(可能被验证码/风控/表单校验挡住)", DY_PUBLISH_WAIT_TIMEOUT_S)
             try:
                 # 移除会拦截发布按钮点击的新手引导/话题下拉浮层
                 await page.evaluate(
@@ -1105,6 +1166,11 @@ class DouYinVideo(DouYinBaseUploader):
                 douyin_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
                 break
             except Exception:
+                # [video-hub patch] 上一轮点击可能已发出但 wait_for_url 漏检——
+                # 先查 URL 再决定重试, 否则重复点击可能重复发帖(借鉴 xhs 补丁教训)
+                if "creator-micro/content/manage" in (page.url or ""):
+                    douyin_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
+                    break
                 await self.handle_auto_video_cover(page)
                 douyin_logger.info(_msg("🏃", "小人正在冲刺发布视频"))
                 if self.debug:

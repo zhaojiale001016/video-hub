@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.3.1 (2026-12-02) — 抖音死循环卡死根治: 超时留证 + 超时连锅端杀进程树
+
+**背景**: 一条 27min/1GB 稿件投抖音, web 端拒收(或风控拦截)后页面永不跳转, 上传器 `while True` 无界循环空点发布按钮 19 分钟不死(CPU 零占用); 30 分钟超时杀 Python 主进程后 chromium 孙子进程无人收尸, 成 25 小时僵尸浏览器
+
+**修复**
+
+- **fix(上传器)**: vendored 抖音上传器 3 处无界循环全装期限+失败留证(补丁已登记 `vendor/sau/PATCHES.md`)——进发布页 `SAU_DY_ENTER_PUBLISH_TIMEOUT_S`(默认600s)/上传进度 `SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S`(默认1800s)/发布跳转 `SAU_DY_PUBLISH_WAIT_TIMEOUT_S`(默认300s); 超时先抓页面可见报错文案(超长/超限/风控类)+整页截图落调试目录再抛错, 不再无声空转; 发布重试每轮先查 URL 是否已到成功页再决定重试(防重复发帖, 同 xhs 教训)
+- **fix(超时杀)**: `multipub` 子进程从 `subprocess.run(timeout=)` 改 Popen+`start_new_session`, 超时 `killpg` 整组连锅端——`run(timeout)` 只杀直接子进程, chromium 孙子变孤儿常驻(实测挂 25h), 现在浏览器进程树一个不留; 超时腿输出带"已杀整个进程组"标记与普通失败区分
+
+**测试**
+
+- `test_multipub` 4 处旧 mock(拦 `subprocess.run`)迁移到新 `_run_sau` 接口, `test_new_ports` declare_original 矩阵同步迁移
+- 新增 2 例: 起真孙子进程验证 killpg 连锅端不留僵尸 + 超时标记语义存在性
+
 ## v3.3.0 (2026-12-02) — 字幕排版引擎重写: 词级重分句 + 禁则排版 + 烧录性能根治
 
 **字幕质量(重写)**

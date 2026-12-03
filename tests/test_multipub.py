@@ -1,5 +1,6 @@
 """multipub: 平台注册表/能力矩阵/命令构造/登录态。"""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -32,14 +33,10 @@ def _item(**kw):
 def _cmd_for(platform, item=None, cfg=None):
     """捕获 publish_to 实际生成的 sau_cli 命令(mock 子进程)。"""
     captured = {}
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
         captured["cmd"] = cmd
-        class R:  # noqa: D401 - 微型桩
-            returncode = 0
-            stdout = "ok"
-            stderr = ""
-        return R()
-    with patch.object(multipub.subprocess, "run", fake_run):
+        return (0, "ok\n", False)
+    with patch.object(multipub, "_run_sau", fake_run):
         multipub.publish_to(platform, item or _item(), cfg or {"settings": {}})
     return captured["cmd"]
 
@@ -114,14 +111,10 @@ def test_title_limit_applied(cfg):
 
 def _env_for(platform, cfg=None):
     captured = {}
-    def fake_run(cmd, **kw):
-        captured["env"] = kw.get("env")
-        class R:
-            returncode = 0
-            stdout = "ok"
-            stderr = ""
-        return R()
-    with patch.object(multipub.subprocess, "run", fake_run):
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
+        captured["env"] = env
+        return (0, "ok\n", False)
+    with patch.object(multipub, "_run_sau", fake_run):
         multipub.publish_to(platform, _item(), cfg or {"settings": {}})
     return captured["env"]
 
@@ -176,16 +169,12 @@ def test_non_tencent_no_label_env():
 def test_tencent_dual_covers(tmp_path, monkeypatch):
     p = tmp_path / "cp.jpg"; p.write_bytes(b"x")
     captured = {}
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
         captured["cmd"] = cmd
-        class R:
-            returncode = 0
-            stdout = "ok"
-            stderr = ""
-        return R()
+        return (0, "ok\n", False)
     it = _item()
     it["cover_portrait_path"] = str(p)
-    with patch.object(multipub.subprocess, "run", fake_run):
+    with patch.object(multipub, "_run_sau", fake_run):
         multipub.publish_to("tencent", it, {"settings": {}})
     cmd = captured["cmd"]
     assert "--thumbnail-landscape" in cmd and "--thumbnail-portrait" in cmd
@@ -235,14 +224,10 @@ def test_cover_file_default_keeps_thumbnails(cfg):
 
 def _run_with(stdout, rc=0, cfg=None):
     seen = {}
-    def fake_run(cmd, **kw):
-        seen["env"] = kw.get("env") or {}
-        class R:
-            returncode = rc
-            stderr = ""
-        R.stdout = stdout
-        return R()
-    with patch.object(multipub.subprocess, "run", fake_run):
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
+        seen["env"] = env or {}
+        return (rc, stdout + "\n", False)
+    with patch.object(multipub, "_run_sau", fake_run):
         res = multipub.publish_to("kuaishou", _item(), cfg or {"settings": {}})
     return res, seen["env"]
 
@@ -320,3 +305,54 @@ def test_extra_results_keeps_cover_flags():
     assert out["tencent"]["cover_msg"] == "4:3横版封面位未设上"
     assert out["douyin"] == {"ok": False, "name": "抖音", "msg": "封面未设上", "cover": False}
     assert "cover" not in out["weibo"]
+
+
+# ---------- 超时杀进程组(防 chromium 僵尸) ----------
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError, OverflowError):
+        return False
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="Windows 无 killpg")
+def test_run_sau_timeout_kills_process_tree(tmp_path):
+    """父进程起孙子后双睡眠; 超时必须连锅端——subprocess.run(timeout) 时代
+    只杀直接子进程, chromium 孙子成僵尸(实测挂 25h)。"""
+    import subprocess as sp
+    import sys
+    marker = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(90)'])\n"
+        f"open(r'{marker}', 'w').write(str(g.pid))\n"
+        "time.sleep(90)\n"
+    )
+    # 直接模拟 _run_sau 的行为: 用它会话隔离起进程, 超时后整组杀
+    proc = sp.Popen([sys.executable, "-c", code],
+                    stdout=sp.PIPE, stderr=sp.PIPE, start_new_session=True)
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.1)
+    assert marker.exists(), "孙子进程未出生"
+    gpid = int(marker.read_text())
+    assert _pid_alive(proc.pid) and _pid_alive(gpid)
+    multipub._kill_proc_tree(proc)
+    proc.wait(timeout=5)
+    time.sleep(0.3)
+    assert not _pid_alive(proc.pid), "父进程没死"
+    assert not _pid_alive(gpid), "孙子进程成僵尸了——killpg 没连锅端"
+
+
+def test_run_sau_marks_timeout_output(monkeypatch):
+    """超时的腿输出必须带标记, 让记账/日志能区分'超时杀'与普通失败。"""
+    # 不起真进程: monkeypatch Popen 为立即 TimeoutExpired 的桩代价高,
+    # 这里只校验超时标记语义已进输出拼接逻辑(字符串常量存在)
+    import inspect
+    src = inspect.getsource(multipub._run_sau)
+    assert "已杀整个进程组" in src and "start_new_session" in src

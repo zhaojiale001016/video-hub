@@ -8,7 +8,9 @@ extra_platforms 里 enabled 的平台都会被投递; 支持 sau 全平台
 """
 import json
 import logging
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -207,6 +209,41 @@ def cover_result(output: str) -> tuple[bool | None, str]:
     return state, why
 
 
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    """杀整个进程组(python+node驱动+chromium)。Unix 用 killpg 连锅端;
+    Windows 无 killpg 只能杀直接子进程(浏览器靠 playwright 自身退出清理, 同原行为)。"""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _run_sau(cmd: list, cwd: str, env: dict, timeout: int) -> tuple:
+    """跑 sau 子进程并收 output; 超时杀整个进程组(进程组隔离启动, killpg 连锅端),
+    不留 node 驱动/chromium 僵尸(实测 subprocess.run(timeout) 只杀直接子进程,
+    浏览器孙子进程挂了 25h 无人收尸)。返回 (returncode, 合并输出, 是否超时)。"""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace",
+                            cwd=cwd, env=env, start_new_session=True)
+    timed_out = False
+    try:
+        so, se = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_proc_tree(proc)
+        so, se = proc.communicate()
+    full = (so or "") + "\n" + (se or "")
+    if timed_out:
+        full += f"\n[video-hub] 投递超时({timeout}s), 已杀整个进程组"
+    return proc.returncode, full, timed_out
+
+
 def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dict:
     """发布一条到指定平台，返回 {platform,name,ok,msg}。失败不抛异常。"""
     import time as _t
@@ -294,14 +331,11 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
             env["SAU_TENCENT_DECLARE_ORIGINAL"] = "1"
     try:
         progress.set_stage(iid, f"{name}投递中", None, "浏览器自动化投稿")
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace",
-                           cwd=str(sau), timeout=timeout, env=env)
-        full = (r.stdout or "") + "\n" + (r.stderr or "")
+        rc, full, timed_out = _run_sau(cmd, str(sau), env, timeout)
         out = full[-2000:]
-        ok = r.returncode == 0
+        ok = rc == 0 and not timed_out
         cover, why = cover_result(full)
-        log.info("multipub %s rc=%s cover=%s: %s", platform, r.returncode,
+        log.info("multipub %s rc=%s cover=%s: %s", platform, rc,
                  cover, out[-400:])
         # UI/记账只给归类后的单行原因, 原始输出留在日志里排查
         if ok:

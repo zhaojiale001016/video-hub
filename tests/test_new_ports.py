@@ -644,16 +644,11 @@ def test_tencent_declare_original_env_matrix(monkeypatch):
 
     seen = []
 
-    class R:
-        returncode = 0
-        stdout = "ok"
-        stderr = ""
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
+        seen.append((env or {}).get("SAU_TENCENT_DECLARE_ORIGINAL"))
+        return (0, "ok\n", False)
 
-    def fake_run(cmd, **kw):
-        seen.append(kw.get("env", {}).get("SAU_TENCENT_DECLARE_ORIGINAL"))
-        return R()
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(multipub, "_run_sau", fake_run)
     monkeypatch.setattr(multipub, "_sau_py", lambda c: "python")
     monkeypatch.setattr(multipub, "_account", lambda c, p: "main")
 
