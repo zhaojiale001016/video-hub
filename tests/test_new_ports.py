@@ -1,5 +1,7 @@
 """新增移植模块的纯逻辑测试: notify 扇出 / idle_window / dubbing / douyin_src。"""
 import sys
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -669,3 +671,28 @@ def test_tencent_declare_original_env_matrix(monkeypatch):
     cfg3 = {"settings": {}, "extra_platforms": {"tencent": {"declare_original": "never"}}}
     multipub.publish_to("tencent", dict(base_item, platform="local"), cfg3)
     assert seen[-1] is None
+
+
+# ---- 烧录产出时间线完整性: 收尾垫不得把坏帧烧进成片 ----
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_burn_output_pts_within_duration(tmp_path):
+    """43200s 收尾垫的 concat 兜底帧(pts=末cue+12h)曾被 overlay framesync 吐进输出:
+    抖音按包时间戳扫描算出 747min>60min 拒收, 而 ffprobe/chromium 读容器时长看不出来。
+    修复后成片任一包 pts 不得超过源时长+余量。"""
+    from pipeline import subtitle
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=20",
+                    "-f", "lavfi", "-i", "sine=frequency=800:sample_rate=44100",
+                    "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
+                   capture_output=True, check=True)
+    srt = tmp_path / "zh.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:03,000\n你好世界测试\n", encoding="utf-8")
+    out = subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {}}, 0)
+    assert out, "烧录未产出"
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "packet=pts_time", "-of", "csv=p=0", out],
+                           capture_output=True, text=True)
+    pts = [float(l) for l in probe.stdout.splitlines() if l.strip()]
+    assert pts, "无视频包"
+    assert max(pts) < 12.0, f"坏帧混入成片: max pts {max(pts):.1f}s 远超 8s 源长"

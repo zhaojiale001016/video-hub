@@ -607,7 +607,12 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
         from PIL import Image
         first_img = Image.open(tmp / "cue_0000.png")
         Image.new("RGBA", first_img.size, (0, 0, 0, 0)).save(tmp / "blank.png")
-        # concat 时间线: blank(间隙)/cue(时长)交替, 尾部压一个长 blank 收掉余量
+        # concat 时间线: blank(间隙)/cue(时长)交替, 尾部压 blank 收掉余量。
+        # 收尾垫必须只覆盖到视频末尾——曾经图省事写死 43200s(12h), concat 末条
+        # duration 不生效要再压一条无时长 blank 兜底, 兜底帧 pts=末cue+43200s
+        # 会被 overlay framesync 在视频 EOF flush 时吐进输出(8s 测试片实测烧出
+        # pts=43203s 坏帧); 抖音按包时间戳扫描算时长 → 747min>60min 客户端拒收,
+        # 而 ffprobe/chromium 读容器时长正常, 极难排查。total_sec 已知, 精确覆盖。
         entries: list[tuple[str, float]] = []
         t = 0.0
         n_usable = 0
@@ -623,7 +628,8 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
             entries.append((f"cue_{j:04d}.png", dur))   # j 与渲染落盘序号一致, 跳过不错位
             t = max(t, en_s)
             n_usable += 1
-        entries.append(("blank.png", 43200))   # 收尾透明垫, 覆盖任意余长
+        tail_pad = max(1.0, total_sec - t + 0.5) if total_sec > 0 else 5.0
+        entries.append(("blank.png", tail_pad))   # 收尾透明垫精确覆盖到片尾(+0.5s余量)
         if not n_usable:
             log.warning("burn skipped: no usable cue timings")
             return None

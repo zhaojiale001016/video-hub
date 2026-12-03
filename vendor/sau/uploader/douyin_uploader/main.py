@@ -38,7 +38,7 @@ async def _dy_visible_error_text(page) -> str:
     try:
         return await page.evaluate(
             """() => {
-                const keys = ['超出', '限制', '不支持', '失败', '错误', '验证', '风控', '重新登录'];
+                const keys = ['超出', '限制', '不支持', '失败', '验证', '风控', '重新登录', '不能大于', '无法上传', '违规', '驳回'];
                 const nodes = document.querySelectorAll(
                     '[class*="error"], [class*="toast"], [class*="message"], [class*="modal"], [class*="notice"], [class*="tips"], [role="alert"]');
                 const out = [];
@@ -1051,6 +1051,20 @@ class DouYinVideo(DouYinBaseUploader):
             upload_input = page.locator("div[class^='container'] input").first
         await upload_input.wait_for(state="attached", timeout=60000)
         await upload_input.set_input_files(self.file_path)
+
+        # [video-hub patch] 注入后即时校验快速失败: 客户端拒收 toast 只活 ~3s,
+        # 等进发布页 deadline(分钟级)再抓早消失了; 前 15s 细粒度轮询, 命中即抛——
+        # 拒收原因当场进错误消息(实测: "单个视频长度不能大于60分钟"类)。
+        # 成功路径此阶段无任何 toast(14989 对照组实测静默), 单发命中即可抛。
+        _ff_end = time.monotonic() + 15
+        while time.monotonic() < _ff_end:
+            if "content/publish" in page.url or "post/video" in page.url:
+                break
+            _ff_err = await _dy_visible_error_text(page)
+            if _ff_err:
+                await _dy_timeout_shot(page, "reject")
+                raise RuntimeError(f"客户端拒收(文件注入后即时校验): {_ff_err}")
+            await asyncio.sleep(0.4)
 
         enter_deadline = time.monotonic() + DY_ENTER_PUBLISH_TIMEOUT_S
         while True:
