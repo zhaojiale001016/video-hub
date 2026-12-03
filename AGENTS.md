@@ -44,7 +44,7 @@
 - **ready 出水口**: `_prune_stale_ready` 每日任务, `ready_stale_days`(默认12,0=关)+`ready_stale_by_line` 按线收紧; 只清订阅源稿(origin=feed), 本地导入豁免
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
-- **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 但撞稿/同名/限额是条目级——命中直接拦全部平台腿
+- **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 同名/限额是条目级, 撞稿是**逐腿级**——撞车检测只比对该平台自家语料(B站有≠抖音有), 命中只摘出命中平台腿(记 `extra_pub.<pid>.collision`), 其余腿照常投递; 全部目标腿都撞才拦整个发布; 只搜实际勾选的平台(不勾B站不搜B站); 下载前预检只在可检索目标全覆盖(=单平台投放)时整跳, 多平台稿留待发布逐腿拦
 - **published 不可 PATCH**(与线上稿件脱节), publish() 对 published 放行是为补投(去重保护)
 - **闲时窗**: `settings.idle_window="HH:MM-HH:MM"`(可跨零点)只 gate **自动**下载(process_new_items); 手动下载/发布/轮询不受限。`downloader.idle_window_open` 是判定入口
 - **配音腿**: `dub.enabled` 时 process_new_items 烧录后跑 `dubbing.maybe_dub` → 出 `video_dub.mp4` 并换 `file_path`(只换音轨不重编码); `video_dub` 文件名是防重跑守卫。三级开关: `dub.lines` 线级 → `items.dub_policy` 条目级(on盖过线关/off否决) → `dubbing.suitability` 自动适配性(口播过少/太短自动跳过, policy=on 时让位); 后端 edge/minimax/doubao/kokoro 可拔插

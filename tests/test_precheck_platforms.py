@@ -35,11 +35,21 @@ def _patch(monkeypatch, bili_hit=None, yt_hit=None, sessdata=True):
 HIT = {"bvid": "BV9", "title": "撞车稿", "author": "x", "sim": 0.9}
 
 
+def test_unchecked_bilibili_never_searched_even_with_sessdata(cfg, monkeypatch):
+    """实战投诉根因: 只勾选抖音时即使有B站登录态也不搜B站——
+    旧逻辑 sessdata 强制注入(代理语料), 取消勾选照样撞稿拦截, 平台语义错误。
+    B站撞车检测只比对B站语料, 不投B站就没有检测意义。"""
+    calls = _patch(monkeypatch, bili_hit=HIT)
+    assert precheck.check_collision(cfg, {"title": "t", "orig_title": "o"},
+                                    targets={"douyin"}) is None
+    assert calls == []
+
+
 def test_targets_only_searched(cfg, monkeypatch):
-    """只勾选抖音 → B站有登录态时仍作代理探测, YouTube 不搜。"""
+    """勾了B站才搜B站, YouTube 不在目标不搜。"""
     calls = _patch(monkeypatch, bili_hit=HIT)
     hit = precheck.check_collision(cfg, {"title": "t", "orig_title": "o"},
-                                   targets={"douyin"})
+                                   targets={"bilibili", "douyin"})
     assert calls == ["bilibili"]
     assert hit["platform"] == "bilibili"
 

@@ -723,19 +723,25 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                     and not (item.get("file_path") and Path(item["file_path"]).exists())):
                 from . import precheck, progress as prog, uploader as _up
                 prog.set_stage(item["id"], "撞稿预检中")
+                req = _up.required_platforms(item, cfg)
                 hit = precheck.check_collision(
-                    cfg, item, db=db, threshold=0.85,
-                    targets=_up.required_platforms(item, cfg))
+                    cfg, item, db=db, threshold=0.85, targets=req)
                 if hit:
-                    db.set_status(item["id"], "skipped",
-                                  fail_reason=(f"撞稿[{hit.get('platform','')}]"
-                                               f"(相似度{hit['sim']:.0%}): {hit['bvid']} "
-                                               f"《{hit['title']}》@{hit['author']} —— 下载前自动跳过"))
-                    msg = f"#{item['id']} 撞稿跳过({hit['sim']:.0%}): {hit['bvid']}"
-                    results.append({"id": item["id"], "ok": False, "error": msg})
-                    if progress:
-                        progress(msg)
-                    continue
+                    # 逐平台语义: 撞B站只废B站腿, 不代表其他平台也撞(各家语料独立)。
+                    # 只有可检索目标全部覆盖(实际=单平台投放)才配下载前整个跳过;
+                    # 多平台稿件留给发布时逐腿精确拦截, 不为省一点算力白丢库存。
+                    if set(req) & precheck.SEARCHABLE == {hit.get("platform")}:
+                        db.set_status(item["id"], "skipped",
+                                      fail_reason=(f"撞稿[{hit.get('platform','')}]"
+                                                   f"(相似度{hit['sim']:.0%}): {hit['bvid']} "
+                                                   f"《{hit['title']}》@{hit['author']} —— 下载前自动跳过"))
+                        msg = f"#{item['id']} 撞稿跳过({hit['sim']:.0%}): {hit['bvid']}"
+                        results.append({"id": item["id"], "ok": False, "error": msg})
+                        if progress:
+                            progress(msg)
+                        continue
+                    log.info("#%s 撞稿[%s](%.0f%%)但其他平台可投, 留待发布逐腿拦截",
+                             item["id"], hit.get("platform", ""), hit["sim"] * 100)
             if not (item.get("file_path") and Path(item["file_path"]).exists()):
                 files = download_item(item, cfg)
                 db.update(item["id"], status="downloaded",

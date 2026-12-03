@@ -514,7 +514,7 @@ def test_publish_local_item_skips_collision_check(app_client, monkeypatch, tmp_p
     cover.write_bytes(b"x")
     calls = []
     monkeypatch.setattr(precheck, "check_collision", lambda *a, **k: calls.append(1) or
-                        {"platform": "bilibili", "bvid": "BVx", "title": "t", "author": "a", "sim": 0.99})
+                        {"platform": "kuaishou", "bvid": "BVx", "title": "t", "author": "a", "sim": 0.99})
     monkeypatch.setattr(uploader._dl if hasattr(uploader, "_dl") else __import__("pipeline.downloader", fromlist=["x"]),
                         "_frame_luminance", lambda p: 100)
     monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
@@ -857,3 +857,82 @@ def test_commentary_keyword_regex_validated_at_settings_boundary(app_client):
     assert bad.status_code == 400
     ok = c.put("/api/settings", json={"settings": {"commentary_keywords": ["re:^why\\b", "访谈"]}})
     assert ok.status_code == 200, ok.text
+
+
+def test_collision_hit_only_blocks_hit_platform_leg(app_client, monkeypatch, tmp_path):
+    """实战投诉: 撞B站不该株连其他平台腿——B站语料的证据只管B站。
+    bilibili+快手双投, 撞B站 → B站腿落账拦截, 快手腿照常进投递流程, 不抛错。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import precheck, uploader
+    from pipeline import multipub as _mp
+    v = tmp_path / "video.mp4"; v.write_bytes(b"x")
+    cover = tmp_path / "video.jpg"; cover.write_bytes(b"x")
+    monkeypatch.setattr(precheck, "check_collision", lambda *a, **k:
+                        {"platform": "bilibili", "bvid": "BVx", "title": "t", "author": "a", "sim": 0.80})
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_frame_luminance", lambda p: 100)
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
+    monkeypatch.setattr(_mp, "enabled_platforms", lambda cfg: ["kuaishou"])
+    ran = []
+    def fake_pub_all(item, cfg, allow=None, on_result=None):
+        ran.append(sorted(allow or []))
+        rs = [{"platform": p, "ok": True, "msg": "mock", "name": p} for p in sorted(allow or [])]
+        for r in rs:
+            if on_result:
+                on_result(r)
+        return rs
+    monkeypatch.setattr(_mp, "publish_all", fake_pub_all)
+    i = _ins(db, platform="youtube")
+    db.update(i, status="ready", title="标题x", file_path=str(v), cover_path=str(cover),
+              pub_platforms='["bilibili","kuaishou"]')
+    uploader.publish(i, webapp.cfg, db, dry_run=False)
+    assert ran == [["kuaishou"]], f"快手腿应照常投递, 实际 {ran}"   # bilibili腿被摘出, 快手独投
+    ep = json.loads(db.get(i)["extra_pub"] or "{}")
+    assert ep.get("bilibili", {}).get("collision") is True, "B站腿应落账撞稿拦截"
+    assert "撞稿" in (ep.get("bilibili", {}).get("msg") or "")
+
+
+def test_collision_hit_all_legs_raises_mid_sim(app_client, monkeypatch, tmp_path):
+    """唯一目标腿被撞(中相似) → 无腿可投, 拦截报错但不autoskip删文件。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import precheck, uploader
+    from pipeline import multipub as _mp
+    v = tmp_path / "video.mp4"; v.write_bytes(b"x")
+    cover = tmp_path / "video.jpg"; cover.write_bytes(b"x")
+    monkeypatch.setattr(precheck, "check_collision", lambda *a, **k:
+                        {"platform": "kuaishou", "bvid": "BVx", "title": "t", "author": "a", "sim": 0.80})
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_frame_luminance", lambda p: 100)
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
+    monkeypatch.setattr(_mp, "enabled_platforms", lambda cfg: ["kuaishou"])
+    i = _ins(db, platform="youtube")
+    db.update(i, status="ready", title="标题y", file_path=str(v), cover_path=str(cover),
+              pub_platforms='["kuaishou"]')
+    try:
+        uploader.publish(i, webapp.cfg, db, dry_run=True)
+        raise AssertionError("全部目标腿撞稿应抛错")
+    except uploader.PublishError as e:
+        assert "强制发" in str(e)
+    assert db.get(i)["status"] == "ready"          # 中相似不autoskip
+    assert v.exists()                              # 文件不删
+
+
+def test_collision_hit_not_in_targets_ignored(app_client, monkeypatch, tmp_path):
+    """命中平台不在本次投递目标(如未勾选) → 完全忽略, 不拦任何腿。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import precheck, uploader
+    from pipeline import multipub as _mp
+    v = tmp_path / "video.mp4"; v.write_bytes(b"x")
+    cover = tmp_path / "video.jpg"; cover.write_bytes(b"x")
+    monkeypatch.setattr(precheck, "check_collision", lambda *a, **k:
+                        {"platform": "youtube", "bvid": "yv", "title": "t", "author": "a", "sim": 0.95})
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_frame_luminance", lambda p: 100)
+    monkeypatch.setattr(__import__("pipeline.downloader", fromlist=["x"]), "_cover_width", lambda p: 1280)
+    monkeypatch.setattr(_mp, "enabled_platforms", lambda cfg: ["kuaishou"])
+    i = _ins(db, platform="youtube")
+    db.update(i, status="ready", title="标题z", file_path=str(v), cover_path=str(cover),
+              pub_platforms='["kuaishou"]')
+    r = uploader.publish(i, webapp.cfg, db, dry_run=True)
+    assert "DRY" in r                              # 照常进投递流程不拦截
+    assert db.get(i)["status"] == "ready"

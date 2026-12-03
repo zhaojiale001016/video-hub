@@ -163,7 +163,8 @@ def check_collision(cfg: dict, item: dict, topk: int = 8,
     """按条目目标平台逐平台搜相似稿，命中返回
     {platform,bvid,title,author,sim}。自己已发的稿不算撞稿。
     targets: 实际要投递的平台集; None=按启用平台自动判定。
-    B站登录态在时始终参与(中文最大公开语料, 作全平台代理撞稿探测)。
+    逐平台语义: 只搜实际要投的平台——B站撞车检测只比对B站语料,
+    B站有重复不代表抖音/快手有, 命中不该株连其他平台腿。
     无公开搜索的平台(抖音/快手/小红书/视频号)不搜——由本地防线兜底。"""
     queries = [q for q in (item.get("title"), item.get("orig_title")) if q]
     if not queries:
@@ -172,8 +173,6 @@ def check_collision(cfg: dict, item: dict, topk: int = 8,
     if targets is None:
         from . import multipub
         targets = {"bilibili"} | set(multipub.enabled_platforms(cfg))
-    if missions._sessdata(cfg):
-        targets = set(targets) | {"bilibili"}
     own_mid = _own_mid(cfg)
     own_bvids = {i["bvid"] for i in (db.list_items(status="published", limit=2000)
                                      if db else [])}

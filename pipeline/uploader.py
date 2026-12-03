@@ -254,16 +254,38 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
             cfg, item, db=db, targets=required_platforms(item, cfg),
             threshold=C.get_setting(cfg, "precheck_threshold", 0.72))
         if hit:
-            msg = (f"撞稿[{hit.get('platform','')}]"
+            hp = hit.get("platform", "")
+            msg = (f"撞稿[{hp}]"
                    f"(相似度{hit['sim']:.0%}): {hit['bvid']} "
                    f"《{hit['title']}》@{hit['author']}")
-            if hit["sim"] >= C.get_setting(cfg, "precheck_autoskip", 0.85):
-                # 高度相似=确认重复: 该内容已存在, 全平台停发+清理
-                db.set_status(item_id, "skipped",
-                              fail_reason=f"{msg} —— 已自动清理")
-                _delete_files(item, db)
-                raise PublishError(f"{msg} —— 已自动跳过+删除文件")
-            raise PublishError(f"{msg} —— 全平台拦截, 确认非重复后「强制发」")
+            high = hit["sim"] >= C.get_setting(cfg, "precheck_autoskip", 0.85)
+            # 逐腿拦截: 撞车检测只比对该平台自家语料(B站有≠抖音有), 命中只废
+            # 命中平台那条腿, 不株连其他平台腿。被拦腿写进 prev 随 merged 落账——
+            # 自然避开"未勾选"占位覆盖, 重试(非强制)再检再拦, 强制发跳过预检是逃生门
+            targeted = ({"bilibili"} if want_bili else set()) | multi_wanted
+            if hp not in targeted:
+                log.info("#%s %s —— 命中平台不在本次投递目标, 忽略", item_id, msg)
+                hit = None
+            else:
+                if hp == "bilibili":
+                    want_bili = False
+                else:
+                    multi_wanted = multi_wanted - {hp}
+                prev[hp] = {"ok": False, "msg": f"{msg} —— 撞稿拦截本腿"
+                                              + ("(高度相似)" if high else ""),
+                            "collision": True, "sim": round(hit["sim"], 3)}
+                if not want_bili and not multi_wanted:
+                    if high:
+                        # 高度相似且全部目标腿都撞了才配 autoskip+清理
+                        # (单平台投放场景的主要保护; 多平台稿件至少留其他腿生机)
+                        db.set_status(item_id, "skipped",
+                                      fail_reason=f"{msg} —— 已自动清理")
+                        db.update(item_id, extra_pub=json.dumps(prev, ensure_ascii=False))
+                        _delete_files(item, db)
+                        raise PublishError(f"{msg} —— 全部目标平台撞稿, 已自动跳过+删除文件")
+                    db.update(item_id, extra_pub=json.dumps(prev, ensure_ascii=False))
+                    raise PublishError(f"{msg} —— 目标平台全部撞稿拦截, 确认非重复后「强制发」")
+                log.warning("#%s %s —— 仅拦截 %s 腿, 其余平台照常投递", item_id, msg, hp)
 
     if not want_bili:
         if dry_run:
