@@ -12,7 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import assets, config as C, llm
+from . import assets, audience, config as C, llm
 
 log = logging.getLogger("clips")
 
@@ -152,7 +152,10 @@ def build_evidence(item: dict, cfg: dict | None = None) -> dict:
     cache_p, sig = _evidence_cache(fp, sub)
     dynamic = {"item_id": item.get("id"),
                "title": item.get("title") or item.get("orig_title") or "",
-               "uploader": item.get("uploader") or "", "line": item.get("line") or ""}
+               "orig_title": item.get("orig_title") or "",
+               "orig_desc": item.get("orig_desc") or "",
+               "uploader": item.get("uploader") or "", "line": item.get("line") or "",
+               "source_name": item.get("source_name") or ""}
     try:
         cached = json.loads(cache_p.read_text(encoding="utf-8"))
         if cached.get("signature") == sig and cached.get("evidence"):
@@ -227,8 +230,9 @@ def validate_plan(plan: dict, duration: float, target_sec: int = 60,
     return out
 
 
-def _fallback_plan(evidence: dict, target_sec: int) -> dict:
-    """无 LLM/LLM 失败兜底: 根据字幕密度和场景锚点选不重叠窗口。"""
+def _fallback_plan(evidence: dict, target_sec: int, visual_first: bool = False) -> dict:
+    """无 LLM/LLM 失败兜底: 根据字幕密度和场景锚点选不重叠窗口。
+    visual_first=True 时场景变化权重压倒语音密度, 避免集锦/过程类内容被旁白牵着走。"""
     dur = float(evidence["duration"]); cues = evidence.get("cues") or []
     seg_len = min(max(8, target_sec / 3), 25)
     candidates = []
@@ -238,7 +242,10 @@ def _fallback_plan(evidence: dict, target_sec: int) -> dict:
         en = min(dur, t + seg_len)
         text = " ".join(c["text"] for c in cues if c["end"] >= t and c["start"] <= en)
         scene_bonus = sum(1 for s in evidence.get("scenes") or [] if t < s < en)
-        score = len(text) / max(1, en - t) + scene_bonus * 0.8
+        if visual_first:
+            score = len(text) / max(1, en - t) * 0.15 + scene_bonus * 2.0
+        else:
+            score = len(text) / max(1, en - t) + scene_bonus * 0.8
         candidates.append((score, t, en, text[:80]))
         t += step
     candidates.sort(reverse=True)
@@ -249,12 +256,14 @@ def _fallback_plan(evidence: dict, target_sec: int) -> dict:
             continue
         occupied.append((st, en))
         picked.append({"start": round(st, 2), "end": round(en, 2),
-                       "reason": ("字幕/场景密度较高: " + text)[:120] if text else "节奏窗口"})
+                       "reason": (("场景/动作密度较高" if visual_first else "字幕/场景密度较高") +
+                                  (": " + text if text else ""))[:120]})
         if len(picked) >= need:
             break
     picked.sort(key=lambda x: x["start"])
     return {"title": (evidence.get("title") or "高光剪辑")[:45] + "｜高光",
-            "summary": "本地字幕密度与场景变化自动选段(LLM 不可用时的兜底)",
+            "summary": ("本地场景变化优先自动选段(LLM 不可用时的视觉集锦兜底)" if visual_first
+                        else "本地字幕密度与场景变化自动选段(LLM 不可用时的兜底)"),
             "hook": "高能部分从这里开始", "segments": picked}
 
 
@@ -265,7 +274,17 @@ def make_plan(evidence: dict, cfg: dict, target_sec: int = 60,
         plan = {"title": title or (evidence.get("title") or "手动剪辑")[:45],
                 "summary": "人工指定时间段", "hook": "", "segments": manual_segments}
         return validate_plan(plan, evidence["duration"], target_sec)
-    system = """你是短视频高光剪辑师。只能根据给定字幕时间戳和场景边界选段。
+    probe = {"source_name": evidence.get("source_name") or "", "line": evidence.get("line") or "",
+             "title": evidence.get("title") or "", "orig_title": evidence.get("orig_title") or "",
+             "orig_desc": evidence.get("orig_desc") or "", "uploader": evidence.get("uploader") or ""}
+    visual_first = audience.is_visual_first(probe, cfg)
+    if visual_first:
+        system = """你是低语言成本视觉集锦剪辑师。只能根据给定字幕时间戳和场景边界选段。
+输出 JSON: title/summary/hook/segments。segments 每段 start/end 必须是输入证据范围内的真实秒数,
+不得重叠, 总时长接近目标时长。优先保留进球/扣篮/击杀/操作/过程变化等动作密集、画面变化明显的片段;
+避开解说、采访、战术分析、赛前赛后发布会等需要听懂语言才有价值的段落。"""
+    else:
+        system = """你是短视频高光剪辑师。只能根据给定字幕时间戳和场景边界选段。
 输出 JSON: title/summary/hook/segments。segments 每段 start/end 必须是输入证据范围内的真实秒数,
 不得重叠, 总时长接近目标时长。优先保留信息密度高、情绪强、画面变化明显的片段。"""
     chs = evidence.get("chapters") or []
@@ -282,7 +301,7 @@ def make_plan(evidence: dict, cfg: dict, target_sec: int = 60,
             return validate_plan(data, evidence["duration"], target_sec)
         except Exception as e:
             log.warning("llm clip plan rejected: %s", e)
-    return validate_plan(_fallback_plan(evidence, target_sec) | ({"title": title} if title else {}),
+    return validate_plan(_fallback_plan(evidence, target_sec, visual_first) | ({"title": title} if title else {}),
                          evidence["duration"], target_sec)
 
 

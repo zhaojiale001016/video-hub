@@ -253,15 +253,18 @@ run(`closeDrawer()`);
 run(`go("sources")`);
 await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
 assert.ok(els.view.innerHTML.includes('value="rss"') && els.view.innerHTML.includes("包含关键词"), "RSS 源表单缺失");
-run(`for (const id of ["newsrc-name","newsrc-url","newsrc-kind","newsrc-line","newsrc-limit","newsrc-tid","newsrc-sub","newsrc-inc","newsrc-exc","newsrc-mind","newsrc-maxd"]) $(id)`);
+run(`for (const id of ["newsrc-name","newsrc-url","newsrc-kind","newsrc-line","newsrc-limit","newsrc-tid","newsrc-sub","newsrc-langcost","newsrc-minh","newsrc-inc","newsrc-exc","newsrc-mind","newsrc-maxd"]) $(id)`);
 els["newsrc-name"].value = "rsstest"; els["newsrc-url"].value = "https://rsshub.test/feed"; els["newsrc-kind"].value = "rss";
 els["newsrc-line"].value = "vlog"; els["newsrc-inc"].value = "美食,旅行"; els["newsrc-mind"].value = "60";
+els["newsrc-langcost"].value = "low"; els["newsrc-minh"].value = "720";
 calls.length = 0;
 await run(`srcAdd()`);
 const srcBody = JSON.parse(calls.find(c => c[0] === "/api/sources")[1].body);
 assert.equal(srcBody.kind, "rss");
 assert.equal(srcBody.keyword_include, "美食,旅行");
 assert.equal(srcBody.min_duration, "60");
+assert.equal(srcBody.language_cost, "low");
+assert.equal(srcBody.min_height, "720");
 
 // —— 设置: 每个字段都能渲染; 通知是结构化表单 ——
 run(`_cfg = {settings: {notify: {bark: "https://b/k/", email: {host: "smtp.x", ssl: false}}, idle_window: "02:00-07:00"}, dub: {enabled: true, backend: "edge"}, subtitles: {policy: {relax: "never"}}}`);
@@ -270,6 +273,7 @@ assert.ok(allFields.includes('id="ntf-bark"') && allFields.includes('value="http
 assert.ok(allFields.includes('id="ntf-email-host"') && allFields.includes('value="smtp.x"') && allFields.includes('id="ntf-email-ssl" >'));
 assert.ok(allFields.includes('id="cfg-dub.enabled" checked') && allFields.includes('value="02:00-07:00"'));
 assert.ok(allFields.includes('data-pl="relax"') && allFields.includes("<option selected>never</option>"));
+assert.ok(allFields.includes('id="cfg-settings.commentary_filter_lines"') && allFields.includes('value="*"'), "解说硬过滤缺省值必须显式回显*, 防保存无关设置静默关闭");
 assert.ok(!allFields.includes("undefined"), "设置表单里渲染出了 undefined");
 const keys = run(`JSON.stringify(SGROUPS.flatMap(g => g[2].map(f => f[0])))`);
 assert.equal(new Set(JSON.parse(keys)).size, JSON.parse(keys).length, "SGROUPS 有重复键");

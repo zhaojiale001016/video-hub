@@ -29,8 +29,8 @@ def test_dur_score_sweet_spot():
 
 def test_select_score_weights_configurable():
     it = {"view_count": 1_000_000, "duration": 20 * 60}
-    assert abs(select_score(it, None) - 1.0) < 0.01                 # 默认权重满分
-    cfg = {"settings": {"select_w_popularity": 1.0, "select_w_duration": 0.0}}
+    assert abs(select_score(it, None) - 0.865) < 0.01               # 默认含中性观众适配 .55
+    cfg = {"settings": {"select_w_popularity": 1.0, "select_w_duration": 0.0, "select_w_audience": 0.0}}
     assert abs(select_score(it, cfg) - 1.0) < 0.01
     it2 = {"view_count": 100, "duration": 90 * 60}
     assert select_score(it, None) > select_score(it2, None)         # 爆款甜区 > 冷片超长
@@ -100,3 +100,12 @@ def test_interleave_rotation_fairness():
     # 单线时旋转不炸
     one = _interleave_by_line([{"id": 1, "line": "x"}], rotate=5)
     assert len(one) == 1
+
+
+def test_local_originals_get_neutral_audience_score():
+    """语言成本是搬运/外语内容指标; 本地原创解说不能被该策略误伤。"""
+    cfg = {"settings": {"select_w_popularity": 0, "select_w_duration": 0, "select_w_audience": 1}}
+    local = {"platform": "local", "duration": 600, "orig_title": "我的深度分析教程"}
+    foreign = {"platform": "youtube", "duration": 600, "orig_title": "analysis documentary interview"}
+    assert abs(select_score(local, cfg) - 0.55) < 0.01
+    assert select_score(foreign, cfg) < 0.2

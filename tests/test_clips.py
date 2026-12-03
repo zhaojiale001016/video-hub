@@ -155,3 +155,49 @@ def test_read_chapters_parses_ffprobe_json(tmp_path, monkeypatch):
     monkeypatch.setattr(clips.subprocess, "run",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("no ffprobe")))
     assert clips.read_chapters("x.mp4") == []
+
+
+def test_visual_first_clip_prompt_uses_low_language_cost_source(monkeypatch):
+    """体育/电竞等低语言成本源: LLM 选段提示必须明确避开讲解/访谈, 优先动作画面。"""
+    ev = {"duration": 120, "title": "NBA Top 10 Plays", "line": "sports", "source_name": "nba_hi",
+          "scenes": [20, 50], "silences": [], "chapters": [],
+          "cues": [{"start": 1, "end": 4, "text": "what a play"}]}
+    cfg = {"llm": {"enabled": True, "timeout": 5},
+           "sources": [{"name": "nba_hi", "line": "sports", "language_cost": "low"}]}
+    seen = {}
+
+    def fake_gen(cfg, system, user, schema, timeout=None):
+        seen["system"] = system
+        return {"title": "高光", "segments": [{"start": 10, "end": 20, "reason": "动作"}]}
+
+    monkeypatch.setattr(clips.llm, "is_enabled", lambda c: True)
+    monkeypatch.setattr(clips.llm, "gen_json", fake_gen)
+    plan = clips.make_plan(ev, cfg, target_sec=20)
+    assert plan["segments"]
+    assert "低语言成本" in seen["system"] and "避开" in seen["system"]
+
+
+def test_visual_first_fallback_prefers_scene_density_over_speech_density():
+    """普通剪辑可以追字幕密度; 视觉集锦不能将长篇英文旁白当成看点。"""
+    cues = []
+    for i in range(0, 40, 2):
+        cues.append({"start": i, "end": i + 1.5, "text": "这是一段很密集的英文讲解台词"})
+    ev = {"duration": 100, "title": "t", "scenes": [67, 69, 71], "cues": cues}
+    talky = clips.validate_plan(clips._fallback_plan(ev, 30, visual_first=False), 100, 30)
+    visual = clips.validate_plan(clips._fallback_plan(ev, 30, visual_first=True), 100, 30)
+    assert talky["segments"][0]["start"] < 45
+    assert any(s["start"] < 75 and s["end"] > 60 for s in visual["segments"])
+
+
+def test_evidence_preserves_original_language_metadata_for_visual_detection(tmp_path, monkeypatch):
+    """处理后 title 变成中文稿件题; 视觉/语言成本判定仍必须看到原始英文标题与简介。"""
+    v = tmp_path / "v.mp4"; v.write_bytes(b"x")
+    monkeypatch.setattr(clips.assets, "probe_media",
+                        lambda fp: {"exists": True, "duration": 100, "width": 100, "height": 100})
+    monkeypatch.setattr(clips, "detect_scenes", lambda fp, d: [])
+    monkeypatch.setattr(clips, "detect_silences", lambda fp, d: [])
+    ev = clips.build_evidence({"id": 1, "file_path": str(v), "title": "中文标题",
+                               "orig_title": "Best goals highlights compilation",
+                               "orig_desc": "documentary-free action moments"})
+    assert ev["orig_title"] == "Best goals highlights compilation"
+    assert "action moments" in ev["orig_desc"]

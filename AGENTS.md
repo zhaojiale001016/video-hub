@@ -36,7 +36,10 @@
 - **全文索引**: `assets.refresh_item_asset` 是探测+QA+字幕索引统一入口; 批量历史补建走 `assets.refresh_all_assets`/`POST /api/assets/refresh`; 检索走 `db.search_item_ids`(FTS trigram, 短中文查询 LIKE/字幕文件兜底), 不要另写一套搜索语义。素材库默认 `require_file=true` 只展示 Path 真实存在的可剪辑资产, 不能用 DB 悬空 file_path 当作可用
 - **分平台文案**: `items.platform_meta` JSON 只能经 `pmeta.clean` 清洗入库; 投递读取统一走 `pmeta.variant(item, platform)`——B站 biliup 与 sau 腿都必须用它, 不能各自直接读 title/description/tags
 - **RSS/单链接/插件**: `kind: rss` 由 `rss_src.poll` 入库; 任意链接入队走 `POST /api/import-url`/`ingest.import_url`; 浏览器扩展 Origin 只对 `/api/import-url` 放行, 其他写接口不得放宽
-- **下载/发布质量打分**: `downloader.select_score`(播放量 log10×w_p + 时长甜区×w_d) → `rank_for_download` 排序, 发布侧 publish-all 复用同套打分+轮转; `items.view_count` 发现期捕获+轮询再遇单调回填(NULL=无数据, 与0区分)
+- **下载/发布质量打分**: `downloader.select_score`(播放量 log10×w_p + 时长甜区×w_d + 观众适配×w_a) → `rank_for_download` 排序, 发布侧 publish-all 复用同套打分+轮转; `items.view_count` 发现期捕获+轮询再遇单调回填(NULL=无数据, 与0区分)
+- **观众语言成本**: `pipeline/audience.py` 统一评估低语言成本/视觉驱动适配。源级 `language_cost`(low/medium/high) 是人工强先验; 标题/简介/分类/tags 里的集锦、过程、现场、风光、动作词加分, 解说、访谈、纪录片、分析词降分。`settings.commentary_filter_lines` 缺省等同 `["*"]`(显式空列表才关闭), 命中的线在轮询入库前按标题硬过滤解说向内容, `commentary_keywords` 可覆盖词表。剪辑侧 `is_visual_first` 会切到动作/场景密度优先, 不把长篇外语旁白当看点。
+- **清晰度下限**: 源级 `min_height` 是 yt-dlp 格式硬下限, 与 `max_height` 组成清晰度窗口; 不达标宁可跳过也不悄悄降级到低清; yt-dlp 前置格式窗口 + 下载后 ffprobe 双保险(覆盖抖音专用链), `QualityFloorError` 记 skipped 不进 failed。UI 加源可配 `language_cost/min_height`。
+
 - **源列表持久化**: UI 增删改源写回 `sources.yaml`(`_persist_sources`), **不进 overrides**——列表型数据进覆盖层会快照遮蔽 yaml 后续手工编辑; overrides 只放标量/dict 型设置
 - **ready 出水口**: `_prune_stale_ready` 每日任务, `ready_stale_days`(默认12,0=关)+`ready_stale_by_line` 按线收紧; 只清订阅源稿(origin=feed), 本地导入豁免
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目

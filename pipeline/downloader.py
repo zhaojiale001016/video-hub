@@ -12,11 +12,16 @@ from pathlib import Path
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
+from . import audience
 from . import config as C
 from . import errfmt
 from .db import DB
 
 log = logging.getLogger("downloader")
+
+
+class QualityFloorError(RuntimeError):
+    """源配置了 min_height, 实际可用/下载结果低于清晰度下限。"""
 
 # SponsorBlock 默认切掉类别: 赞助广告/自我推广/求三连互动/片头/片尾(众包库仅覆盖 YouTube)
 SB_DEFAULT_CATS = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
@@ -59,6 +64,8 @@ def _blocked(e: dict, cfg: dict, src: dict) -> str | None:
     inc = src.get("keyword_include") or []
     if inc and not any(k.lower() in title for k in inc):
         return "未命中包含关键词"
+    if kw := audience.commentary_filter_reason(title, src.get("line") or "", cfg):
+        return f"解说向过滤: {kw}"
     dur = e.get("duration") or 0
     if dur:
         if src.get("min_duration") and dur < src["min_duration"]:
@@ -156,6 +163,17 @@ def idle_window_open(cfg: dict, now: float | None = None) -> bool:
     return cur >= start or cur < end       # 跨零点
 
 
+def _format_selector(max_h: int, min_h: int = 0) -> str:
+    """清晰度窗口。min_h 是硬下限: 源要求 720p 时不悄悄下载 480p 低清版。"""
+    ceil = f"[height<={max_h}]"
+    if min_h > 0:
+        floor = f"[height>={min_h}]"
+        return (f"bv*{ceil}{floor}[ext=mp4]+ba[ext=m4a]/"
+                f"bv*{ceil}{floor}+ba/b{ceil}{floor}")
+    return (f"bv*{ceil}[ext=mp4]+ba[ext=m4a]/"
+            f"bv*{ceil}+ba/b{ceil}/b")
+
+
 def download_item(item: dict, cfg: dict) -> dict:
     """下载视频+封面+字幕到 data/downloads/<id>/，返回文件路径。"""
     if item.get("platform") == "local":
@@ -170,6 +188,7 @@ def download_item(item: dict, cfg: dict) -> dict:
         raise RuntimeError(f"磁盘剩余 {free_gb:.0f}GB < {min_free}GB，先清理再下")
     item_dir.mkdir(parents=True, exist_ok=True)
     src = C.get_source(cfg, item.get("source_name") or "") or {}
+    min_h = int(src.get("min_height") or 0)
     h = int(src.get("max_height") or C.get_setting(cfg, "max_height", 1080))
     outtmpl = str(item_dir / "video.%(ext)s")
     maxd = src.get("max_duration")
@@ -187,8 +206,7 @@ def download_item(item: dict, cfg: dict) -> dict:
             prog.set_stage(item["id"], "下载中", None, f"{dl/2**20:.0f}MB")
     opts = _base_opts(cfg) | {
         "ignoreerrors": False,   # 下载报错要抛出来，不能吞成"no video file"
-        "format": (f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/"
-                   f"bv*[height<={h}]+ba/b[height<={h}]/b"),
+        "format": _format_selector(h, min_h),
         "outtmpl": outtmpl,
         "merge_output_format": "mp4",
         "writethumbnail": True,
@@ -226,8 +244,13 @@ def download_item(item: dict, cfg: dict) -> dict:
     if item.get("platform") == "douyin" or douyin_src.is_douyin_url(url):
         douyin_src.download_video(url, item_dir, cfg)  # 抖音: 专用解析链下载
     else:
-        with YoutubeDL(opts) as ydl:
-            ydl.download([url])
+        try:
+            with YoutubeDL(opts) as ydl:
+                ydl.download([url])
+        except DownloadError as e:
+            if min_h and "requested format is not available" in str(e).lower():
+                raise QualityFloorError(f"清晰度低于源下限 {min_h}p, 无可用格式") from e
+            raise
 
     files = {"file_path": "", "cover_path": "", "subtitle_path": ""}
     for ext in ("mp4", "mkv", "webm", "mov"):
@@ -248,6 +271,16 @@ def download_item(item: dict, cfg: dict) -> dict:
                     cover = jpg
             files["cover_path"] = cover
             break
+    if files["file_path"] and min_h:
+        from . import assets
+        media = assets.probe_media(files["file_path"])
+        height = int(media.get("height") or 0)
+        if height and height < min_h:
+            try:
+                Path(files["file_path"]).unlink()
+            except OSError:
+                pass
+            raise QualityFloorError(f"清晰度低于源下限 {min_h}p(实际 {height}p)")
     if files["file_path"]:
         # 片头纯黑段: 不止封面黑, 快手等平台播放器直接显首帧。默认剪掉
         if C.get_setting(cfg, "trim_black_intro", True) is not False:
@@ -741,7 +774,13 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         except Exception as e:
             reason = errfmt.summarize(e, 300)
             tries = int(item.get("retries") or 0) + 1
-            if errfmt.is_transient(e) and tries < _MAX_NET_RETRIES:
+            if isinstance(e, QualityFloorError):
+                # 清晰度不达标是内容筛选结果, 不是可重试故障; 标 skipped 防止
+                # 失败列表污染/人工重试后确定性再失败。
+                net_streak = 0
+                db.set_status(item["id"], "skipped", fail_reason=reason)
+                msg = f"#{item['id']} 清晰度不达标跳过: {str(e)[:100]}"
+            elif errfmt.is_transient(e) and tries < _MAX_NET_RETRIES:
                 # 网络抖动/断网: 状态不动(new/downloaded), 下轮自动再试——
                 # 一次断网不该把整队打成 failed(实测曾一口气判死 391 条)
                 net_streak += 1
@@ -825,12 +864,18 @@ def _dur_score(dur) -> float:
 
 
 def select_score(item: dict, cfg: dict | None = None) -> float:
-    """下载挑选综合分 = 流行度×w_p + 时长适配×w_d。
-    权重 settings.select_w_popularity/select_w_duration 可调(默认0.6/0.4)。"""
+    """下载挑选综合分 = 流行度×w_p + 时长适配×w_d + 观众适配×w_a。
+    观众适配分惩罚解说/访谈/分析这类高语言成本内容，奖励集锦/过程/现场等视觉驱动内容。
+    权重 settings.select_w_popularity/select_w_duration/select_w_audience 可调(默认 .45/.25/.30)。"""
     st = (cfg or {}).get("settings") or {}
-    wp = float(st["select_w_popularity"]) if st.get("select_w_popularity") is not None else 0.6
-    wd = float(st["select_w_duration"]) if st.get("select_w_duration") is not None else 0.4
-    return wp * _pop_score(item.get("view_count")) + wd * _dur_score(item.get("duration"))
+    wp = float(st["select_w_popularity"]) if st.get("select_w_popularity") is not None else 0.45
+    wd = float(st["select_w_duration"]) if st.get("select_w_duration") is not None else 0.25
+    wa = float(st["select_w_audience"]) if st.get("select_w_audience") is not None else 0.30
+    # 本地原创不存在"外语观看成本": 观众适配项取中性 .55,
+    # 防止原创解说/教程被面向搬运内容的低语言成本策略误伤。
+    afit = 0.55 if item.get("platform") == "local" else audience.fit_score(item, cfg)
+    return (wp * _pop_score(item.get("view_count")) + wd * _dur_score(item.get("duration"))
+            + wa * afit)
 
 
 def rank_for_download(items: list[dict], cfg: dict | None = None) -> list[dict]:

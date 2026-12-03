@@ -20,8 +20,12 @@ settings:
   daily_download_limit: 10        # 每日自动下载+生成上限；手动单条下载不受限
   download_mix_lines: true       # 按内容线轮转下载: 每日额度跨线均摊, 不被单一线吃满
   # ---- 下载挑选打分(每日额度花在刀刃上) ----
-  select_w_popularity: 0.6   # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
-  select_w_duration: 0.4     # 时长适配权重(4-35分钟甜区, 过长软惩罚=处理成本高)
+  select_w_popularity: 0.45  # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
+  select_w_duration: 0.25    # 时长适配权重(4-35分钟甜区, 过长软惩罚=处理成本高)
+  select_w_audience: 0.30    # 观众适配权重: 奖励集锦/过程/现场/动作画面, 惩罚解说/访谈/纪录片/分析等高语言成本内容
+  commentary_filter_lines: ["*"]  # 标题级解说向硬过滤生效内容线; ["*"] 表示全部线, 也可只列 sports/esports
+  # commentary_keywords: []  # 可选: 覆盖内置解说向关键词(分析/复盘/访谈/纪录片/breakdown/explained 等)
+  stale_days: 14              # 待下载积压老化: new状态超N天未下载自动跳过(0=关闭)
   ready_stale_days: 12         # ready老化: 加工完毕超N天未发布自动跳过+清文件(0=关闭)
   ready_stale_by_line: {}      # 按线收紧, 时效线建议 {"sports":6,"esports":6}
   download_dir: "data/downloads"
@@ -182,7 +186,9 @@ sources:
   #   min_duration: 60             # 可选, 秒, 过短跳过
   #   max_duration: 3600           # 可选
   #   limit: 5                     # search 源: 每次发现上限
-  #   min_height: 720 / max_height: 2160   # 可选, 清晰度窗口
+  #   min_height: 720 / max_height: 2160   # 可选, 清晰度窗口; min_height 是硬下限, 不满足就不下载
+  #   language_cost: low                   # 可选, low/medium/high 人工语言成本先验;
+  #                                        # low=集锦/过程/现场等看画面即懂, 剪辑与排序优先
   #   watermark: auto                       # 可选, 四角水印自动检测(搜索源适用)
   #   watermark:                            # 或显式矩形(ffmpeg delogo), 多段配多条
   #     - {corner: tl, w: 240, h: 70, margin: 16}   # 左上角 240x70, 距边16px

@@ -63,3 +63,54 @@ def test_custom_categories_override(tmp_path, monkeypatch):
     cap = _run(tmp_path, monkeypatch, {"sponsorblock": "remove",
                                        "sponsorblock_cats": ["sponsor"]})
     assert cap.get("sponsorblock_remove") == {"sponsor"}
+
+
+def test_min_height_is_a_hard_quality_floor_in_format_selector(tmp_path, monkeypatch):
+    """源级 min_height 是清晰度下限: 不达标的流不该悄悄下载低清版。"""
+    monkeypatch.setattr(downloader.C, "get_source",
+                        lambda cfg, name: {"name": "s", "min_height": 720})
+    cap = _run(tmp_path, monkeypatch, {})
+    fmt = cap.get("format") or ""
+    assert "[height>=720]" in fmt
+    assert not fmt.endswith("/b")          # 无兜底低清格式
+
+
+def test_min_height_postprobe_covers_douyin_and_deletes_low_quality_file(tmp_path, monkeypatch):
+    """抖音等专用链绕开 yt-dlp format selector: 下载后真实探测高度, 低清同样判质量不达标。"""
+    import pytest
+    from pipeline import assets
+
+    class FakeYDL:
+        def __init__(self, opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def download(self, urls):
+            (tmp_path / "9" / "video.mp4").write_bytes(b"fake")
+
+    monkeypatch.setattr(downloader, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(downloader.C, "get_source",
+                        lambda cfg, name: {"name": "s", "min_height": 720})
+    monkeypatch.setattr(assets, "probe_media", lambda p: {"exists": True, "height": 480})
+    cfg = {"settings": {"download_dir": str(tmp_path), "archive_file": str(tmp_path / "arc.txt")}}
+    item = {"id": 9, "platform": "youtube", "source_url": "https://youtube.com/watch?v=x",
+            "source_name": "s", "orig_title": "t"}
+    with pytest.raises(downloader.QualityFloorError, match="720p"):
+        downloader.download_item(item, cfg)
+    assert not (tmp_path / "9" / "video.mp4").exists()
+
+
+def test_quality_floor_marks_item_skipped_not_failed(tmp_path, monkeypatch):
+    """清晰度筛选命中是 skip 语义: 不进 failed, 不诱导人工做确定性无效重试。"""
+    from pipeline.db import DB
+    db = DB(str(tmp_path / "t.db"))
+    iid = db.insert_item({"source_name": "s", "line": "sports", "platform": "youtube",
+                          "source_id": "x", "source_url": "https://youtube.com/watch?v=x",
+                          "orig_title": "t"})
+    cfg = {"settings": {"download_dir": str(tmp_path / "dl"), "precheck_before_download": False,
+                        "daily_download_limit": 0}}
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (_ for _ in ()).throw(downloader.QualityFloorError("清晰度低于源下限 720p")))
+    out = downloader.process_new_items(cfg, db, item_ids=[iid], ignore_cap=True)
+    assert db.get(iid)["status"] == "skipped"
+    assert "清晰度" in (db.get(iid)["fail_reason"] or "")
+    assert out and not out[0]["ok"]

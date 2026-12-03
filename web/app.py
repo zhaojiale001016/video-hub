@@ -1369,7 +1369,8 @@ def sources():
         health = {}
     return {"sources": [
         {**{k: s.get(k) for k in ("name", "line", "kind", "url", "tid",
-                                  "category", "enabled", "limit", "subtitle")},
+                                  "category", "enabled", "limit", "subtitle",
+                                  "language_cost", "min_height", "max_height")},
          "health": health.get(s["name"])}
         for s in cfg.get("sources", [])]}
 
@@ -1412,15 +1413,22 @@ def add_source(s: dict = Body(...)):
         raise HTTPException(400, "search 源 url 须为 ytsearch[数量]:关键词")
     if s.get("subtitle") not in (None, "", "always", "auto", "subs_only", "never"):
         raise HTTPException(400, "subtitle 须为 always/auto/subs_only/never")
+    if s.get("language_cost") not in (None, "", "low", "medium", "high"):
+        raise HTTPException(400, "language_cost 须为 low/medium/high")
     src = {"name": name, "kind": kind, "url": url,
            "line": s["line"], "enabled": True}
-    for k in ("tid", "limit"):
+    for k in ("tid", "limit", "min_height", "max_height"):
         if s.get(k) not in (None, ""):
             try:
                 src[k] = int(s[k])
             except (TypeError, ValueError):
                 raise HTTPException(400, f"{k} 须为整数")
-    for k in ("category", "subtitle"):
+            if src[k] < 0:
+                raise HTTPException(400, f"{k} 不能为负数")
+    effective_max = src.get("max_height") or C.get_setting(cfg, "max_height", 1080)
+    if src.get("min_height") and effective_max and src["min_height"] > int(effective_max):
+        raise HTTPException(400, "min_height 不能大于生效清晰度上限")
+    for k in ("category", "subtitle", "language_cost"):
         if s.get(k) not in (None, ""):
             src[k] = s[k]
     if kind == "rss":
@@ -1473,7 +1481,9 @@ SETTINGS_SCHEMA = {
         "biliup_cookie": str, "download_dir": str, "archive_file": str,
         "stale_days": int, "publish_slot_gap_h": int,
         "precheck_threshold": float, "precheck_autoskip": float, "select_w_popularity": float,
-           "select_w_duration": float,
+           "select_w_duration": float, "select_w_audience": float,
+        "commentary_filter_lines": list,    # 标题级解说向硬过滤生效线; ["*"] 表示全部内容线
+        "commentary_keywords": list,        # 可覆盖默认解说向关键词(分析/复盘/访谈/纪录片等)
         "submit_api": str, "tencent_content_label": str,
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}
@@ -1566,6 +1576,15 @@ def put_settings(body: dict = Body(...)):
                     if not isinstance(v, list):
                         v = [x for x in str(v).split(",") if x.strip()]
                     v = [str(x).strip() for x in v if str(x).strip()]
+                    if sec == "settings" and k == "commentary_keywords":
+                        for x in v:
+                            if len(x) > 160:
+                                raise ValueError("单个解说向关键词不能超过160字符")
+                            if x.lower().startswith("re:"):
+                                try:
+                                    re.compile(x[3:])   # 非法正则在这里直接 400, 不进轮询链
+                                except re.error as exc:
+                                    raise ValueError(f"非法正则 {x!r}: {exc}") from exc
                 elif typ is dict:
                     if not isinstance(v, dict):
                         raise ValueError("not a dict")

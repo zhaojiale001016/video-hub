@@ -1154,12 +1154,15 @@ async function renderSources() {
           <option value="channel">频道 channel</option><option value="search">搜索 search</option><option value="douyin">抖音 douyin</option><option value="rss">RSS/Atom</option></select></label>
         <label class="field"><span class="lab">URL</span><input id="newsrc-url" class="input" placeholder="https://www.youtube.com/@channel/videos"></label>
       </div>
-      <div class="g2" style="grid-template-columns:150px 130px 130px minmax(0,1fr) auto;margin-top:10px;align-items:end">
+      <div class="g2" style="grid-template-columns:150px 110px 110px 130px 130px 120px auto;margin-top:10px;align-items:end">
         <label class="field"><span class="lab">内容线</span><input id="newsrc-line" list="linelist" class="input" placeholder="如 relax"></label>
         <label class="field"><span class="lab">每轮限量</span><input id="newsrc-limit" type="number" min="1" class="input" placeholder="默认"></label>
         <label class="field"><span class="lab">B站分区</span><input id="newsrc-tid" type="number" min="0" class="input" placeholder="可空"></label>
         <label class="field"><span class="lab">字幕策略</span><select id="newsrc-sub" class="select">
           <option value="">跟随内容线</option><option>always</option><option>auto</option><option>subs_only</option><option>never</option></select></label>
+        <label class="field"><span class="lab">语言成本</span><select id="newsrc-langcost" class="select">
+          <option value="">自动判断</option><option value="low">low 低</option><option value="medium">medium 中</option><option value="high">high 高</option></select></label>
+        <label class="field"><span class="lab">清晰度下限</span><input id="newsrc-minh" type="number" min="0" step="1" class="input" placeholder="如 720"></label>
         <button class="btn primary" onclick="srcAdd(this)">${ic("plus")}添加</button>
       </div>
       <div class="g2" id="rssFilterBox" style="grid-template-columns:1fr 1fr 120px 120px;margin-top:10px">
@@ -1184,7 +1187,8 @@ async function renderSources() {
         : h ? `<span class="badge ok">正常</span>` : `<span class="badge">未轮询</span>`;
       return `<tr class="${s.enabled ? "" : "off"}">
         <td><label class="switch"><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="srcToggle('${esc(s.name)}',this.checked)"><i></i></label></td>
-        <td style="font-weight:600">${esc(s.name)}</td>
+        <td style="font-weight:600">${esc(s.name)}
+          ${s.language_cost || s.min_height ? `<div class="faint" style="font-size:11px">${s.language_cost ? `语言成本 ${esc(s.language_cost)}` : ""}${s.language_cost && s.min_height ? " · " : ""}${s.min_height ? `≥${s.min_height}p` : ""}</div>` : ""}</td>
         <td><span class="badge" style="${esc(lineBadge(s.line))}">${esc(`${lineIcon(s.line)} ${lineName(s.line)}`.trim())}</span></td>
         <td>${esc(s.kind || "channel")}</td>
         <td style="max-width:320px"><div class="truncate faint" title="${esc(s.url || "")}">${esc(s.url || "")}</div>
@@ -1221,9 +1225,10 @@ async function srcAdd(btn) {
   await act(btn, async () => {
     await api("/api/sources", "POST", {name: g("newsrc-name"), url: g("newsrc-url"), kind: g("newsrc-kind"), line: g("newsrc-line"),
       limit: g("newsrc-limit"), tid: g("newsrc-tid"), subtitle: g("newsrc-sub"),
+      language_cost: g("newsrc-langcost"), min_height: g("newsrc-minh"),
       keyword_include: g("newsrc-inc"), keyword_blacklist: g("newsrc-exc"),
       min_duration: g("newsrc-mind"), max_duration: g("newsrc-maxd")});
-    for (const id of ["newsrc-name", "newsrc-url", "newsrc-limit", "newsrc-tid"]) $(id).value = "";
+    for (const id of ["newsrc-name", "newsrc-url", "newsrc-limit", "newsrc-tid", "newsrc-minh"]) $(id).value = "";
     toast("已添加, 下一轮轮询生效", "ok"); renderSources();
   });
 }
@@ -1396,10 +1401,13 @@ const SGROUPS = [
   ["settings.delete_after_publish", "发布后删文件", "bool", "勾选平台全部成功才删"],
   ["settings.precheck_threshold", "撞稿阈值", "float", "默认 0.72, 命中即拦截"],
   ["settings.precheck_autoskip", "自动跳过阈值", "float", "默认 0.85, 命中即跳过 + 清理"],
-  ["settings.select_w_popularity", "挑选·播放量权重", "float", "默认 0.6; 下载打分=播放量×此 + 时长×下项"],
+  ["settings.select_w_popularity", "挑选·播放量权重", "float", "默认 0.45; 下载打分还叠加时长与观众适配"],
+  ["settings.select_w_audience", "挑选·观众适配权重", "float", "默认 0.3; 奖励集锦/过程/现场, 惩罚分析/访谈/纪录片等高语言成本内容"],
+  ["settings.commentary_filter_lines", "解说向硬过滤内容线", "csv", "命中的线按标题硬过滤解说/分析/访谈/纪录片; 填 * 表示全部内容线"],
+  ["settings.commentary_keywords", "解说向关键词", "lines", "可空=内置默认; 自定义后整表替换, 英文小写或中文, re: 前缀支持正则; 每行一个(正则可含逗号)"],
   ["settings.ready_stale_days", "ready老化天数", "int", "加工完毕超N天未发布自动跳过+清文件, 默认12, 0=关闭"],
   ["settings.ready_stale_by_line", "ready老化按线收紧", "dict", 'JSON: 线名→天数, 时效线收紧。例 {"sports":6,"esports":6}'],
-  ["settings.select_w_duration", "挑选·时长权重", "float", "默认 0.4; 4-35分钟甜区, 超长软惩罚"],
+  ["settings.select_w_duration", "挑选·时长权重", "float", "默认 0.25; 4-35分钟甜区, 超长软惩罚"],
   ["settings.publish_slots", "定时档位", "csv", "逗号分隔, 如 12:00,18:00,21:00"],
   ["settings.publish_slot_gap_h", "定时间隔下限 (小时)", "int", "默认 4"],
   ["settings.stale_days", "积压老化天数", "int", "默认 14, 超时自动跳过"],
@@ -1485,6 +1493,13 @@ const NOTIFY_KEYS = [
 ];
 const EMAIL_KEYS = [["host", "SMTP 主机", "smtp.qq.com"], ["port", "端口", "465"], ["user", "账号", ""], ["pass", "授权码", ""], ["from", "发件人", ""], ["to", "收件人", "多个用逗号分隔"]];
 function _cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v; }
+function _listVal(key, v, sep) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string") return v.split(sep || /[\n,，]/).map(x => x.trim()).filter(Boolean);
+  // runtime 缺省即全局过滤; 设置页必须显式回显, 否则保存无关设置会把缺省静默写成 []
+  if (v == null && key === "settings.commentary_filter_lines") return ["*"];
+  return [];
+}
 function _fieldId(key) { return "cfg-" + key; }
 function settingField(key, label, type, hint) {
   const id = _fieldId(key), v = _cfgVal(key), H = hint ? `<span class="hint">${esc(hint)}</span>` : "";
@@ -1525,10 +1540,10 @@ function settingField(key, label, type, hint) {
         <span class="faint" style="font-size:11.5px">先保存再测试; 测的是已保存的配置</span></div></div>`;
   }
   if (type === "lines")
-    return wrap(`<textarea id="${id}" rows="5" class="textarea" placeholder="每行一个">${esc((v || []).join("\n"))}</textarea>`);
+    return wrap(`<textarea id="${id}" rows="5" class="textarea" placeholder="每行一个">${esc(_listVal(key, v, /[\n]/).join("\n"))}</textarea>`);
   if (type === "int" || type === "float")
     return wrap(`<input type="number" id="${id}" min="0" step="${type === "float" ? "any" : "1"}" class="input" value="${esc(v ?? "")}">`);
-  return wrap(`<input type="text" id="${id}" class="input" autocomplete="off" value="${esc(String(type === "csv" ? (v || []).join(",") : (v ?? "")))}">`);
+  return wrap(`<input type="text" id="${id}" class="input" autocomplete="off" value="${esc(String(type === "csv" ? _listVal(key, v).join(",") : (v ?? "")))}">`);
 }
 async function renderSettingsView() {
   $("view").innerHTML = `<div class="page"><div class="empty">加载中…</div></div>`;

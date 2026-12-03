@@ -829,3 +829,31 @@ def test_publish_all_quality_order(app_client, monkeypatch):
     webapp._publish_all_job(schedule=False)
     assert order[0] == hi, f"爆款应第一个发, 实际顺序 {order}"
     assert order[-1] == lo, "低质超长应最后"
+
+
+def test_source_language_cost_roundtrip(app_client, monkeypatch, tmp_path):
+    """源级 language_cost 是人工先验: UI/API 添加后必须持久保存并回显。"""
+    c, _ = app_client
+    import web.app as webapp
+    from pipeline import config as C
+    monkeypatch.setattr(C, "OVERRIDES", tmp_path / "ov.json")
+    monkeypatch.setitem(webapp.cfg, "sources", [])
+    bad = c.post("/api/sources", json={"name": "badcost", "kind": "channel", "line": "sports",
+                                       "url": "https://www.youtube.com/@x/videos",
+                                       "language_cost": "zero"})
+    assert bad.status_code == 400
+    ok = c.post("/api/sources", json={"name": "costtest", "kind": "channel", "line": "sports",
+                                      "url": "https://www.youtube.com/@x/videos",
+                                      "language_cost": "low"})
+    assert ok.status_code == 200, ok.text
+    rows = c.get("/api/sources").json()["sources"]
+    assert next(x for x in rows if x["name"] == "costtest")["language_cost"] == "low"
+    assert webapp.cfg["sources"][0]["language_cost"] == "low"
+
+
+def test_commentary_keyword_regex_validated_at_settings_boundary(app_client):
+    c, _ = app_client
+    bad = c.put("/api/settings", json={"settings": {"commentary_keywords": ["re:["]}})
+    assert bad.status_code == 400
+    ok = c.put("/api/settings", json={"settings": {"commentary_keywords": ["re:^why\\b", "访谈"]}})
+    assert ok.status_code == 200, ok.text
