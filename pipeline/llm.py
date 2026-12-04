@@ -29,8 +29,27 @@ def llm_cfg(cfg: dict) -> dict:
     return cfg.get("llm", {})
 
 
+TASKS = ("translate", "search")    # 可单独接模型的任务; 未配 profile 的任务走全局 llm
+
+
+def for_task(cfg: dict, task: str) -> dict:
+    """按任务取模型: llm.profiles.<task> 的非空字段盖在全局 llm 上, 返回可直接传给
+    gen_json/is_enabled 的 cfg 视图。例: 翻译走便宜的大上下文模型, 搜索归一走另一个。"""
+    prof = (llm_cfg(cfg).get("profiles") or {}).get(task)
+    if not isinstance(prof, dict):
+        return cfg
+    over = {k: v for k, v in prof.items() if v not in ("", None)}
+    return {**cfg, "llm": {**llm_cfg(cfg), **over}} if over else cfg
+
+
 def backend(cfg: dict) -> str:
     return llm_cfg(cfg).get("backend", "kscc")
+
+
+def _api_key(cfg: dict) -> str:
+    """api 后端密钥: 直接填的 api_key 优先(设置页接模型用), 否则读 api_key_env 指的环境变量。"""
+    lc = llm_cfg(cfg)
+    return str(lc.get("api_key") or "") or os.environ.get(lc.get("api_key_env", "LLM_API_KEY"), "")
 
 
 def is_enabled(cfg: dict) -> bool:
@@ -38,7 +57,7 @@ def is_enabled(cfg: dict) -> bool:
         return False
     if backend(cfg) == "kscc":
         return shutil.which("kscc") is not None
-    return bool(os.environ.get(llm_cfg(cfg).get("api_key_env", "LLM_API_KEY")))
+    return bool(_api_key(cfg))
 
 
 def gen_json(cfg: dict, system: str, user: str,
@@ -87,7 +106,7 @@ def _kscc_gen_json(cfg: dict, system: str, user: str,
 
 def _api_gen_json(cfg: dict, system: str, user: str, timeout: int | None = None) -> dict | None:
     lc = llm_cfg(cfg)
-    key = os.environ.get(lc.get("api_key_env", "LLM_API_KEY"), "")
+    key = _api_key(cfg)
     if not key:
         return None
     base = lc.get("base_url", "https://api.deepseek.com/v1").rstrip("/")

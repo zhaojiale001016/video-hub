@@ -558,7 +558,9 @@ def cover_policy(cfg: dict, line: str | None) -> str:
              封面面板上传——发布时没封面会被拦下而不是悄悄抽一帧顶上。"""
     pol = (C.get_setting(cfg, "cover_line_policy") or {})
     v = pol.get(line or "") if isinstance(pol, dict) else None
-    return v if v in COVER_POLICIES else "auto"
+    if v in COVER_POLICIES:
+        return v
+    return "plain" if line == "series" else "auto"   # 片库分集: 抽帧即可, 不花 LLM 压钩子字
 
 
 def build_covers(video_path: str, item: dict, cfg: dict, item_dir: Path,
@@ -779,7 +781,9 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                 db.update(item["id"], status="downloaded")
             # 中文字幕(可选): 翻译/转写+烧录，可能替换 file_path
             from . import subtitle
-            sub_fields = subtitle.ensure_zh_subtitle(db.get(item["id"]), cfg)
+            from . import series as _series
+            sub_fields = subtitle.ensure_zh_subtitle(
+                _series.with_context(db.get(item["id"]), db), cfg)
             if sub_fields:
                 db.update(item["id"], **sub_fields)
             # TTS 配音(可选): 字幕/解说稿→配音轨混入, 替换 file_path
@@ -796,7 +800,9 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             from . import progress as prog
             prog.set_stage(item["id"], "生成标题中")
             cur = db.get(item["id"])            # 重取: 字幕步骤可能改了file_path/subtitle_path
-            meta = _keep_own_meta(cur, gen(cur, cfg, db))
+            # 片库分集: 固定「剧名 SxxEyy」, 不让 LLM 改写成投稿标题
+            meta = _series.meta(cur, db) if _series.is_series(cur) \
+                else _keep_own_meta(cur, gen(cur, cfg, db))
             db.set_meta(item["id"], meta["title"], meta["desc"], meta["tags"], meta["tid"])
             from . import assets
             assets.refresh_item_asset(db, cfg, item["id"])
@@ -1008,7 +1014,8 @@ def _adopt_cover(src: Path, item_dir: Path) -> str:
 def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
                       title: str = "", source_name: str = "本地导入",
                       cover: str = "", desc: str = "", tags: list | None = None,
-                      subtitle: str = "", dub: str = "", move: bool = False) -> dict:
+                      subtitle: str = "", dub: str = "", move: bool = False,
+                      trim: bool = True) -> dict:
     """把本地视频文件收进流水线: 复制进 download_dir/<id>/ 约定布局 + 封面。
     封面: cover 显式指定 → 否则视频同目录同名图片 → 都没有按内容线策略
     (auto/plain 抽帧, manual 留空)。自带封面原样使用不压字。
@@ -1068,7 +1075,8 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
              "title": title[:80], "description": desc or "",
              "tags": json.dumps(tags, ensure_ascii=False), "sub_policy": subtitle or "",
              "dub_policy": dub or ""}
-    if C.get_setting(cfg, "trim_black_intro", True) is not False:
+    # trim=False: 片库分集不剪片头——剪了时间轴就和外挂/内嵌字幕对不上
+    if trim and C.get_setting(cfg, "trim_black_intro", True) is not False:
         trim_leading_black(str(dst))            # 片头纯黑→平台首帧兜底全黑, 先剪掉
     it = {"orig_title": title or p.stem, "line": line or "local"}
     src_cover = ""

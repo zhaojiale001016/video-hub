@@ -59,6 +59,23 @@ _PORTRAIT_THUMB = {"kuaishou", "xiaohongshu"}  # 竖版信息流: 有 3:4 竖封
 _NO_SCHEDULE = {"weibo", "instagram", "hupu",
                 "baijiahao", "alipay"}   # 不支持 --schedule
 LOGIN_CMD = {"kuaishou": "ks", "tencent": "sph"}   # 便捷别名; 通用命令 login-extra <platform>
+# 「仅自己可见」能力: 只登记 sau 上传器真有可见性开关的平台(youtube --visibility)。
+# 不在表里的平台遇到私密稿直接拒投该腿——宁可不发, 不能把私密稿公开发出去。
+# 加平台: 先在 vendor/sau 上传器里实现并实测私密选项, 再登记到这里。
+PRIVATE_OK = {"youtube": ["--visibility", "private"]}
+# 合集/播放列表参数(片库按剧归集): 国内平台要求合集已在创作中心建好
+_COLLECTION_ARG = {"youtube": "--playlist", "douyin": "--collection",
+                   "kuaishou": "--collection", "tencent": "--collection",
+                   "weibo": "--collection"}
+
+
+def is_private(item: dict) -> bool:
+    """片库分集恒为仅自己可见(不看 visibility 字段, 防被改成公开); 其余条目看 visibility。"""
+    return bool(item.get("series_id")) or item.get("visibility") == "private"
+
+
+def supports_private(platform: str) -> bool:
+    return platform == "bilibili" or platform in PRIVATE_OK
 
 # 各平台创作者中心直达链接(平台中枢面板用; 创作平台均禁 iframe 只能新开页)
 # home=创作中心 manage=作品管理 publish=发布页
@@ -252,6 +269,10 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
     lim = _LIMITS.get(platform, _DEFAULT_LIMIT)
     name = PLATFORMS.get(platform, platform)
     iid = item.get("id") or 0
+    private = is_private(item)
+    if private and platform not in PRIVATE_OK:
+        return {"platform": platform, "name": name, "ok": False,
+                "msg": "该平台上传器不支持「仅自己可见」, 已拒投(未发出)"}
     from . import pmeta
     pv = pmeta.variant(item, platform)
     title = (pv.get("title") or "")[:lim["title"]]
@@ -268,6 +289,10 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         cmd += ["--headed"]
     if platform not in _NO_TAGS:
         cmd += ["--tags", ",".join(tags[:lim["tags"]])]
+    if private:
+        cmd += PRIVATE_OK[platform]
+    if item.get("_collection") and platform in _COLLECTION_ARG:
+        cmd += [_COLLECTION_ARG[platform], str(item["_collection"])]
     # 自主声明(仅抖音 sau 命令支持): extra_platforms.douyin.declaration="内容由AI生成"
     # 显式才标, 默认不标——误标会误导平台且损害真实视频分发;
     # 配到其他平台会 rc=2 恒败, 故做能力白名单

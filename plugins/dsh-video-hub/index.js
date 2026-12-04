@@ -2,7 +2,7 @@
  * dsh-video-hub — video-hub 视频搬运中台的 DeepSeek Harness 插件
  *
  * 把本机 video-hub 管理台(默认 http://127.0.0.1:8600)的能力注册为
- * dsh LLM 工具: 队列/发布/补投/编辑/加源/平台登录/验证码/任务进度, 共 23 个 hub_*。
+ * dsh LLM 工具: 队列/发布/补投/编辑/加源/平台登录/验证码/私人片库/任务进度, 共 29 个 hub_*。
  * 前置: video-hub 服务在跑 (cli.py serve / launchd / systemd 常驻)。
  * 配置: 本包 cordis.patch.yml 里 config.api, 或环境变量 VIDEOHUB_API。
  */
@@ -226,6 +226,78 @@ const TOOLS = [
       subtitle: S('字幕策略'),
     }, ['name', 'url', 'line']),
     execute: (a) => call('POST', '/api/sources', { body: a }),
+  },
+  {
+    name: 'hub_series',
+    description: '私人片库。不带 series_id: 列出全部剧集(分集数/就绪/已上传)+各平台是否支持「仅自己可见」+熟肉链路体检; 带 series_id: 该剧详情与分集列表(状态/集号/逐平台投递与私密回读结果)',
+    parameters: params({ series_id: I('剧集 id(可选)') }),
+    execute: async (a) => a.series_id
+      ? call('GET', `/api/series/${a.series_id}`)
+      : { ...(await call('GET', '/api/series')), caps: await call('GET', '/api/series/caps') },
+  },
+  {
+    name: 'hub_series_add',
+    description: '新建一部剧。glossary=术语表(每行「原文 = 译名」, 翻译时强制遵循)。返回 id',
+    parameters: params({
+      title: S('显示片名'),
+      kind: S('tv / movie / show, 默认 tv'),
+      orig_title: S('原名/英文名, 搜资源用'),
+      glossary: S('术语表'),
+      tid: I('B站分区号'),
+    }, ['title']),
+    execute: (a) => call('POST', '/api/series', {
+      body: { title: a.title, kind: a.kind || 'tv', orig_title: a.orig_title || '', glossary: a.glossary || '', tid: a.tid || 0 } }),
+  },
+  {
+    name: 'hub_series_import',
+    description: '把本机视频收为某剧分集。path 是文件=单集(集号缺省从文件名识别 S01E03/第3集); 是目录=整季。同名外挂字幕自动带上。process=true 接着配字幕烧录→ready, 返回 job_id',
+    parameters: params({
+      series_id: I('剧集 id'),
+      path: S('本机视频文件或整季目录的绝对路径'),
+      subtitle: S('空=现成字幕优先否则转写 / always / subs_only / never'),
+      season: I('季号(可选)'),
+      episode: I('集号(可选)'),
+      process: B('是否立即处理, 默认 true'),
+    }, ['series_id', 'path']),
+    execute: (a) => call('POST', `/api/series/${a.series_id}/import`, {
+      body: { path: a.path, subtitle: a.subtitle || '', season: a.season || 0, episode: a.episode || 0, process: a.process !== false },
+      timeout: 120000 }),
+  },
+  {
+    name: 'hub_series_publish',
+    description: '上传片库分集, 一律「仅自己可见」。只能选支持私密的平台(见 hub_series 的 caps); item_ids 缺省=全部就绪+上次上传失败的分集。B站上传后会回读确认私密。返回 job_id',
+    parameters: params({
+      series_id: I('剧集 id'),
+      platforms: S('平台, 逗号分隔, 默认 bilibili'),
+      item_ids: S('只传这些分集 id, 逗号分隔(可选)'),
+    }, ['series_id']),
+    execute: (a) => {
+      const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean)
+      const body = { platforms: list(a.platforms).length ? list(a.platforms) : ['bilibili'] }
+      const ids = list(a.item_ids).map(Number).filter(Boolean)
+      if (ids.length) body.ids = ids
+      return call('POST', `/api/series/${a.series_id}/publish`, { body, timeout: 15000 })
+    },
+  },
+  {
+    name: 'hub_find',
+    description: '按片名在用户自己接入的搜索源(设置→片库搜索)里找资源, 返回按做种/画质/命中度排序的候选。没配搜索源会报错',
+    parameters: params({ q: S('片名'), expand: B('先用 LLM 把片名扩成原名/英文名, 默认 true') }, ['q']),
+    execute: (a) => call('POST', '/api/finder/search', { body: { q: a.q, expand: a.expand !== false }, timeout: 180000 }),
+  },
+  {
+    name: 'hub_fetch',
+    description: '下载一个资源链接并收为某剧分集(magnet/种子走 aria2, 其余走 yt-dlp); 下完接着配字幕烧录。url 通常取自 hub_find 的候选。返回 job_id',
+    parameters: params({
+      series_id: I('剧集 id'),
+      url: S('magnet 或 http(s) 链接'),
+      kind: S('magnet / torrent / page, 可空自动判断'),
+      title: S('候选标题(可选)'),
+      process: B('下完是否立即处理, 默认 true'),
+    }, ['series_id', 'url']),
+    execute: (a) => call('POST', '/api/finder/fetch', {
+      body: { series_id: a.series_id, process: a.process !== false, candidates: [{ url: a.url, kind: a.kind || '', title: a.title || '' }] },
+      timeout: 15000 }),
   },
   {
     name: 'hub_jobs',

@@ -79,6 +79,36 @@ def _has_cjk(text: str) -> bool:
     return bool(re.search(r"[一-鿿]", text))
 
 
+_KANA_RE = re.compile(r"[぀-ヿ]")
+
+
+def _is_zh(text: str) -> bool:
+    """字幕文本是不是(含)中文。只看有没有汉字会把日语(汉字+假名)当成中文而跳过翻译——
+    按行判: 有汉字且不含假名的行占到三成才算中文(纯中文/中英双语/中日双语都过, 纯日语不过)。"""
+    lines = [l for l in text.splitlines()
+             if l.strip() and "-->" not in l and not l.strip().isdigit()]
+    if not lines:
+        return False
+    zh = sum(1 for l in lines if _has_cjk(l) and not _KANA_RE.search(l))
+    return zh / len(lines) >= 0.3
+
+
+def _audio_args(video_path: str) -> list[str]:
+    """烧录输出(mp4)的音轨参数。常规片源(单条 aac/mp3)原样拷贝;
+    影视片源常见 DTS/TrueHD/FLAC 或多音轨——这些塞进 mp4 要么封装失败要么播不出声,
+    只留第一条音轨并转成 AAC 立体声。"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-select_streams", "a", "-show_entries",
+                            "stream=codec_name", "-of", "csv=p=0", video_path],
+                           capture_output=True, text=True, timeout=60)
+        codecs = [c.strip().strip(",") for c in r.stdout.splitlines() if c.strip()]
+    except Exception:
+        codecs = []
+    if not codecs or (len(codecs) == 1 and codecs[0] in ("aac", "mp3")):
+        return ["-map", "0:a?", "-c:a", "copy"]
+    return ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+
+
 def _ts(sec: float) -> str:
     ms = int(sec * 1000)
     h, ms = divmod(ms, 3600000)
@@ -188,10 +218,26 @@ _TRANS_SYSTEM = (
     "输入JSON: {\"lines\":[原文...]}；输出同结构JSON: {\"lines\":[译文...]}，lines数量必须和输入完全一致。")
 
 
-def _translate_lines(texts: list[str], cfg: dict, depth: int = 0) -> list[str]:
+def _trans_system(ctx: dict | None) -> str:
+    """ctx(片库分集才有): 术语表保证人名/称谓全剧一致, 上文译文让跨批的对话接得上。"""
+    if not ctx:
+        return _TRANS_SYSTEM
+    out = _TRANS_SYSTEM
+    if ctx.get("title"):
+        out += f"\n这是影视剧《{ctx['title']}》的对白, 按人物口吻翻译。"
+    if ctx.get("glossary"):
+        out += f"\n术语表(人名/地名/称谓必须按此译, 不得另起译名):\n{ctx['glossary'][:2000]}"
+    if ctx.get("prev"):
+        out += "\n上文译文(仅供衔接语气与指代, 不要输出):\n" + "\n".join(ctx["prev"])
+    return out
+
+
+def _translate_lines(texts: list[str], cfg: dict, depth: int = 0,
+                     ctx: dict | None = None) -> list[str]:
     """译一批字幕行；行数不符时重试一次，再不符二分递归，单行兜底原文。"""
+    tcfg = llm.for_task(cfg, "translate")
     for _ in range(2):
-        data = llm.gen_json(cfg, _TRANS_SYSTEM, json.dumps(
+        data = llm.gen_json(tcfg, _trans_system(ctx), json.dumps(
             {"lines": texts}, ensure_ascii=False), schema=LINES_SCHEMA)
         lines = (data or {}).get("lines") or []
         if len(lines) == len(texts):
@@ -199,11 +245,41 @@ def _translate_lines(texts: list[str], cfg: dict, depth: int = 0) -> list[str]:
     if len(texts) == 1 or depth >= 4:
         return texts                                    # 兜底保留原文
     mid = len(texts) // 2
-    return (_translate_lines(texts[:mid], cfg, depth + 1)
-            + _translate_lines(texts[mid:], cfg, depth + 1))
+    return (_translate_lines(texts[:mid], cfg, depth + 1, ctx)
+            + _translate_lines(texts[mid:], cfg, depth + 1, ctx))
 
 
-def _translate_srt(src_path: str, dst_path: str, cfg: dict, item_id: int = 0) -> bool:
+_TEXT_SUB_CODECS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
+_ZH_LANGS = {"chi", "zho", "zh", "cmn", "chs", "cht"}
+
+
+def extract_embedded(video_path: str) -> str | None:
+    """抽视频内嵌的文本字幕轨成 srt(中文轨优先, 否则第一条): 现成字幕比转写准得多。
+    图形字幕(PGS/VobSub)抽不成文本, 跳过交给转写。"""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-select_streams", "s", "-show_entries",
+             "stream=index,codec_name:stream_tags=language,title", "-of", "json", video_path],
+            capture_output=True, text=True, timeout=60)
+        streams = [s for s in (json.loads(r.stdout or "{}").get("streams") or [])
+                   if s.get("codec_name") in _TEXT_SUB_CODECS]
+    except Exception:
+        return None
+    if not streams:
+        return None
+    def _zh(s):
+        t = s.get("tags") or {}
+        return (t.get("language") or "").lower() in _ZH_LANGS \
+            or any(k in (t.get("title") or "") for k in ("中", "简", "繁", "Chinese", "CHS", "CHT"))
+    pick = next((s for s in streams if _zh(s)), streams[0])
+    out = str(Path(video_path).with_name("video.emb.srt"))
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", video_path,
+                    "-map", f"0:{pick['index']}", out], capture_output=True, timeout=600)
+    return out if Path(out).is_file() and Path(out).stat().st_size else None
+
+
+def _translate_srt(src_path: str, dst_path: str, cfg: dict, item_id: int = 0,
+                   ctx: dict | None = None) -> bool:
     from . import progress
     if src_path.endswith(".vtt"):           # vtt 时间戳格式不同，先转 srt
         conv = str(Path(src_path).with_suffix(".conv.srt"))
@@ -216,7 +292,9 @@ def _translate_srt(src_path: str, dst_path: str, cfg: dict, item_id: int = 0) ->
     zh_lines: list[str] = []
     batch = 20
     for i in range(0, len(blocks), batch):
-        zh_lines += _translate_lines([b[2] for b in blocks[i:i + batch]], cfg)
+        if ctx is not None:
+            ctx = {**ctx, "prev": zh_lines[-6:]}
+        zh_lines += _translate_lines([b[2] for b in blocks[i:i + batch]], cfg, ctx=ctx)
         if item_id:
             progress.set_stage(item_id, "翻译中",
                                min((i + batch) / len(blocks), 0.99),
@@ -545,7 +623,7 @@ def _run_ffmpeg_progress(cmd: list[str], total_sec: float, item_id: int,
 
 
 def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
-                  out_name: str = "video_sub.mp4") -> str | None:
+                  out_name: str = "video_sub.mp4", max_h: int = 0) -> str | None:
     """中文字幕烧进画面：Pillow 渲染 PNG → ffmpeg overlay(本机ffmpeg无libass)。
     单 overlay + concat 时间线: cue PNG 按显示时长写进 concat demuxer 清单,
     间隙填透明 blank——整条字幕轨只是一条稀疏图片流, 一次 overlay 完事。
@@ -567,6 +645,12 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
     # concat 时间线要求升序: 手工/转制出来的 srt 偶尔乱序, 排序兜底
     blocks.sort(key=lambda b: _ts_sec(b[0]))
     vw, vh = _video_size(video_path)
+    # max_h(片库用): 横屏 4K 片源烧录时顺手降到上限高度——反正要整片重编码,
+    # 4K 原样烧一集要一小时起且文件巨大; 字号/边距按降后的尺寸算
+    pre = "[0:v]"
+    if max_h and vh > max_h and vw >= vh:
+        vw, vh = int(round(vw * max_h / vh / 2) * 2), int(max_h)
+        pre = f"[0:v]scale={vw}:{vh}[vs];[vs]"
     # 字幕组惯例: 字高≈画面1/18, 距底≈7.5%高度, 粗描边; 1080p≈60px/margin≈81
     # 竖屏另受宽度钳制: 一行至少容15个全角字, 否则抖音竖屏(1080宽)会缩成每行9字没法读
     width_cap = round(vw * 0.92 / 15)
@@ -638,14 +722,16 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
             cl.append(f"file '{tmp}/{f}'\nduration {dur:.3f}")
         cl.append(f"file '{tmp}/blank.png'")   # concat 末条 duration 不生效, 补一条兜底
         (tmp / "cues.concat").write_text("\n".join(cl), encoding="utf-8")
+        aud = _audio_args(video_path)
         r = _run_ffmpeg_progress(
             ["ffmpeg", "-y", "-i", video_path,
              "-f", "concat", "-safe", "0", "-i", str(tmp / "cues.concat"),
              "-filter_complex",
-             f"[0:v][1:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:eof_action=repeat[v]",
-             "-map", "[v]", "-map", "0:a?",
+             f"{pre}[1:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:eof_action=repeat[v]",
+             "-map", "[v]", *aud[:2],
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-             "-c:a", "copy", out],
+             "-pix_fmt", "yuv420p",          # 10-bit 片源也压成 8-bit: High10 很多端解不了
+             *aud[2:], out],
             total_sec, item_id, 0, 1)
         if r.returncode != 0:
             log.warning("burn ffmpeg rc=%s: %s", r.returncode, r.stderr[-400:])
@@ -672,16 +758,25 @@ def _policy(item: dict, cfg: dict) -> str:
     return line_pol or "auto"
 
 
-def _zh_from_transcript(raw: str | None, zh_path: str, cfg: dict, iid: int = 0) -> str | None:
+def _trans_ctx(item: dict) -> dict | None:
+    """片库分集的翻译上下文(series.with_context 挂的 _glossary/_series_title); 其余条目 None。"""
+    if not item.get("series_id"):
+        return None
+    return {"title": item.get("_series_title") or "", "glossary": item.get("_glossary") or ""}
+
+
+def _zh_from_transcript(raw: str | None, zh_path: str, cfg: dict, iid: int = 0,
+                        ctx: dict | None = None) -> str | None:
     """转写稿 → 中文字幕路径。原片本就是中文(自己拍的原创/中文源)时转写稿直接当字幕,
     不再走一遍 LLM "翻译成中文"(白花钱还可能改掉原话); 外语才翻译成 video.zh.srt。"""
     if not raw:
         return None
-    if _has_cjk(Path(raw).read_text(encoding="utf-8", errors="ignore")[:5000]):
+    if _is_zh(Path(raw).read_text(encoding="utf-8", errors="ignore")[:5000]):
         return raw
     from . import progress
     progress.set_stage(iid, "翻译中")
-    return zh_path if _translate_srt(raw, zh_path, cfg, iid) else None
+    kw = {"ctx": ctx} if ctx is not None else {}
+    return zh_path if _translate_srt(raw, zh_path, cfg, iid, **kw) else None
 
 
 def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
@@ -701,13 +796,18 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
     out = {}
     existing = item.get("subtitle_path") or ""
     zh_path = str(Path(video).with_name("video.zh.srt"))
+    ctx = _trans_ctx(item)
+    ckw = {"ctx": ctx} if ctx is not None else {}
+    # 本地导入的片子(mkv 等)常自带字幕轨: 没有外挂字幕时先抽内嵌轨, 抽不到才转写
+    if not existing and item.get("platform") == "local" and Path(video).stem == "video":
+        existing = extract_embedded(video) or ""
 
-    if existing and _has_cjk(Path(existing).read_text(encoding="utf-8", errors="ignore")[:5000]):
+    if existing and _is_zh(Path(existing).read_text(encoding="utf-8", errors="ignore")[:5000]):
         out["subtitle_path"] = existing                     # 已是中文字幕
     elif existing:                                          # 有官方外语字幕→翻译
         try:
             progress.set_stage(iid, "翻译官方字幕中")
-            if _translate_srt(existing, zh_path, cfg, iid):
+            if _translate_srt(existing, zh_path, cfg, iid, **ckw):
                 out["subtitle_path"] = zh_path
         except Exception as e:
             log.warning("translate failed: %s", e)
@@ -715,7 +815,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
         try:
             progress.set_stage(iid, "转写中")
             raw = _reuse_or_transcribe(video, cfg, iid)
-            sp = _zh_from_transcript(raw, zh_path, cfg, iid)
+            sp = _zh_from_transcript(raw, zh_path, cfg, iid, **ckw)
             if sp:
                 out["subtitle_path"] = sp
         except Exception as e:
@@ -728,7 +828,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
             if chk["speech"]:
                 progress.set_stage(iid, "转写中")
                 raw = _reuse_or_transcribe(video, cfg, iid)
-                sp = _zh_from_transcript(raw, zh_path, cfg, iid)
+                sp = _zh_from_transcript(raw, zh_path, cfg, iid, **ckw)
                 if sp:
                     out["subtitle_path"] = sp
         except Exception as e:
@@ -749,7 +849,9 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
             and Path(video).stem not in ("video_sub", "video_dub")
             and not defer_for_commentary):
         progress.set_stage(iid, "烧录中", 0)
-        burned = burn_subtitle(video, out["subtitle_path"], cfg, iid)
+        bkw = {"max_h": int(C.get_setting(cfg, "max_height", 1080) or 1080)} \
+            if item.get("series_id") else {}
+        burned = burn_subtitle(video, out["subtitle_path"], cfg, iid, **bkw)
         if burned:
             out["file_path"] = burned
             try:  # 原件删掉省一倍空间(video_sub 就是发布文件, 重跑也不会重复烧)

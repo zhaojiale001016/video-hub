@@ -1,6 +1,6 @@
 # dsh-video-hub
 
-video-hub 多平台视频搬运中台的 **DeepSeek Harness 插件** — 把管理台全部能力注册成 23 个 `hub_*` LLM 工具，在 dsh 会话里直接让 agent 查队列、改标题、发布、补投、加源。
+video-hub 多平台视频搬运中台的 **DeepSeek Harness 插件** — 把管理台全部能力注册成 29 个 `hub_*` LLM 工具，在 dsh 会话里直接让 agent 查队列、改标题、发布、补投、加源。
 
 ## 前置
 

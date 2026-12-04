@@ -337,6 +337,8 @@ def get_platforms():
         row = {"name": name, "icon": meta.get("icon", "🌐"),
                "enabled": enabled, "logged_in": logged_in,
                "ok_count": ok, "fail_count": fail,
+               "private": multipub.supports_private(pid) and (
+                   pid != "bilibili" or uploader._bili_private_args(cfg) is not None),
                "links": {k: meta[k] for k in ("home", "manage", "publish")
                          if meta.get(k)}}
         row.update(extra or {})
@@ -799,7 +801,11 @@ def regen(item_id: int):
         raise HTTPException(400, "已发布稿件不可重新生成(会与线上稿件不同步)")
     if _item_busy(item_id):
         raise HTTPException(400, "该条目正在处理中，等任务结束再重新生成")
-    meta = metagen.gen_meta(item, cfg, db)
+    from pipeline import series as _series
+    if _series.is_series(item):     # 片库分集: 「重生成」= 按剧名+集号模板复位, 不让 LLM 改写
+        meta = _series.meta({**item, "title": "", "description": "", "tags": "[]"}, db)
+    else:
+        meta = metagen.gen_meta(item, cfg, db)
     db.set_meta(item_id, meta["title"], meta["desc"], meta["tags"], meta["tid"])
     return {"ok": True, **meta}
 
@@ -1114,6 +1120,258 @@ async def import_upload(request: Request, filename: str, line: str = "local",
     return {**r, "job_id": _process_imported(r["id"])}
 
 
+# ---------------- 私人片库 ----------------
+
+def _series_or_404(sid: int) -> dict:
+    s = db.get_series(sid)
+    if not s:
+        raise HTTPException(404, "剧集不存在")
+    return s
+
+
+def _series_fields(body: dict) -> dict:
+    from pipeline import series as _series
+    out = {}
+    for k, cap in (("title", 80), ("orig_title", 120), ("year", 9), ("collection", 60),
+                   ("note", 1000), ("glossary", 4000)):
+        if body.get(k) is not None:
+            out[k] = str(body[k]).strip()[:cap]
+    if body.get("kind") is not None:
+        if body["kind"] not in _series.KINDS:
+            raise HTTPException(400, f"kind 须为 {'/'.join(_series.KINDS)}")
+        out["kind"] = body["kind"]
+    if body.get("tid") is not None:
+        try:
+            out["tid"] = max(0, int(body["tid"]))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "tid 须为整数")
+    return out
+
+
+@app.get("/api/series")
+def series_list():
+    out = []
+    for s in db.list_series():
+        eps = db.series_items(s["id"])
+        cover = next((d["cover_path_url"] for e in eps
+                      if (d := _decorate(dict(e)))["cover_path_url"]), "")
+        out.append({**s, "ready": s["ready"] or 0, "published": s["published"] or 0,
+                    "cover_url": cover})
+    return {"series": out}
+
+
+@app.get("/api/series/caps")
+def series_caps():
+    """各发布平台是否支持「仅自己可见」——片库上传弹层按此禁选不支持的平台。"""
+    out = {"bilibili": {"name": "B站", "private": uploader._bili_private_args(cfg) is not None,
+                        "hint": "" if uploader._bili_private_args(cfg) is not None
+                        else "需升级 biliup(当前版本无 --is-only-self)"}}
+    for p in multipub.enabled_platforms(cfg):
+        ok = multipub.supports_private(p)
+        out[p] = {"name": multipub.PLATFORMS.get(p, p), "private": ok,
+                  "logged_in": multipub.logged_in(cfg, p),
+                  "hint": "" if ok else "上传器暂不支持仅自己可见"}
+    out["bilibili"]["logged_in"] = _login_ok()
+    from pipeline import llm as _llm
+    sc = cfg.get("subtitles") or {}
+    # 熟肉链路体检: 这三项任一不满足, 生肉就不会变熟肉——页面上要提前说清楚
+    env = {"subtitles": bool(sc.get("enabled")), "burn": sc.get("burn", True) is not False,
+           "llm": _llm.is_enabled(_llm.for_task(cfg, "translate"))}
+    return {"platforms": out, "env": env}
+
+
+@app.post("/api/series")
+def series_create(body: dict = Body(...)):
+    f = _series_fields(body)
+    if not f.get("title"):
+        raise HTTPException(400, "title 必填")
+    return {"ok": True, "id": db.insert_series(f.pop("title"), **f)}
+
+
+@app.get("/api/series/{sid}")
+def series_get(sid: int):
+    s = _series_or_404(sid)
+    return {"series": s, "episodes": [_decorate(e) for e in db.series_items(sid)]}
+
+
+@app.patch("/api/series/{sid}")
+def series_patch(sid: int, body: dict = Body(...)):
+    from pipeline import series as _series
+    old = _series_or_404(sid)
+    f = _series_fields(body)
+    if "title" in f and not f["title"]:
+        raise HTTPException(400, "title 不能为空")
+    db.update_series(sid, **f)
+    new = db.get_series(sid)
+    retitled = 0
+    if "tid" in f and (new.get("tid") or 0) != (old.get("tid") or 0):
+        for e in db.series_items(sid):          # 改分区: 未发布分集跟着改
+            if e["status"] != "published":
+                db.update(e["id"], tid=new["tid"])
+    if (new["title"], new["kind"]) != (old["title"], old["kind"]):
+        # 改剧名/类型: 仍是旧模板标题的未发布分集跟着改; 用户手改过的标题不动
+        for e in db.series_items(sid):
+            if e["status"] != "published" and e.get("title") == \
+                    _series.episode_title(old, e["season"] or 0, e["episode"] or 0):
+                db.update(e["id"], title=_series.episode_title(new, e["season"] or 0, e["episode"] or 0),
+                          source_name=new["title"])
+                retitled += 1
+    return {"ok": True, "retitled": retitled}
+
+
+@app.patch("/api/series/{sid}/episodes/{item_id}")
+def series_episode_patch(sid: int, item_id: int, body: dict = Body(...)):
+    """改某一集的季/集号(文件名识别错时用); 标题还是模板标题的话跟着重算。"""
+    from pipeline import series as _series
+    s = _series_or_404(sid)
+    e = db.get(item_id)
+    if not e or e.get("series_id") != sid:
+        raise HTTPException(404, "分集不存在")
+    try:
+        season, episode = int(body.get("season", e["season"]) or 0), int(body.get("episode", e["episode"]) or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "season/episode 须为整数")
+    if not (0 <= season <= 99 and 0 <= episode <= 9999):
+        raise HTTPException(400, "season 0~99, episode 0~9999")
+    fields = {"season": season, "episode": episode}
+    if e["status"] != "published" and e.get("title") == \
+            _series.episode_title(s, e["season"] or 0, e["episode"] or 0):
+        fields["title"] = _series.episode_title(s, season, episode)
+    db.update(item_id, **fields)
+    return {"ok": True, "title": fields.get("title") or e.get("title")}
+
+
+@app.delete("/api/series/{sid}")
+def series_delete(sid: int):
+    """删剧集分组; 分集条目与文件保留(解除归属后回到普通本地稿)。"""
+    _series_or_404(sid)
+    db.delete_series(sid)
+    return {"ok": True}
+
+
+def _series_process(sid: int, ids: list[int]) -> str | None:
+    ids = [i for i in ids if (it := db.get(i)) and it["status"] in ("new", "downloaded")]
+    if not ids:
+        return None
+    name = f"import:s{sid}"
+    return _run_or_409(name, lambda: downloader.process_new_items(
+        cfg, db, item_ids=ids, ignore_cap=True, progress=lambda m: _job_log(name, m)))
+
+
+@app.post("/api/series/{sid}/import")
+def series_import(sid: int, body: dict = Body(...)):
+    """把本机视频收为分集。path 是文件→单集(season/episode 可显式给); 是目录→整季按文件名解析。
+    同名外挂字幕自动带上; process=true 时接着跑 字幕(内嵌/外挂优先→转写→翻译)+烧录。"""
+    from pipeline import series as _series
+    _series_or_404(sid)
+    path = str(body.get("path") or "").strip()
+    if not path:
+        raise HTTPException(400, "path 必填(本机视频文件或整季目录的绝对路径)")
+    pol = str(body.get("subtitle") or "").strip()
+    try:
+        if Path(path).expanduser().is_dir():
+            res = _series.scan_dir(db, cfg, sid, path, sub_policy=pol)
+        else:
+            res = [{"file": Path(path).name, **_series.add_file(
+                db, cfg, sid, path, season=int(body.get("season") or 0),
+                episode=int(body.get("episode") or 0),
+                subtitle_file=str(body.get("subtitle_file") or "").strip(), sub_policy=pol)}]
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    ok = [r["id"] for r in res if r.get("ok")]
+    if not ok:
+        raise HTTPException(400, "; ".join(f"{r['file']}: {r.get('error')}" for r in res)[:400] or "目录里没有视频文件")
+    jid = _series_process(sid, ok) if body.get("process", True) else None
+    return {"ok": True, "imported": len(ok), "results": res, "job_id": jid}
+
+
+@app.post("/api/series/{sid}/process")
+def series_process(sid: int):
+    """处理该剧全部未处理分集(字幕+烧录→ready)。"""
+    _series_or_404(sid)
+    jid = _series_process(sid, [e["id"] for e in db.series_items(sid)])
+    if not jid:
+        raise HTTPException(400, "没有待处理的分集")
+    return {"job_id": jid}
+
+
+@app.post("/api/series/{sid}/publish")
+def series_publish(sid: int, body: dict = Body(...)):
+    """手动上传分集(一律仅自己可见)。platforms 必填且只能选支持私密的平台;
+    ids 缺省=全部 ready 分集。逐集串行投递, 每集每腿结果照常逐腿落盘。"""
+    _series_or_404(sid)
+    plats = body.get("platforms")
+    if not isinstance(plats, list) or not plats:
+        raise HTTPException(400, "platforms 必填")
+    caps = series_caps()["platforms"]
+    bad = [p for p in plats if not (caps.get(p) or {}).get("private")]
+    if bad:
+        raise HTTPException(400, f"这些平台不支持仅自己可见或未启用: {', '.join(map(str, bad))}")
+    eps = {e["id"]: e for e in db.series_items(sid)}
+    # 缺省范围: 就绪的 + 上次上传失败的(有投递记账=处理早已完成, 只是没传上去)
+    ids = body.get("ids") or [i for i, e in eps.items() if e["status"] == "ready"
+                              or (e["status"] == "failed" and e.get("extra_pub") and e.get("file_path"))]
+    ids = [i for i in ids if i in eps and eps[i]["status"] in ("ready", "failed", "published")]
+    if not ids:
+        raise HTTPException(400, "没有可上传的分集(需先处理到 ready)")
+    name = f"publish:s{sid}"
+
+    def job():
+        out = []
+        for i in ids:
+            if eps[i]["status"] != "published":      # 已发布的只补投, 不改它的平台勾选
+                db.update(i, pub_platforms=json.dumps(plats))
+            _job_log(name, f"上传 #{i} {(eps[i].get('title') or '')[:40]}")
+            try:
+                uploader.publish(i, cfg, db)
+                out.append({"id": i, "ok": True})
+            except Exception as e:
+                _job_log(name, f"#{i} 失败: {str(e)[:120]}")
+                out.append({"id": i, "ok": False, "error": str(e)[:200]})
+        return out
+    return {"job_id": _run_or_409(name, job), "count": len(ids)}
+
+
+@app.post("/api/finder/search")
+def finder_search(body: dict = Body(...)):
+    """按片名搜各搜索源, 返回按做种/画质/命中度排序的候选。"""
+    from pipeline import finder
+    try:
+        return finder.search(cfg, str(body.get("q") or ""), expand=body.get("expand", True) is not False)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/finder/fetch")
+def finder_fetch(body: dict = Body(...)):
+    """下载选中的候选并收为该剧分集; process=true 时下完接着处理。"""
+    from pipeline import finder
+    sid = int(body.get("series_id") or 0)
+    _series_or_404(sid)
+    cands = [c for c in (body.get("candidates") or []) if isinstance(c, dict) and c.get("url")][:50]
+    if not cands:
+        raise HTTPException(400, "candidates 必填")
+    name = f"fetch:s{sid}"
+
+    def job():
+        out, ok = [], []
+        for n, c in enumerate(cands, 1):
+            _job_log(name, f"[{n}/{len(cands)}] {str(c.get('title') or c['url'])[:60]}")
+            try:
+                res = finder.fetch(cfg, db, sid, c, progress=lambda m: _job_log(name, m))
+                out += res
+                ok += [r["id"] for r in res if r.get("ok")]
+            except Exception as e:
+                _job_log(name, f"失败: {str(e)[:160]}")
+                out.append({"file": str(c.get("title") or "")[:80], "ok": False, "error": str(e)[:300]})
+        if ok and body.get("process", True):
+            _job_log(name, f"下载完成, 开始处理 {len(ok)} 集")
+            downloader.process_new_items(cfg, db, item_ids=ok, ignore_cap=True,
+                                         progress=lambda m: _job_log(name, m))
+        return out
+    return {"job_id": _run_or_409(name, job)}
+
+
 def _next_slot_ts(used: set) -> int | None:
     """下一个 ≥4小时后 的定时档位(今明两天内的 publish_slots)。
     档位容量=1条: 已占用(本次分配或库里已有dtime)的跳过。"""
@@ -1162,7 +1420,8 @@ def _publish_all_job(schedule: bool):
     limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
     used_slots: set = set()
     results = []
-    ready = db.list_items(status="ready", limit=10 ** 6)
+    # 片库分集只手动上传(仅自己可见), 不进批量自动发布
+    ready = [it for it in db.list_items(status="ready", limit=10 ** 6) if not it.get("series_id")]
     # 复用下载打分+跨线轮转: 发布名额给质量最高的稿而非仅最新的,
     # ready积压深时每天3个名额始终投当前最优, 时效线也不会被单线吃满
     ready = downloader._interleave_by_line(
@@ -1494,6 +1753,7 @@ SETTINGS_SCHEMA = {
         "idle_window": str, "ready_stale_days": int,
            "ready_stale_by_line": dict,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
         "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
+        "series_keep_files": bool,          # 片库分集上传后保留本地文件(默认 true, 不受 delete_after_publish 影响)
         "notify": dict,                     # 多渠道推送 {bark,ntfy,telegram_*,dingtalk,xizhi,pushplus,email}
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
@@ -1511,16 +1771,39 @@ SETTINGS_SCHEMA = {
         "burn": bool, "font_size": int, "margin_v": int, "policy": dict},
     "llm": {
         "enabled": bool, "backend": str, "model": str, "timeout": int,
-        "base_url": str, "api_key_env": str, "line_styles": dict},
+        "base_url": str, "api_key_env": str, "line_styles": dict,
+        "profiles": dict},                  # 按任务接模型 {translate|search: {backend,model,base_url,api_key,api_key_env}}
+    "finder": {                             # 片库搜索中台
+        "providers": dict,                  # {名字: {kind: torznab|ytdlp|http, url, api_key, enabled, ...}}
+        "aria_rpc": str, "aria_secret": str,   # 磁力/种子下载后端
+        "llm_expand": bool,                 # 搜索前用 LLM 把片名扩成原名/英文名
+        "fetch_timeout_h": int},
     "blacklist": {"uploaders": list, "keywords": list},
 }
 
+_SECRET_KEYS = {"api_key", "aria_secret"}
+_MASK = "***"
+
 
 def _mask_secret(sec: str, k: str, v):
-    """回显脱敏: 代理里的 user:pass@ → ***@; 空/无凭据原样。"""
+    """回显脱敏: 代理里的 user:pass@ → ***@; 模型/搜索源密钥 → ***; 空/无凭据原样。"""
     if isinstance(v, str) and "://" in v and "@" in v:
         return re.sub(r"://[^/@]+@", "://***@", v)
+    if k in _SECRET_KEYS and v:
+        return _MASK
+    if isinstance(v, dict):
+        return {kk: _mask_secret(sec, kk, vv) for kk, vv in v.items()}
     return v
+
+
+def _merge_keyed(cur: dict, new: dict):
+    """两层字典(名字→字段)的合并: 回显的掩码值不写回; 条目传 null = 删除。"""
+    for name, fields in new.items():
+        if fields is None:
+            cur.pop(name, None)
+        elif isinstance(fields, dict):
+            cur.setdefault(name, {}).update(
+                {k: v for k, v in fields.items() if v != _MASK})
 
 
 @app.get("/api/settings")
@@ -1558,7 +1841,7 @@ def put_settings(body: dict = Body(...)):
                 # 平台 id 会拼进 cookie 文件名/subprocess 参数 → 强制 slug+拒保留字
                 if err := multipub.valid_platform_id(k):
                     raise HTTPException(400, err)
-            if isinstance(v, str) and "***@" in v:
+            if isinstance(v, str) and ("***@" in v or v == _MASK):
                 continue            # 回显的掩码值不写回
             try:
                 if typ is bool:
@@ -1637,6 +1920,26 @@ def put_settings(body: dict = Body(...)):
                         for pk, pv in v.items():
                             if pv in ("always", "auto", "subs_only", "never"):
                                 cur[pk] = pv
+                    elif sec == "llm" and k == "profiles":
+                        from pipeline import llm as _llm
+                        bad = set(v) - set(_llm.TASKS)
+                        if bad:
+                            raise HTTPException(400, f"llm.profiles 未知任务: {sorted(bad)}(可选 {'/'.join(_llm.TASKS)})")
+                        _merge_keyed(cur, v)
+                    elif sec == "finder" and k == "providers":
+                        from pipeline import finder as _finder
+                        for pn, pc in v.items():
+                            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,29}", str(pn)):
+                                raise HTTPException(400, f"搜索源名字须为小写字母/数字/_/-: {pn!r}")
+                            if pc is None:
+                                continue
+                            kind = (pc or {}).get("kind") or (cur.get(pn) or {}).get("kind")
+                            if not isinstance(pc, dict) or kind not in _finder.KINDS:
+                                raise HTTPException(400, f"finder.providers.{pn}.kind 须为 {'/'.join(_finder.KINDS)}")
+                            url = pc.get("url") or (cur.get(pn) or {}).get("url") or ""
+                            if kind != "ytdlp" and not re.match(r"https?://", str(url)):
+                                raise HTTPException(400, f"finder.providers.{pn}.url 须为 http(s) 地址")
+                        _merge_keyed(cur, v)
                     else:
                         cur.update(v)
                     v = cur

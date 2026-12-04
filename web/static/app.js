@@ -81,6 +81,7 @@ const ST = {new: ["待下载", "info"], downloaded: ["处理中", "info"], ready
             published: ["已发布", "vio"], failed: ["失败", "err"], skipped: ["已跳过", ""]};
 const VIEWS = {dashboard: ["总览", "流水线实时状态"], queue: ["内容队列", ""], library: ["素材库", "全文检索 · 媒体资产 · QA"],
                studio: ["创作工坊", "证据包 → AI 选段 → 确定性渲染 → 二创发布"], insights: ["数据运营", "发布日历 · 效果回流 · 选题建议"],
+               shows: ["片库", "按片名找资源 · 生肉转熟肉 · 仅自己可见上传"],
                sources: ["订阅源", "轮询健康与增删"],
                platforms: ["平台", "投递矩阵 · 登录态 · 创作中心直达"], jobs: ["任务", "进行中与历史"], settings: ["设置", "保存即热更新, 写入 config/overrides.json"]};
 // 内容线图标/配色: 由 settings.line_icons 配置 {slug:["emoji","显示名","badge样式(可选)"]}, stats 下发
@@ -101,6 +102,7 @@ let selIds = new Set();
 let curOrigin = "";                        // ""全部 | feed 订阅搬运 | local 本地原创
 const ORIGINS = [["", "全部来源"], ["feed", "订阅搬运"], ["local", "本地原创"]];
 function isLocal(it) { return it.platform === "local"; }
+function isPrivate(it) { return !!it.series_id || it.visibility === "private"; }
 let J = {running: [], recent: [], progress: {}}, _hist = [], _histAt = 0, _prevProg = new Set(), wasActive = false;
 let _cfg = null, _auto = null, _autoAt = 0;
 let studioItem = null, studioPlanData = null, dwPmeta = {}, dwPmetaCur = "";
@@ -126,7 +128,7 @@ function route(v, arg) {
   $("crumb").textContent = v === "queue" ? (TABS.find(t => t[0] === cur) || [])[1] || "" : VIEWS[v][1];
   renderNav();
   ({dashboard: renderDash, queue: renderQueue, library: renderLibrary, studio: () => renderStudio(arg),
-    insights: renderInsights, sources: renderSources, platforms: renderPlatPage,
+    insights: renderInsights, shows: () => renderShows(arg), sources: renderSources, platforms: renderPlatPage,
     jobs: renderJobsView, settings: renderSettingsView})[v]();
   const vw = $("view"); if (vw) vw.scrollTop = 0;
 }
@@ -143,6 +145,7 @@ function renderNav() {
       <i class="dot ${ST[k][1]}"></i><span>${n}</span><span class="n">${tabCount(k) || ""}</span></a>`).join("") +
     `<div class="nav-h">运营</div>` +
     link("library", "folder", "素材库") + link("studio", "spark", "创作工坊") + link("insights", "pulse", "数据运营") +
+    link("shows", "film", "片库") +
     link("sources", "rss", "订阅源") + link("platforms", "send", "平台") + link("jobs", "pulse", "任务", active || "") +
     `<div class="nav-h">系统</div>` + link("settings", "sliders", "设置"));
 }
@@ -169,6 +172,7 @@ async function loadAll(btn) {
     if (view === "queue") await loadItems();
     else if (view === "library") await loadLibrary();
     else if (view === "studio" && studioItem) { await loadClipList(studioItem.id); }
+    else if (view === "shows") { if (showCur) await loadShow(); else await loadShows(); }
     else if (view === "sources") await renderSources();
     else if (view === "platforms") await renderPlatPage();
     else if (view === "jobs") { _histAt = 0; await pollJobs(); }
@@ -442,9 +446,11 @@ async function openDrawer(id) {
   try { dwPmeta = JSON.parse(it.platform_meta || "{}") || {}; } catch (e) { dwPmeta = {}; }
   dwPmetaCur = "";
   const biliOn = !sel || sel.has("bilibili");
+  const priv = isPrivate(it);          // 片库分集/私密稿: 只能勾有私密能力的平台
   const st = ST[it.status] || [it.status, ""];
   const head = `<div class="dw-h">
       <span class="badge ${st[1]}"><i class="dot ${st[1]}"></i>${st[0]}</span><b>#${it.id}</b>
+      ${priv ? `<span class="badge vio" title="片库分集: 上传时一律仅自己可见">仅自己可见</span>` : ""}
       <div class="grow"></div>
       <button class="btn ghost icon sm" title="上一条" ${idx <= 0 ? "disabled" : ""} onclick="dwNav(-1)">${ic("left")}</button>
       <button class="btn ghost icon sm" title="下一条" ${idx >= curItems.length - 1 ? "disabled" : ""} onclick="dwNav(1)">${ic("right")}</button>
@@ -485,9 +491,10 @@ async function openDrawer(id) {
           <option value="on" ${it.dub_policy === "on" ? "selected" : ""}>强制配音</option>
           <option value="off" ${it.dub_policy === "off" ? "selected" : ""}>不配音</option></select></label>
     </div>
-    <div class="sec"><div class="sh">发布平台 <small>至少勾一个</small></div>
-      <div class="row wrap" style="gap:6px 16px">${enabledPlats().map(([p, c]) =>
-        `<label class="check" title="${c.logged_in === false ? "该平台未登录, 投递会失败" : ""}">
+    <div class="sec"><div class="sh">发布平台 <small>${priv ? "仅自己可见: 不支持私密的平台不可选" : "至少勾一个"}</small></div>
+      <div class="row wrap" style="gap:6px 16px">${enabledPlats().map(([p, c]) => priv && !c.private
+        ? `<label class="check" style="opacity:.5" title="该平台不支持仅自己可见, 不会投递"><input type="checkbox" disabled>${esc(c.icon || "")} ${esc(c.name)}</label>`
+        : `<label class="check" title="${c.logged_in === false ? "该平台未登录, 投递会失败" : ""}">
           <input type="checkbox" class="dwpl" data-pl="${esc(p)}" ${(!sel || sel.has(p)) ? "checked" : ""}
             ${p === "bilibili" ? 'onchange="toggleBiliOpts(this.checked)"' : ""}>${esc(c.icon || "")} ${esc(c.name)}${c.logged_in === false ? ' <span class="badge warn">未登录</span>' : ""}</label>`).join("")}</div>
       <label class="field"><span class="lab">定时发布 <small>留空 = 立即</small></span>
@@ -529,13 +536,15 @@ async function openDrawer(id) {
   // 底栏动作按状态给
   const B = (cls, on, label, tip) => `<button class="btn block ${cls}" onclick="${on}" ${tip ? `title="${tip}"` : ""}>${label}</button>`;
   let foot = "";
-  if (editable) foot += B("", `save(${it.id},this).catch(()=>{})`, ic("save") + "保存") + B("", `regen(${it.id},this)`, ic("spark") + "重生成", "LLM 重新生成标题/简介/标签");
+  if (editable) foot += B("", `save(${it.id},this).catch(()=>{})`, ic("save") + "保存") + (it.series_id
+    ? B("", `regen(${it.id},this)`, ic("refresh") + "复位标题", "按「剧名 + 集号」模板复位标题/简介/标签")
+    : B("", `regen(${it.id},this)`, ic("spark") + "重生成", "LLM 重新生成标题/简介/标签"));
   if (it.status === "new") foot += B("primary", `downloadOne(${it.id},this)`, isLocal(it) ? "开始处理" : "下载");
   if (it.status === "downloaded") foot += B("primary", `downloadOne(${it.id},this)`, "续处理");
   if (it.status === "ready") foot += B("accent", `publish(${it.id},false,this)`, ic("play") + "发布");
   if (it.status === "published") {
     const done = {bilibili: !!it.bvid}; for (const [p, r] of pubResults(it)) if (r.ok === true) done[p] = true;
-    const req = sel || new Set(enabledPlats().map(([p]) => p));
+    const req = new Set([...(sel || enabledPlats().map(([p]) => p))].filter(p => !priv || platsInfo[p]?.private));
     if ([...req].some(p => !done[p])) foot += B("accent", `publish(${it.id},false,this)`, "补投未成功平台", "已成功平台自动跳过");
     else if (it.file_path) foot += B("", `cleanFiles(${it.id})`, ic("trash") + "清理本地文件", "全部平台已投递, 删除本地视频/封面/字幕");
   }
@@ -958,6 +967,211 @@ async function refreshAssetsAll(btn) {
   });
 }
 
+/* ═══ 片库: 片名找资源 → 下载 → 生肉转熟肉 → 仅自己可见上传 ═══ */
+let showCur = null, showEps = [], showCaps = {}, showCands = [], showEnv = {};
+const SHOW_KINDS = [["tv", "电视剧"], ["movie", "电影"], ["show", "综艺"]];
+const PROV_KINDS = [["torznab", "Torznab (Prowlarr / Jackett)"], ["ytdlp", "yt-dlp 站内搜索"], ["http", "自定义 JSON 接口"]];
+function fmtSize(b) { return !b ? "—" : b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : Math.round(b / 1e6) + " MB"; }
+function epTag(e) { return e.episode ? (e.season ? `S${String(e.season).padStart(2, "0")}` : "") + `E${String(e.episode).padStart(2, "0")}` : "正片"; }
+async function renderShows(arg) {
+  const id = +(arg || 0);
+  showCur = null; showEps = []; showCands = [];
+  if (id) {
+    $("view").innerHTML = `<div class="page"><div class="empty">加载中…</div></div>`;
+    showCur = {id};
+    return loadShow();
+  }
+  $("view").innerHTML = `<div class="page">
+    <div class="page-h"><div><p>建一部剧 → 按片名搜资源或导入本机文件 → 自动配中文字幕并烧录 → 手动点上传。片库里的分集<b>一律仅自己可见</b>, 不进批量发布。</p></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-b row wrap" style="align-items:flex-end">
+      <label class="field grow"><span class="lab">片名</span><input id="showNewTitle" class="input" placeholder="如 黑镜 / Black Mirror" onkeydown="if(event.key==='Enter')showCreate()"></label>
+      <label class="field" style="width:130px"><span class="lab">类型</span><select id="showNewKind" class="select">${SHOW_KINDS.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+      <button class="btn primary" onclick="showCreate(this)">${ic("plus")}新建</button>
+    </div></div>
+    <div class="shows-grid" id="showsGrid"></div></div>`;
+  await loadShows();
+}
+async function loadShows() {
+  if (view !== "shows" || showCur) return;
+  try {
+    const {series} = await api("/api/series");
+    setHtml($("showsGrid"), (series || []).length ? series.map(s => `<div class="showcard" onclick="go('shows','${s.id}')">
+      ${s.cover_url ? `<img src="${esc(s.cover_url)}" loading="lazy">` : `<div class="ph">${ic("film")}</div>`}
+      <div class="t clamp2">${esc(s.title)}</div>
+      <div class="faint" style="font-size:11.5px">${esc((SHOW_KINDS.find(k => k[0] === s.kind) || ["", ""])[1])} · ${s.episodes || 0} 集 · 就绪 ${s.ready || 0} · 已传 ${s.published || 0}</div></div>`).join("")
+      : `<div class="empty" style="grid-column:1/-1">${ic("film")}片库还是空的, 先在上面新建一部</div>`);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function showCreate(btn) {
+  const title = $("showNewTitle").value.trim();
+  if (!title) { toast("先填片名", "err"); return; }
+  await act(btn, async () => { const r = await api("/api/series", "POST", {title, kind: $("showNewKind").value}); go("shows", String(r.id)); });
+}
+async function loadShow() {
+  if (view !== "shows" || !showCur) return;
+  try {
+    const [d, caps] = await Promise.all([api(`/api/series/${showCur.id}`), api("/api/series/caps")]);
+    if (!d.series) throw new Error("剧集不存在");
+    const first = !showCur.title;
+    showCur = d.series; showEps = d.episodes || []; showCaps = caps.platforms || {}; showEnv = caps.env || {};
+    curItems = showEps;                        // 抽屉复用: 点分集开详情
+    if (first) drawShowShell();
+    drawShowEps(); drawShowCaps(first);
+  } catch (e) {
+    toast(e.message, "err");
+    if (showCur && !showCur.title) $("view").innerHTML = `<div class="page"><div class="empty">${ic("film")}打不开这部剧: ${esc(e.message)}
+      <div style="margin-top:12px"><button class="btn" onclick="go('shows')">${ic("left")}回片库</button></div></div></div>`;
+  }
+}
+// 熟肉链路体检: 字幕总开关/烧录/翻译模型 任一没就绪就在页面顶上直说, 免得处理完才发现还是生肉
+function showEnvAlert() {
+  const w = [];
+  if (showEnv.subtitles === false) w.push("字幕功能未启用(设置 → 字幕 → 启用中文字幕), 分集不会配字幕");
+  else {
+    if (showEnv.llm === false) w.push("翻译模型不可用(设置 → LLM), 外语字幕不会被翻译成中文");
+    if (showEnv.burn === false) w.push("「烧录进画面」已关闭, 字幕只存 .srt 不会出现在上传的视频里");
+  }
+  return w.length ? `<div class="alert warn" style="margin-bottom:12px">${w.map(esc).join("<br>")} <a class="link" onclick="go('settings')">去设置</a></div>` : "";
+}
+function drawShowShell() {
+  const s = showCur;
+  $("title").textContent = s.title;
+  $("view").innerHTML = `<div class="page">
+    <div class="page-h"><button class="btn ghost" onclick="go('shows')">${ic("left")}片库</button>
+      <span class="badge vio">${ic("shield", "sm")}仅自己可见</span><div class="grow"></div>
+      <button class="btn ghost" onclick="showDelete(${s.id})">${ic("trash")}删除分组</button></div>
+    ${showEnvAlert()}
+    <div class="card" style="margin-bottom:12px"><div class="card-h">找资源<span class="sub">搜索源在 设置 → 片库搜索 里配置, 只搜你自己接入的源</span></div><div class="card-b">
+      <div class="row"><input id="showQ" class="input grow" value="${esc(s.orig_title || s.title)}" placeholder="片名 (可带季/集, 如 Black Mirror S03)" onkeydown="if(event.key==='Enter')showSearch()">
+        <label class="check" title="用 LLM 把片名扩成原名/英文名再搜"><input type="checkbox" id="showExpand" checked>LLM 扩展片名</label>
+        <button class="btn primary" onclick="showSearch(this)">${ic("search")}搜索</button></div>
+      <div id="showCands" style="margin-top:10px"></div></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">导入本机文件<span class="sub">单个视频或整季目录; 同名外挂字幕自动带上, 文件名里的 S01E03 / 第3集 自动识别</span></div><div class="card-b row wrap" style="align-items:flex-end">
+      <label class="field grow"><span class="lab">绝对路径</span><input id="showPath" class="input" placeholder="/Users/me/Downloads/Show.S01 或 …/Show.S01E01.mkv"></label>
+      <label class="field" style="width:190px"><span class="lab">字幕</span><select id="showSubPol" class="select">
+        <option value="">自动 (现成字幕优先, 没有再转写)</option><option value="always">强制转写+翻译</option><option value="subs_only">只用现成字幕</option><option value="never">不加字幕</option></select></label>
+      <button class="btn" onclick="showImport(this)">${ic("download")}导入并处理</button></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">分集<span class="sub" id="showEpCnt"></span><div class="grow"></div>
+        <button class="btn sm" onclick="showProcess(this)">${ic("spark", "sm")}处理未完成分集</button></div>
+      <div id="showEps"></div></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">上传<span class="sub">只能勾支持「仅自己可见」的平台; 不支持的平台不会被投递</span></div><div class="card-b">
+      <div class="plat-pick" id="showPlats"></div>
+      <div class="row" style="margin-top:10px"><button class="btn primary" onclick="showPublish(this)">${ic("send")}上传全部就绪分集 (仅自己可见)</button>
+        <span class="faint" style="font-size:11.5px">含上次上传失败的分集; 已传成功的平台自动跳过; B站上传后会回读确认确实是私密; 本地文件默认保留</span></div></div></div>
+    <div class="card"><div class="card-h">剧集信息与翻译</div><div class="card-b g2">
+      <label class="field"><span class="lab">显示片名</span><input id="showTitle" class="input" value="${esc(s.title)}"></label>
+      <label class="field"><span class="lab">原名 / 英文名</span><input id="showOrig" class="input" value="${esc(s.orig_title)}" placeholder="搜资源时更容易命中"></label>
+      <label class="field"><span class="lab">合集 / 播放列表名</span><input id="showColl" class="input" value="${esc(s.collection)}" placeholder="仅 YouTube 播放列表生效; B站私密稿暂不归入合集"></label>
+      <label class="field"><span class="lab">类型</span><select id="showKind" class="select">${SHOW_KINDS.map(([k, n]) => `<option value="${k}" ${k === s.kind ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label class="field span2"><span class="lab">B站分区 <small>该剧分集投 B站时用的分区; 改动会同步到未上传的分集</small></span>
+        <select id="showTid" class="select"><option value="0">默认 (生活-日常)</option>${Object.entries(tids).map(([v, n]) =>
+          `<option value="${v}" ${+v === (s.tid || 0) ? "selected" : ""}>${esc(n)} (${v})</option>`).join("")}</select></label>
+      <label class="field span2"><span class="lab">术语表 <small>翻译时强制遵循, 保证人名/称谓全剧一致</small></span>
+        <textarea id="showGloss" rows="4" class="textarea mono" placeholder="每行一条: Lacie = 蕾西">${esc(s.glossary)}</textarea></label>
+      <div class="field span2"><div class="row"><button class="btn" onclick="showSave(this)">${ic("save")}保存</button></div></div></div></div></div>`;
+  drawShowCands();
+}
+function drawShowEps() {
+  if (!$("showEps")) return;
+  const done = showEps.filter(e => e.status === "published").length, ready = showEps.filter(e => e.status === "ready").length;
+  $("showEpCnt").textContent = `共 ${showEps.length} 集 · 就绪 ${ready} · 已上传 ${done}`;
+  setHtml($("showEps"), showEps.length ? `<table class="table"><tbody>${showEps.map(e => {
+    const st = ST[e.status] || [e.status, ""], pg = J.progress[e.id];
+    let legs = ""; try { legs = Object.values(JSON.parse(e.extra_pub || "{}")).filter(r => r.ok != null).map(r =>
+      r.ok && r.private === false ? `<span class="badge err" title="${esc(r.msg || "")}">⚠ ${esc(r.name || "")} 当前公开</span>`
+      : `<span class="badge ${r.ok ? "ok" : "err"}" title="${esc(r.msg || (r.private ? "已回读确认仅自己可见" : ""))}">${r.ok ? "✓" : "✗"} ${esc(r.name || "")}${r.private ? " · 私密" : ""}</span>`).join(" "); } catch (x) {}
+    return `<tr onclick="openDrawer(${e.id})" style="cursor:pointer"><td style="width:74px"><span class="badge line">${epTag(e)}</span></td>
+      <td><div style="font-weight:600" class="truncate">${esc(e.title || e.orig_title || "")}</div>
+        <div class="faint" style="font-size:11.5px">${fmtDur(e.duration)}${pg ? ` · ${esc(pg.stage)}${pg.pct != null ? " " + Math.round(pg.pct * 100) + "%" : ""}` : e.fail_reason ? " · " + esc(e.fail_reason.slice(0, 80)) : ""}</div></td>
+      <td>${subBadge(e)}</td><td>${legs}</td><td style="width:80px"><span class="badge ${st[1]}">${st[0]}</span></td>
+      <td style="width:150px" onclick="event.stopPropagation()"><div class="row" style="gap:4px;justify-content:flex-end">
+        ${e.status === "ready" || (e.status === "failed" && e.extra_pub) ? `<button class="btn sm accent" title="只上传这一集 (仅自己可见)" onclick="showPublish(this,${e.id})">上传</button>` : ""}
+        ${e.status === "new" || e.status === "downloaded" ? `<button class="btn sm" title="配字幕并烧录" onclick="downloadOne(${e.id},this)">处理</button>` : ""}
+        ${e.status !== "published" ? `<button class="btn sm ghost" title="文件名识别错了? 改季/集号" onclick="showRenumber(${e.id})">集号</button>` : ""}</div></td></tr>`;
+  }).join("")}</tbody></table>` : `<div class="empty">${ic("inbox")}还没有分集: 上面搜资源下载, 或导入本机文件</div>`);
+}
+function drawShowCaps(first) {
+  // 只在首次渲染: 之后的刷新不能冲掉用户手动改过的勾选。B站支持私密且已登录时默认勾上
+  if (!$("showPlats") || !first) return;
+  $("showPlats").innerHTML = Object.entries(showCaps).map(([p, c]) => `<label class="check" data-pl="${esc(p)}" title="${esc(c.hint || (c.logged_in === false ? "未登录" : ""))}" style="${c.private ? "" : "opacity:.5"}">
+    <input type="checkbox" class="show-plat" ${c.private ? "" : "disabled"} ${c.private && p === "bilibili" && c.logged_in !== false ? "checked" : ""}>${esc(c.name)}${
+      !c.private ? ` <span class="faint" style="font-size:11px">${esc(c.hint || "不支持私密")}</span>` : c.logged_in === false ? ` <span class="badge warn">未登录</span>` : ""}</label>`).join("");
+}
+function drawShowCands(errors, queries) {
+  const box = $("showCands"); if (!box) return;
+  const errs = Object.entries(errors || {}).map(([p, m]) => `<div class="faint" style="font-size:11.5px;color:var(--err)">${esc(p)}: ${esc(m)}</div>`).join("");
+  if (!showCands.length) { box.innerHTML = errs + (queries ? `<div class="empty" style="padding:24px">没有搜到结果 (检索词: ${esc(queries.join(" / "))})</div>` : ""); return; }
+  box.innerHTML = errs + `<div class="faint" style="font-size:11.5px;margin-bottom:6px">检索词: ${esc((queries || []).join(" / "))} · ${showCands.length} 条, 按做种数/画质/命中度排序</div>
+    <table class="table"><thead><tr><th></th><th>资源</th><th>集</th><th>画质</th><th>大小</th><th>做种</th><th>来源</th></tr></thead><tbody>${showCands.map((c, i) => `<tr>
+      <td style="width:28px"><input type="checkbox" class="cand-sel" data-i="${i}"></td>
+      <td><div class="truncate" style="max-width:520px" title="${esc(c.title)}">${esc(c.title)}</div></td>
+      <td class="faint">${c.episode ? epTag(c) : "—"}</td><td>${c.quality ? `<span class="badge info">${esc(c.quality)}</span>` : "—"}</td>
+      <td class="faint">${fmtSize(c.size)}</td><td class="faint">${c.seeders ?? "—"}</td>
+      <td><span class="badge line">${esc(c.provider)} · ${esc(c.kind)}</span></td></tr>`).join("")}</tbody></table>
+    <div class="row" style="margin-top:10px"><button class="btn primary" onclick="showFetch(this)">${ic("download")}下载选中并处理</button>
+      <span class="faint" style="font-size:11.5px">磁力/种子走 aria2, 其余链接走 yt-dlp; 进度在「任务」页</span></div>`;
+}
+async function showSearch(btn) {
+  const q = $("showQ").value.trim();
+  if (!q) { toast("先填片名", "err"); return; }
+  await act(btn, async () => {
+    const r = await api("/api/finder/search", "POST", {q, expand: $("showExpand").checked});
+    showCands = r.results || []; drawShowCands(r.errors, r.queries);
+  });
+}
+async function showFetch(btn) {
+  const picked = [...document.querySelectorAll(".cand-sel")].filter(x => x.checked).map(x => showCands[+x.dataset.i]);
+  if (!picked.length) { toast("先勾选要下载的资源", "err"); return; }
+  await act(btn, async () => {
+    await api("/api/finder/fetch", "POST", {series_id: showCur.id, candidates: picked, process: true});
+    toast(`已开始下载 ${picked.length} 个资源`, "ok"); pollJobs();
+  });
+}
+async function showImport(btn) {
+  const path = $("showPath").value.trim();
+  if (!path) { toast("先填本机路径", "err"); return; }
+  await act(btn, async () => {
+    const r = await api(`/api/series/${showCur.id}/import`, "POST", {path, subtitle: $("showSubPol").value, process: true});
+    const bad = (r.results || []).filter(x => !x.ok).length, warn = (r.results || []).find(x => x.warn);
+    $("showPath").value = ""; toast(`已收入 ${r.imported} 集${bad ? `, ${bad} 个失败` : ""}, 开始处理`, bad ? "err" : "ok");
+    if (warn) toast(warn.warn, "err");
+    pollJobs(); loadShow();
+  });
+}
+async function showProcess(btn) {
+  await act(btn, async () => { await api(`/api/series/${showCur.id}/process`, "POST"); toast("开始处理", "ok"); pollJobs(); });
+}
+async function showPublish(btn, epId) {
+  const platforms = [...document.querySelectorAll("#showPlats [data-pl]")].filter(r => r.querySelector(".show-plat")?.checked).map(r => r.dataset.pl);
+  if (!platforms.length) { toast("先在下面「上传」里勾选平台", "err"); return; }
+  const ep = epId ? showEps.find(e => e.id === epId) : null;
+  if (!confirm(`把${ep ? `「${ep.title || epTag(ep)}」` : "全部就绪分集"}以「仅自己可见」上传到: ${platforms.map(p => showCaps[p]?.name || p).join("、")}?`)) return;
+  await act(btn, async () => {
+    const r = await api(`/api/series/${showCur.id}/publish`, "POST", epId ? {platforms, ids: [epId]} : {platforms});
+    toast(`已开始上传 ${r.count} 集, 进度见分集行`, "ok"); pollJobs();
+  });
+}
+async function showRenumber(id) {
+  const e = showEps.find(x => x.id === id); if (!e) return;
+  const v = prompt("季和集号, 用空格分开 (没有季就填 0), 例: 1 3", `${e.season || 0} ${e.episode || 0}`);
+  if (v == null) return;
+  const m = v.trim().match(/^(\d{1,2})[\s,，xXeE]+(\d{1,4})$/);
+  if (!m) { toast("格式: 季 集, 例 1 3", "err"); return; }
+  try { await api(`/api/series/${showCur.id}/episodes/${id}`, "PATCH", {season: +m[1], episode: +m[2]}); loadShow(); } catch (err) { toast(err.message, "err"); }
+}
+async function showSave(btn) {
+  await act(btn, async () => {
+    const r = await api(`/api/series/${showCur.id}`, "PATCH", {title: $("showTitle").value.trim(), orig_title: $("showOrig").value.trim(),
+      collection: $("showColl").value.trim(), kind: $("showKind").value, glossary: $("showGloss").value, tid: +$("showTid").value || 0});
+    $("title").textContent = $("showTitle").value.trim() || showCur.title;
+    toast(r.retitled ? `已保存, ${r.retitled} 集标题随剧名更新` : "已保存", "ok"); loadShow();
+  });
+}
+async function showDelete(id) {
+  if (!confirm("删除这个剧集分组? 分集条目与本地文件会保留, 回到普通本地稿。")) return;
+  try { await api(`/api/series/${id}`, "DELETE"); go("shows"); } catch (e) { toast(e.message, "err"); }
+}
+
 /* ═══ AI 创作工坊 ═══ */
 async function renderStudio(arg) {
   const id = +(arg || 0);
@@ -1370,8 +1584,10 @@ async function pollJobs() {
     if (pill) { pill.classList.toggle("live", active); pill.firstElementChild?.classList.toggle("live", active);
       $("jobsPillText").textContent = active ? `${n} 个任务在跑` : "空闲"; }
     renderNav(); drawProgress(); drawJobsView(); drawDashJobs();
+    if (view === "shows" && showCur && !finished) drawShowEps();    // 分集行上的阶段/百分比跟着轮询走
     if (finished) {
       await loadStats();
+      if (view === "shows" && showCur) { await loadShow(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
       if (view === "queue") { await loadItems(); if (dwItem && !dwDirty) openDrawer(dwItem.id); }
       if (view === "studio" && studioItem) loadClipList(studioItem.id);
     }
@@ -1465,6 +1681,15 @@ const SGROUPS = [
   ["llm.base_url", "API base_url", "", "backend = api 时必填"],
   ["llm.api_key_env", "API key 环境变量名", "", "存变量名, 不存密钥本体"],
   ["llm.line_styles", "内容线风格", "dict", "JSON: 线名 → 风格描述, 未知线走通用风格"],
+  ["llm.profiles", "按任务接模型", "llmprof", "给某个任务单独接一个模型; 留空的项跟随上面的全局配置。API key 可直接填(存本机 overrides.json), 也可继续用环境变量"],
+ ]],
+ ["finder", "片库搜索", [
+  ["finder.providers", "搜索源", "providers", "片库按片名找资源时查询这些源, 只搜你自己接入的。Torznab 填 Prowlarr/Jackett 的 API 地址; yt-dlp 填搜索前缀(如 ytsearch); 自定义接口填含 {q} 的 URL(字段映射在 sources.yaml 里配)"],
+  ["finder.llm_expand", "LLM 扩展片名", "bool", "搜索前把中文译名扩成原名/英文名一起搜, 命中率更高"],
+  ["finder.aria_rpc", "aria2 RPC 地址", "", "磁力/种子下载用; 默认 http://127.0.0.1:6800/jsonrpc (brew install aria2 && aria2c --enable-rpc -D)"],
+  ["finder.aria_secret", "aria2 RPC 密钥", "", "aria2c 启动时带了 --rpc-secret 才需要填"],
+  ["finder.fetch_timeout_h", "下载超时 (小时)", "int", "默认 24; 超时自动取消该资源"],
+  ["settings.series_keep_files", "片库上传后保留文件", "bool", "默认开: 片库分集上传后不删本地文件(不受「发布后删文件」影响)"],
  ]],
  ["notify", "通知", [
   ["settings.notify", "推送渠道", "notify", "任务完成/失败、稿件下架时推送。配了哪个渠道就推哪个, 与桌面通知并行。"],
@@ -1493,6 +1718,22 @@ const NOTIFY_KEYS = [
   ["pushplus", "PushPlus Token", "微信推送 token"],
 ];
 const EMAIL_KEYS = [["host", "SMTP 主机", "smtp.qq.com"], ["port", "端口", "465"], ["user", "账号", ""], ["pass", "授权码", ""], ["from", "发件人", ""], ["to", "收件人", "多个用逗号分隔"]];
+const PROF_TASKS = [["translate", "字幕翻译"], ["search", "片名搜索归一"]];
+function provRow(n, p, isNew) {
+  return `<div class="prov" data-pl="${esc(n)}">
+    <input class="input sm prov-name" value="${esc(n)}" ${isNew ? "" : "readonly"} placeholder="名字 (小写字母/数字)">
+    <select class="select sm prov-kind">${PROV_KINDS.map(([k, l]) => `<option value="${k}" ${k === p.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <input class="input sm prov-url" value="${esc(p.url || p.prefix || "")}" placeholder="API 地址 / 含 {q} 的接口 / ytsearch">
+    <input class="input sm prov-key" type="password" autocomplete="off" value="${esc(p.api_key || "")}" placeholder="API key (可空)">
+    <label class="check"><input type="checkbox" class="prov-on" ${p.enabled === false ? "" : "checked"}>启用</label>
+    <button type="button" class="btn sm ghost" title="删除该搜索源" onclick="provDel(this)">${ic("trash", "sm")}</button></div>`;
+}
+function provAdd(id) {
+  const box = $(id), row = document.createElement("div");
+  row.innerHTML = provRow("", {kind: "torznab"}, true);
+  box.appendChild(row.firstElementChild || row);
+}
+function provDel(btn) { const r = btn.closest(".prov"); r.dataset.del = "1"; r.style.display = "none"; }
 function _cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v; }
 function _listVal(key, v, sep) {
   if (Array.isArray(v)) return v;
@@ -1520,6 +1761,16 @@ function settingField(key, label, type, hint) {
     return wrap(`<div class="plat-pick" id="${id}">${Object.entries(platsInfo).filter(([p]) => p !== "bilibili").map(([p, c]) =>
       `<label class="check" data-pl="${esc(p)}" title="${c.logged_in === true ? "已登录" : c.logged_in === false ? "未登录" : ""}">
         <input type="checkbox" class="plat-sel" ${c.enabled ? "checked" : ""}><i class="dot ${c.logged_in === true ? "ok" : c.logged_in === false ? "err" : ""}"></i>${esc(c.name)}</label>`).join("")}</div>`, true);
+  if (type === "llmprof")
+    return `<div class="field span2"><span class="lab">${label}</span>${PROF_TASKS.map(([t, tl]) => { const p = (v || {})[t] || {};
+      return `<div class="prof"><b>${tl}</b>
+        <select id="prof-${t}-backend" class="select sm">${[["", "跟随全局"], ["api", "api (OpenAI 兼容)"], ["kscc", "kscc"]].map(([o, l]) => `<option value="${o}" ${(p.backend || "") === o ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <input id="prof-${t}-model" class="input sm" value="${esc(p.model || "")}" placeholder="模型名">
+        <input id="prof-${t}-base_url" class="input sm" value="${esc(p.base_url || "")}" placeholder="base_url, 如 https://api.deepseek.com/v1">
+        <input id="prof-${t}-api_key" class="input sm" type="password" autocomplete="off" value="${esc(p.api_key || "")}" placeholder="API key"></div>`; }).join("")}${H}</div>`;
+  if (type === "providers")
+    return wrap(`<div class="prov-rows" id="${id}">${Object.entries(v || {}).map(([n, p]) => provRow(n, p || {})).join("")}</div>
+      <div class="row"><button type="button" class="btn sm" onclick="provAdd('${id}')">${ic("plus", "sm")}添加搜索源</button></div>`, true);
   if (type === "dict")
     return wrap(`<textarea id="${id}" rows="4" class="textarea mono" spellcheck="false">${esc(JSON.stringify(v || {}, null, 1))}</textarea>`, true);
   if (type === "policy") {
@@ -1586,6 +1837,20 @@ async function saveSettings(btn) {
       v = {}; for (const [k] of NOTIFY_KEYS) v[k] = $("ntf-" + k).value.trim();
       const em = {}; for (const [k] of EMAIL_KEYS) em[k] = $("ntf-email-" + k).value.trim();
       v.email = em.host ? {...em, port: +em.port || 465, ssl: $("ntf-email-ssl").checked} : {};
+    } else if (type === "llmprof") {
+      v = {}; for (const [t] of PROF_TASKS) { v[t] = {}; for (const f of ["backend", "model", "base_url", "api_key"]) v[t][f] = $(`prof-${t}-${f}`).value.trim(); }
+    } else if (type === "providers") {
+      const el = $(_fieldId(key)); if (!el) continue;
+      v = {}; let badName = "";
+      el.querySelectorAll(".prov").forEach(r => {
+        const n = r.querySelector(".prov-name").value.trim().toLowerCase(), kind = r.querySelector(".prov-kind").value, u = r.querySelector(".prov-url").value.trim();
+        if (!n) return;
+        if (r.dataset.del) { if (r.dataset.pl) v[n] = null; return; }
+        if (!/^[a-z0-9][a-z0-9_-]{0,29}$/.test(n)) { badName = n; return; }
+        v[n] = {kind, enabled: r.querySelector(".prov-on").checked, api_key: r.querySelector(".prov-key").value.trim(),
+                ...(kind === "ytdlp" ? {prefix: u || "ytsearch"} : {url: u})};
+      });
+      if (badName) { toast(`搜索源名字「${badName}」需为小写字母/数字/_/-`, "err"); return; }
     } else {
       const el = $(_fieldId(key));
       if (!el) continue;

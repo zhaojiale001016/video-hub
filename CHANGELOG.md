@@ -1,5 +1,29 @@
 # Changelog
 
+## v3.9.0 (2026-12-04) — 私人片库: 片名找资源 + 生肉转熟肉 + 仅自己可见上传
+
+**feat(片库)**: 新视图「片库」+ `pipeline/series.py`——剧/季/集分组(sqlite v8: `series` 表 + `items.series_id/season/episode/visibility`); 单文件或整季目录导入, 文件名自动识别 S01E03/第3集; 标题固定「剧名 SxxEyy」不经 LLM 改写; 只手动上传、不进 publish-all、不占每日投稿额度; `series_keep_files` 默认保留本地文件
+
+**feat(仅自己可见)**: `multipub.PRIVATE_OK` 能力登记(YouTube `--visibility private`) + B站 `--is-only-self`(探测 biliup 是否支持); 不支持私密的平台/二进制一律拒投该腿, 不降级成公开; 剧集可配合集/播放列表名随投递带上
+
+**feat(熟肉增强)**: 字幕来源 外挂字幕 → 内嵌文本轨抽取 → whisper 转写; 片库翻译带术语表 + 上文译文, 人名称谓全剧一致
+
+**feat(模型接入)**: `llm.profiles.<task>` 按任务(translate/search)单独接模型, API key 可在设置页直接填, 回显掩码
+
+**feat(搜索中台)**: `pipeline/finder.py`——Torznab(Prowlarr/Jackett)/yt-dlp 搜索/自定义 JSON 接口三种搜索源适配, 源全部用户自配不内置站点; LLM 扩展片名; 做种/画质/命中度本地打分; 磁力/种子走 aria2 RPC、其余走 yt-dlp, 下完自动收为分集并处理
+
+**feat(B站私密回读)**: 私密投稿成功后 `biliup show` 回读 `is_only_self` 记入 `extra_pub.bilibili.private`, 未生效时醒目告警; 私密稿跳过公共 API 存活复核(恒 -404 会误判下架)。biliup 升级到 1.3.5 实测私密投稿生效
+
+**fix(影视片源)**: 日语字幕不再被当成中文跳过翻译(`_is_zh` 按行判并排除假名); 烧录时 DTS/无损/多音轨片源只留首条音轨转 AAC、10-bit 压成 8-bit; B站上传时限按体积放宽; 片库分集封面默认不压字; 剧集级 B站分区(sqlite v9); 搜索源断网/被墙时报错而不是显示"没搜到"
+
+**fix(片库交互)**: 单集上传/失败重传/改集号/改剧名联动标题; 私密稿目标平台只含有私密能力的; 抽屉禁选不支持私密的平台; 熟肉链路体检提示
+
+**feat(agent)**: MCP 与 dsh 插件新增 6 个片库工具 `hub_series/hub_series_add/hub_series_import/hub_series_publish/hub_find/hub_fetch`(共 29 个); aria2 装了即自动拉起; 4K 片源烧录降到清晰度上限; 外挂字幕选择顺序 中文→无标记→英文→其他
+
+**实测**: B站私密投稿(biliup 1.3.5)回读确认 is_only_self; 40 分钟整集 转写→翻译(852 条)→烧录约 10 分钟; 种子经 aria2 下载→熟肉→网页端私密上传全链路跑通
+
+**测试**: +38 例(tests/test_series.py) + 前端冒烟片库/设置/抽屉断言, 全量 431 例通过
+
 ## v3.8.0 (2026-12-04) — YouTube 登录态直连浏览器 + 人机验证熔断 + 环境故障不刷队
 
 **feat(cookies_browser)**: 新设置直接读取本机浏览器登录态(chrome/edge/firefox/safari, 可 `chrome:Default` 指定 profile)——YouTube 风控不再手工导出 cookies.txt; 与 cookies_file 可同时配置 yt-dlp 合并; 设置边界整体预检(批量 PUT 中它非法不会把前面键热应用成半残状态); README 补 Deno 依赖(yt-dlp-ejs 解 JS 挑战)

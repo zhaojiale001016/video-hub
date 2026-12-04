@@ -169,6 +169,41 @@ def _hub_add_source(name, url, line, kind="channel", tid=0, limit=0,
         "tid": tid, "limit": limit, "subtitle": subtitle})
 
 
+def _hub_series(series_id=0):
+    if series_id:
+        return _req("GET", f"/api/series/{series_id}")
+    return {**_req("GET", "/api/series"), "caps": _req("GET", "/api/series/caps")}
+
+
+def _hub_series_add(title, kind="tv", orig_title="", glossary="", tid=0):
+    return _req("POST", "/api/series", json={
+        "title": title, "kind": kind, "orig_title": orig_title,
+        "glossary": glossary, "tid": tid})
+
+
+def _hub_series_import(series_id, path, subtitle="", season=0, episode=0, process=True):
+    return _req("POST", f"/api/series/{series_id}/import", timeout=120, json={
+        "path": path, "subtitle": subtitle, "season": season,
+        "episode": episode, "process": process})
+
+
+def _hub_series_publish(series_id, platforms=None, item_ids=None):
+    body = {"platforms": platforms or ["bilibili"]}
+    if item_ids:
+        body["ids"] = item_ids
+    return _req("POST", f"/api/series/{series_id}/publish", timeout=15, json=body)
+
+
+def _hub_find(q, expand=True):
+    return _req("POST", "/api/finder/search", timeout=180, json={"q": q, "expand": expand})
+
+
+def _hub_fetch(series_id, url, kind="", title="", process=True):
+    return _req("POST", "/api/finder/fetch", timeout=15, json={
+        "series_id": series_id, "process": process,
+        "candidates": [{"url": url, "kind": kind, "title": title}]})
+
+
 def _hub_jobs():
     return _req("GET", "/api/jobs")
 
@@ -276,6 +311,34 @@ TOOLS = [
          "name": _S, "url": _S, "line": _S, "kind": _S,
          "tid": _I, "limit": _I, "subtitle": _S},
          "required": ["name", "url", "line"]}},
+    {"name": "hub_series", "fn": _hub_series,
+     "description": "私人片库。不带 series_id: 列出全部剧集(分集数/就绪/已上传)+各平台是否支持「仅自己可见」+熟肉链路体检; 带 series_id: 该剧详情与分集列表(状态/集号/逐平台投递与私密回读结果)",
+     "inputSchema": {"type": "object", "properties": {"series_id": _I}}},
+    {"name": "hub_series_add", "fn": _hub_series_add,
+     "description": "新建一部剧。kind: tv/movie/show; orig_title=原名/英文名(搜资源用); glossary=术语表(每行「原文 = 译名」, 翻译时强制遵循); tid=B站分区。返回 id",
+     "inputSchema": {"type": "object", "properties": {
+         "title": _S, "kind": _S, "orig_title": _S, "glossary": _S, "tid": _I},
+         "required": ["title"]}},
+    {"name": "hub_series_import", "fn": _hub_series_import,
+     "description": "把本机视频收为某剧分集。path 是文件=单集(season/episode 可显式给, 缺省从文件名识别 S01E03/第3集); 是目录=整季。同名外挂字幕自动带上。subtitle: 空=现成字幕优先否则转写 / always / subs_only / never。process=True 接着配字幕烧录→ready, 返回 job_id",
+     "inputSchema": {"type": "object", "properties": {
+         "series_id": _I, "path": _S, "subtitle": _S, "season": _I,
+         "episode": _I, "process": _B}, "required": ["series_id", "path"]}},
+    {"name": "hub_series_publish", "fn": _hub_series_publish,
+     "description": "上传片库分集, 一律「仅自己可见」。platforms 缺省 [bilibili], 只能选支持私密的平台(见 hub_series 的 caps); item_ids 缺省=全部就绪+上次上传失败的分集。B站上传后会回读确认私密。返回 job_id",
+     "inputSchema": {"type": "object", "properties": {
+         "series_id": _I, "platforms": _A,
+         "item_ids": {"type": "array", "items": {"type": "integer"}}},
+         "required": ["series_id"]}},
+    {"name": "hub_find", "fn": _hub_find,
+     "description": "按片名在用户自己接入的搜索源(设置→片库搜索)里找资源, 返回按做种/画质/命中度排序的候选(title/url/kind/size/seeders/season/episode)。expand=True 先用 LLM 把片名扩成原名/英文名。没配搜索源会报错",
+     "inputSchema": {"type": "object", "properties": {"q": _S, "expand": _B},
+                     "required": ["q"]}},
+    {"name": "hub_fetch", "fn": _hub_fetch,
+     "description": "下载一个资源链接并收为某剧分集(magnet/种子走 aria2, 其余走 yt-dlp); process=True 下完接着配字幕烧录。url 通常取自 hub_find 的候选。返回 job_id",
+     "inputSchema": {"type": "object", "properties": {
+         "series_id": _I, "url": _S, "kind": _S, "title": _S, "process": _B},
+         "required": ["series_id", "url"]}},
     {"name": "hub_jobs", "fn": _hub_jobs,
      "description": "近20个后台任务: job_id/状态/结果摘要",
      "inputSchema": {"type": "object", "properties": {}}},

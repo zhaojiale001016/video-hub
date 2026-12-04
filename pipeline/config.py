@@ -49,7 +49,7 @@ def apply_overrides(cfg: dict) -> dict:
     """UI 可编辑层: overrides.json 覆盖 yaml。源列表存在则整体替换。"""
     over = load_overrides()
     for sec in ("settings", "subtitles", "llm", "blacklist",
-                "extra_platforms", "missions", "dub"):
+                "extra_platforms", "missions", "dub", "finder"):
         if isinstance(over.get(sec), dict):
             _deep_merge(cfg.setdefault(sec, {}), over[sec])
     if isinstance(over.get("sources"), list):

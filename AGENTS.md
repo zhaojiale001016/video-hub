@@ -8,11 +8,11 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 20 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) |
+| `pipeline/` | 22 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) series(私人片库: 剧/季/集+仅自己可见) finder(片库搜索中台+aria2/yt-dlp 下载后端) |
 | `web/app.py` | FastAPI 控制台后端, 全部 API + 后台任务 + 调度器 + 启动调和 |
-| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由九视图: dashboard/queue/library/studio/insights/sources/platforms/jobs/settings) |
+| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由十视图: dashboard/queue/library/studio/insights/shows/sources/platforms/jobs/settings) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
-| `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(23 个 hub_* 工具进 dsh 工具系统) |
+| `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(29 个 hub_* 工具进 dsh 工具系统) |
 | `vendor/sau/` | social-auto-upload vendored 副本(见 PATCHES.md 本地补丁清单) |
 | `vendor/douyindl/` | cacity/VideoHub 抖音解析链 vendored 副本(见 PATCHES.md; F2→DLPanda→HelloTik→PeanutDL) |
 | `config/` | sources.yaml(私有)+example+overrides.json(私有,UI写入) |
@@ -40,6 +40,11 @@
 - **观众语言成本**: `pipeline/audience.py` 统一评估低语言成本/视觉驱动适配。源级 `language_cost`(low/medium/high) 是人工强先验; 标题/简介/分类/tags 里的集锦、过程、现场、风光、动作词加分, 解说、访谈、纪录片、分析词降分。`settings.commentary_filter_lines` 缺省等同 `["*"]`(显式空列表才关闭), 命中的线在轮询入库前按标题硬过滤解说向内容, `commentary_keywords` 可覆盖词表。剪辑侧 `is_visual_first` 会切到动作/场景密度优先, 不把长篇外语旁白当看点。
 - **清晰度下限**: 源级 `min_height` 是 yt-dlp 格式硬下限, 与 `max_height` 组成清晰度窗口; 不达标宁可跳过也不悄悄降级到低清; yt-dlp 前置格式窗口 + 下载后 ffprobe 双保险(覆盖抖音专用链), `QualityFloorError` 记 skipped 不进 failed。UI 加源可配 `language_cost/min_height`。
 
+- **私人片库(series)**: sqlite v8 增 `series` 表 + `items.series_id/season/episode/visibility`(v9 加 `series.tid` 剧集级 B站分区)。分集是 `platform=local` 的普通条目(走原处理链), 经 `series.add_file` 入库(不剪片头——保字幕时间轴; 同名外挂字幕自动带上)。判片库一律用 `series.is_series(item)`(=有 `series_id`), 语义差异: 标题固定「剧名 SxxEyy」走 `series.meta` 不经 LLM; 免同名自查(整季标题天生相似); 不占/不受 `daily_upload_limit`; 不进 publish-all(Web 与 CLI 都过滤); 封面策略缺省 plain(不花 LLM 压钩子字); 「重生成」对分集=按模板复位; 改剧名/集号时只重算仍是模板标题的未发布分集(手改过的不动); 私密稿的 `required_platforms` 只含有私密能力的平台; `series_keep_files`(默认开)时发布后不删文件——删文件判定统一走 `uploader._should_delete`
+- **仅自己可见**: `multipub.is_private(item)`(片库分集恒真, 其余看 `visibility=="private"`)。能力登记在 `multipub.PRIVATE_OK`(当前仅 youtube `--visibility private`) + B站 `uploader._bili_private_args`(探测 biliup 是否有 `--is-only-self`)。**不支持的平台/二进制必须拒投该腿, 绝不能降级成公开发出**——不要走 `--extra-fields is_only_self`(社区有不生效报告)。给新平台加私密: 先在 vendor/sau 上传器实现并实测, 再登记 `PRIVATE_OK`; `/api/series/caps` 是前端禁选依据。B站私密投稿后必经 `_bili_verify_private`(`biliup show` 回读 `is_only_self`)记进 `extra_pub.bilibili.private`, false 时写 fail_reason 醒目告警; 私密稿对公共 view API 恒 -404, `verify_published` 必须跳过它们(否则误判下架)。实测基线: biliup-cli 1.3.5 + `--submit app` 私密生效(0.2.4 无此参数, 备份在 `data/biliup-0.2.4.bak`)
+- **影视片源适配**: 「字幕是不是中文」一律用 `subtitle._is_zh`(按行判, 排除假名)——只看有无汉字(`_has_cjk`)会把日语当中文而跳过翻译; 烧录音轨参数走 `subtitle._audio_args`: 单条 aac/mp3 原样 copy, DTS/无损/多音轨只留第一条并转 AAC 立体声(否则 mp4 里播不出声), 输出恒 `-pix_fmt yuv420p`(10-bit 片源)。实测基线: 40 分钟 720p + 852 条字幕 转写→翻译→烧录全程约 10 分钟(M 系 mps + kscc)
+- **熟肉增强**: 字幕来源优先级 外挂字幕 → 内嵌文本轨(`subtitle.extract_embedded`, 仅 platform=local) → whisper 转写。片库分集翻译带 `ctx`(术语表 + 上文 6 行译文, `series.with_context` 挂 `_glossary`); 非片库条目提示词不变。翻译/片名归一经 `llm.for_task(cfg, task)` 取 `llm.profiles.<task>` 覆盖层——新增 LLM 任务想单独接模型就登记 `llm.TASKS`
+- **搜索中台**: `pipeline/finder.py` 只做协议适配(torznab/ytdlp/http 模板), **不内置任何资源站**, 源全在 `finder.providers`(用户自配)。LLM 只扩展检索词, 不产出下载地址; 排序是本地可解释打分。下载: magnet/torrent→aria2 JSON-RPC, 其余→yt-dlp, 产物经 `series.add_file(move=True)` 收入后清临时目录 `data/fetch/<hash>`。密钥类字段(`api_key`/`aria_secret`)回显恒掩码 `***`, PUT 时掩码值不写回(`_merge_keyed`); 设置键名不能含数字(`test_settings_ui_matches_schema` 的正则只认 `[a-z_]`)
 - **源列表持久化**: UI 增删改源写回 `sources.yaml`(`_persist_sources`), **不进 overrides**——列表型数据进覆盖层会快照遮蔽 yaml 后续手工编辑; overrides 只放标量/dict 型设置
 - **ready 出水口**: `_prune_stale_ready` 每日任务, `ready_stale_days`(默认12,0=关)+`ready_stale_by_line` 按线收紧; 只清订阅源稿(origin=feed), 本地导入豁免
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目

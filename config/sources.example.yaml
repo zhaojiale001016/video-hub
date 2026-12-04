@@ -131,6 +131,25 @@ llm:
   #   gaming: "B站游戏区风格：突出高光操作/版本热点，可用【游戏名】前缀"
   #   cooking: "B站美食区风格：突出食欲感和过程治愈，口语化"
   base_url: "https://api.deepseek.com/v1"
+  # 按任务单独接模型(可选): 留空的字段跟随上面的全局配置。任务: translate=字幕翻译 / search=片库片名归一
+  # api_key 可直接填(建议走设置页, 写入本机私有的 overrides.json), 或用 api_key_env 指环境变量
+  # profiles:
+  #   translate: {backend: "api", model: "deepseek-chat", base_url: "https://api.deepseek.com/v1", api_key_env: "LLM_API_KEY"}
+  #   search:    {backend: "api", model: "gpt-4o-mini", base_url: "https://api.openai.com/v1", api_key: "sk-..."}
+
+# 片库搜索中台(控制台「片库」页): 按片名搜你自己接入的搜索源 → 下载 → 收为分集。
+# 片库分集一律「仅自己可见」上传、只手动上传、标题固定「剧名 SxxEyy」。
+# settings.series_keep_files(默认 true): 片库分集上传后保留本地文件, 不受 delete_after_publish 影响
+# finder:
+#   llm_expand: true               # 搜索前用 LLM 把片名扩成原名/英文名
+#   aria_rpc: "http://127.0.0.1:6800/jsonrpc"   # 磁力/种子下载后端: brew install aria2 && aria2c --enable-rpc -D
+#   aria_secret: ""                # aria2c --rpc-secret 的值(没设留空)
+#   fetch_timeout_h: 24
+#   providers:                     # 搜索源, 名字任取(小写slug); 不内置任何站点
+#     prowlarr: {kind: "torznab", url: "http://127.0.0.1:9696/1/api", api_key: "xxx"}   # Prowlarr/Jackett 的 Torznab 地址
+#     yt:       {kind: "ytdlp", prefix: "ytsearch"}                                       # yt-dlp 站内搜索前缀
+#     myapi:    {kind: "http", url: "https://example.com/api/search?q={q}", proxy: true,  # 自定义 JSON 接口
+#                items: "data.list", fields: {title: "name", url: "magnet", size: "size", seeders: "seeds"}}
 
 # 多平台投递(登录: cli.py login-ks / login-sph 扫码)
 # 附加发布平台: 13 个 sau 视频平台均可勾选(设置面板直接勾)

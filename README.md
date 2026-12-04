@@ -219,6 +219,7 @@ subtitles:
 | 素材库 | 单链接采集；标题/简介/标签/UP主/字幕全文搜索；媒体信息、QA、剪辑子资产一览；一键重探测 |
 | 创作工坊 | 选母素材 → 查看证据包 → AI/人工剪辑计划 → 渲染 9:16/16:9/1:1/4:3 短片 → QA → 预览/转发布 |
 | 数据运营 | 发布日历/队列、B站指标回流聚合，按平台/内容线/标题风格/封面风格对比，LLM/规则生成下周建议 |
+| 片库 | 私人剧集库：建剧 → 按片名搜自己接入的搜索源或导入本机文件/整季目录 → 现成字幕优先、否则转写翻译（术语表保人名一致）并烧录 → 手动上传，一律**仅自己可见**（当前支持 B站，需 biliup ≥ 带 `--is-only-self` 的版本；上传后回读确认私密）；不进批量发布、不占每日投稿额度 |
 | 订阅源 | 启停/增删源，查看每个源最近一轮的发现/新增/跳过数与报错；支持 RSS/Atom 及关键词/时长过滤 |
 | 平台 | 登录态、启用开关、扫码登录、创作中心直达、分平台参数 |
 | 任务 | 进行中任务的实时日志与进度；跨重启的任务历史 |
@@ -394,7 +395,7 @@ video-hub 不止有 Web 控制台——四种方式让 AI 工具直接驱动整�
 
 **1. DeepSeek Harness 原生插件（dsh 用户首选）**
 
-`plugins/dsh-video-hub/` 是标准 dsh bundle 包，装到你的 DSH 后 23 个 `hub_*` 工具进原生工具系统（非外挂 MCP），会话里直接说"把 ready 队列发掉""1372 改个标题"：
+`plugins/dsh-video-hub/` 是标准 dsh bundle 包，装到你的 DSH 后 29 个 `hub_*` 工具进原生工具系统（非外挂 MCP），会话里直接说"把 ready 队列发掉""1372 改个标题"：
 
 - **插件市场**：DSH Plugins → 开「Custom plugin indexes」→ Discover 添加源 `https://zhaojiale001016.github.io/video-hub/dsh-index.json` → 搜 video-hub 一键安装
 - **命令行**：`dsh plugin --profile <p> add 'zhaojiale001016/video-hub#path:/plugins/dsh-video-hub'`
@@ -406,7 +407,7 @@ video-hub 不止有 Web 控制台——四种方式让 AI 工具直接驱动整�
 
 **2. MCP Server（一次接入全 MCP 生态）**
 
-`mcp_server.py` 是零依赖 stdio MCP server（只需 httpx），暴露 23 个 `hub_*` 工具。
+`mcp_server.py` 是零依赖 stdio MCP server（只需 httpx），暴露 29 个 `hub_*` 工具。
 要求管理服务在跑（`cli.py serve`/常驻）。客户端配置：
 
 ```json

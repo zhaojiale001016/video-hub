@@ -17,6 +17,17 @@ const RESP = {
   "/api/tids": {"21": "生活-日常"},
   "/api/stats": {counts: {failed: 391, ready: 2, new: 5, downloaded: 1}, login_ok: true, extra_login: {douyin: false},
                  line_icons: {relax: ["🧼", "解压"]}, disk_free_gb: 80, published_today: 1, daily_limit: 3},
+  "/api/series": {series: [{id: 3, title: "黑镜<b>", kind: "tv", episodes: 2, ready: 1, published: 0, cover_url: ""}]},
+  "/api/series/3": {series: {id: 3, title: "黑镜<b>", orig_title: "Black Mirror", kind: "tv", glossary: "Lacie = 蕾西", collection: ""},
+    episodes: [{id: 51, status: "ready", season: 3, episode: 1, title: "黑镜 S03E01", duration: 3600, file_path: "/d/51/video_sub.mp4",
+                extra_pub: JSON.stringify({youtube: {ok: true, name: "YouTube"}, bilibili: {ok: true, name: "B站", private: true},
+                                           kuaishou: {ok: true, name: "快手", private: false, msg: "当前公开"}})},
+               {id: 52, status: "new", season: 0, episode: 0, title: "黑镜", duration: 0, file_path: "/d/52/video.mkv", extra_pub: ""}]},
+  "/api/series/caps": {env: {subtitles: true, burn: true, llm: false},
+                       platforms: {bilibili: {name: "B站", private: true, logged_in: true}, youtube: {name: "YouTube", private: true, logged_in: false},
+                                   douyin: {name: "抖音", private: false, hint: "上传器暂不支持仅自己可见"}}},
+  "/api/finder/search": {queries: ["黑镜", "Black Mirror"], errors: {broken: "boom"},
+    results: [{provider: "prowlarr", kind: "magnet", title: "Black.Mirror.S03E01.1080p<i>", url: "magnet:?xt=urn:btih:A", size: 1500000000, seeders: 120, season: 3, episode: 1, quality: "1080p"}]},
 };
 const ctx = vm.createContext({
   document: {
@@ -233,6 +244,66 @@ assert.equal(run(`view`), "insights");
 assert.ok(els.view.innerHTML.includes("发布日历") || els.insCal.innerHTML.includes("没有定时"), "数据运营骨架缺失");
 assert.ok(calls.some(c => c[0] === "/api/analytics/overview") && calls.some(c => c[0] === "/api/calendar"), "数据运营没拉分析/日历接口");
 
+// —— 片库: 列表 → 剧集页(找资源/导入/分集/上传) → 请求体 ——
+run(`go("shows")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+assert.equal(run(`view`), "shows");
+assert.ok(els.nav.innerHTML.includes("go('shows')") && els.nav.innerHTML.includes("片库"), "侧栏缺片库入口");
+assert.ok(els.view.innerHTML.includes("一律仅自己可见") && els.view.innerHTML.includes("showCreate("), "片库列表骨架缺失");
+assert.ok(els.showsGrid.innerHTML.includes("go('shows','3')") && els.showsGrid.innerHTML.includes("黑镜&lt;b&gt;") && els.showsGrid.innerHTML.includes("2 集"), els.showsGrid.innerHTML);
+run(`go("shows", "3")`);
+await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+let sv = els.view.innerHTML;
+assert.ok(sv.includes("找资源") && sv.includes("导入本机文件") && sv.includes("术语表") && sv.includes("仅自己可见"), "剧集页骨架缺失");
+assert.ok(sv.includes('value="Black Mirror"') && sv.includes("Lacie = 蕾西"), "搜索框应预填原名, 术语表应回显");
+assert.ok(els.showEps.innerHTML.includes("S03E01") && els.showEps.innerHTML.includes("正片") && els.showEps.innerHTML.includes("✓ YouTube")
+          && els.showEps.innerHTML.includes("openDrawer(51)"), els.showEps.innerHTML);
+assert.ok(els.showEps.innerHTML.includes("✓ B站 · 私密") && els.showEps.innerHTML.includes("⚠ 快手 当前公开"), "私密回读结论没体现在分集行");
+assert.equal(els.showEpCnt.textContent, "共 2 集 · 就绪 1 · 已上传 0");
+// 不支持私密的平台禁选; B站可用且已登录时默认勾上; 未登录的给提示
+const sp = els.showPlats.innerHTML.replace(/\n\s*/g, " ");
+assert.ok(/data-pl="bilibili"[^>]*> <input type="checkbox" class="show-plat"\s+checked>/.test(sp), sp);
+assert.ok(/data-pl="youtube"[^>]*> <input type="checkbox" class="show-plat"\s+>/.test(sp) && sp.includes("未登录"), sp);
+assert.ok(/data-pl="douyin"[^>]*> <input type="checkbox" class="show-plat" disabled\s*>/.test(sp) && sp.includes("上传器暂不支持仅自己可见"), sp);
+// 熟肉链路体检: 翻译模型不可用要在页面顶上直说
+assert.ok(sv.includes("翻译模型不可用") && !sv.includes("字幕功能未启用"), "熟肉体检提示缺失");
+// 分集行动作: 就绪的可单集上传, 未处理的可处理, 都能改集号
+const er = els.showEps.innerHTML;
+assert.ok(er.includes("showPublish(this,51)") && er.includes("downloadOne(52,this)") && er.includes("showRenumber(52)") && !er.includes("showPublish(this,52)"), er);
+// 抽屉: 片库分集带私密徽标, 不支持私密的平台不可勾, 「重生成」换成「复位标题」
+run(`platsInfo = {bilibili: {name: "B站", enabled: true, private: true}, douyin: {name: "抖音", enabled: true, private: false}}; platsReady = true;
+     curItems = [{id: 51, status: "ready", series_id: 3, platform: "local", line: "series", title: "黑镜 S03E01", tags: [], tid: 21, copyright: 1,
+                  file_path: "/d/51/video_sub.mp4", pub_platforms: "", extra_pub: "{}"}]`);
+await run(`openDrawer(51)`);
+const pdw = els.drawer.innerHTML.replace(/\n\s*/g, " ");
+assert.ok(pdw.includes("仅自己可见") && pdw.includes("复位标题") && !pdw.includes("重生成"), "片库分集抽屉缺私密徽标/复位标题");
+assert.ok(/class="dwpl" data-pl="bilibili"/.test(pdw) && !/class="dwpl" data-pl="douyin"/.test(pdw) && pdw.includes("该平台不支持仅自己可见"), "抽屉里不支持私密的平台应禁选");
+run(`closeDrawer(); platsReady = false`);
+assert.equal(run(`isPrivate({visibility: "private"}) && !isPrivate({series_id: 0, visibility: ""})`), true);
+// 搜索: 候选表转义站外标题, 单源报错可见
+run(`for (const id of ["showQ","showExpand","showPath","showSubPol","showTitle","showOrig","showColl","showKind","showGloss"]) $(id)`);
+els.showQ.value = "黑镜"; els.showExpand.checked = true;
+calls.length = 0;
+await run(`showSearch()`);
+assert.deepEqual(JSON.parse(calls[0][1].body), {q: "黑镜", expand: true});
+const sc = els.showCands.innerHTML;
+assert.ok(sc.includes("Black.Mirror.S03E01.1080p&lt;i&gt;") && !sc.includes("<i>") && sc.includes("1.50 GB") && sc.includes(">120<")
+          && sc.includes("prowlarr · magnet") && sc.includes("broken: boom") && sc.includes("showFetch("), sc);
+// 导入: 路径+字幕策略进 POST 体
+els.showPath.value = "/tv/Black.Mirror.S03"; els.showSubPol.value = "subs_only";
+calls.length = 0;
+await run(`showImport()`);
+assert.equal(calls[0][0], "/api/series/3/import");
+assert.deepEqual(JSON.parse(calls[0][1].body), {path: "/tv/Black.Mirror.S03", subtitle: "subs_only", process: true});
+// 保存剧集信息
+els.showTitle.value = "黑镜"; els.showOrig.value = "Black Mirror"; els.showColl.value = "黑镜合集"; els.showKind.value = "tv"; els.showGloss.value = "A = 甲";
+calls.length = 0;
+await run(`showSave()`);
+assert.equal(calls[0][1].method, "PATCH");
+assert.deepEqual(JSON.parse(calls[0][1].body), {title: "黑镜", orig_title: "Black Mirror", collection: "黑镜合集", kind: "tv", glossary: "A = 甲", tid: 0});
+assert.equal(run(`fmtSize(0)`), "—");
+assert.equal(run(`epTag({season: 0, episode: 7})`), "E07");
+
 // —— 分平台文案: 抽屉控件渲染, save 时 platform_meta 进 PATCH ——
 run(`curItems = [{id: 40, status: "ready", line: "relax", title: "T", tags: ["a"], tid: 21, copyright: 1,
   file_path: "/x/v.mp4", pub_platforms: "", extra_pub: "{}", platform_meta: JSON.stringify({douyin:{title:"抖音版",tags:["短"]}})}]`);
@@ -267,8 +338,16 @@ assert.equal(srcBody.language_cost, "low");
 assert.equal(srcBody.min_height, "720");
 
 // —— 设置: 每个字段都能渲染; 通知是结构化表单 ——
-run(`_cfg = {settings: {notify: {bark: "https://b/k/", email: {host: "smtp.x", ssl: false}}, idle_window: "02:00-07:00"}, dub: {enabled: true, backend: "edge"}, subtitles: {policy: {relax: "never"}}}`);
+run(`_cfg = {settings: {notify: {bark: "https://b/k/", email: {host: "smtp.x", ssl: false}}, idle_window: "02:00-07:00"}, dub: {enabled: true, backend: "edge"}, subtitles: {policy: {relax: "never"}},
+  llm: {profiles: {translate: {backend: "api", model: "deepseek-chat", api_key: "***"}}},
+  finder: {providers: {prowlarr: {kind: "torznab", url: "http://127.0.0.1:9696/1/api", api_key: "***"}, yt: {kind: "ytdlp", prefix: "ytsearch", enabled: false}}}}`);
 const allFields = run(`SGROUPS.map(g => g[2].map(f => settingField(...f)).join("")).join("")`);
+// 按任务接模型: 结构化表单回显; 搜索源: 每源一行, yt-dlp 前缀回显在地址栏, 停用的不勾
+assert.ok(allFields.includes('id="prof-translate-model"') && allFields.includes('value="deepseek-chat"') && allFields.includes('id="prof-search-api_key"'), "llm.profiles 表单缺失");
+assert.ok(allFields.includes('<option value="api" selected>'), "任务模型后端未回显");
+const af = allFields.replace(/\n\s*/g, " ");
+assert.ok(/data-pl="prowlarr">.*?value="http:\/\/127\.0\.0\.1:9696\/1\/api".*?class="prov-on" checked/.test(af), "搜索源行缺失");
+assert.ok(/data-pl="yt">.*?value="ytsearch".*?class="prov-on" >/.test(af) && allFields.includes("provAdd('cfg-finder.providers')"), "yt-dlp 搜索源行/添加按钮缺失");
 assert.ok(allFields.includes('id="ntf-bark"') && allFields.includes('value="https://b/k/"'));
 assert.ok(allFields.includes('id="ntf-email-host"') && allFields.includes('value="smtp.x"') && allFields.includes('id="ntf-email-ssl" >'));
 assert.ok(allFields.includes('id="cfg-dub.enabled" checked') && allFields.includes('value="02:00-07:00"'));

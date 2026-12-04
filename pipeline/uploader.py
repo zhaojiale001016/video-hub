@@ -94,6 +94,47 @@ def effective_copyright(item: dict, cfg: dict) -> int:
                or C.get_setting(cfg, "default_copyright", 1) or 1)
 
 
+_BILI_HELP: dict[str, str] = {}
+
+
+_BILI_PRIVATE_HINT = ("当前 biliup 不支持 --is-only-self(仅自己可见), 已拒投B站腿(未发出); "
+                      "请升级 biliup 到带该参数的版本")
+
+
+def _bili_private_args(cfg: dict) -> list[str] | None:
+    """B站「仅自己可见」投稿参数; 二进制不支持时返回 None(调用方拒投该腿)。
+    老版 biliup 只有 --extra-fields 可塞 is_only_self, 但社区有不生效的报告——
+    不生效=私密稿被公开发出, 所以不走这条不可靠的路。按 upload --help 探测, 每个二进制只探一次。"""
+    b = _bin(cfg)
+    if b not in _BILI_HELP:
+        try:
+            _BILI_HELP[b] = subprocess.run([b, "upload", "--help"], capture_output=True,
+                                           text=True, timeout=15).stdout or ""
+        except Exception:
+            _BILI_HELP[b] = ""
+    return ["--is-only-self", "1"] if "--is-only-self" in _BILI_HELP[b] else None
+
+
+def _bili_verify_private(cfg: dict, bvid: str) -> bool | None:
+    """投稿后回读稿件详情(biliup show)核对 is_only_self: True=确认私密 False=B站记录为公开
+    None=没读到(网络/老版无 show)。参数被服务端忽略时稿件会公开, 必须回读而不是信命令行。"""
+    try:
+        out = subprocess.run([_bin(cfg), "-u", _cookie(cfg), "show", bvid],
+                             capture_output=True, text=True, timeout=60).stdout or ""
+    except Exception:
+        return None
+    m = re.search(r'"is_only_self"\s*:\s*(\d+)', out)
+    return None if not m else m.group(1) == "1"
+
+
+def _should_delete(item: dict, cfg: dict) -> bool:
+    """发布后是否删本地文件: 片库分集默认保留(series_keep_files), 其余跟 delete_after_publish。"""
+    if not C.get_setting(cfg, "delete_after_publish", False):
+        return False
+    from . import series
+    return not (series.is_series(item) and series.keep_files(cfg))
+
+
 def build_upload_cmd(item: dict, cfg: dict) -> list[str]:
     from . import pmeta
     pv = pmeta.variant(item, "bilibili")
@@ -111,7 +152,14 @@ def build_upload_cmd(item: dict, cfg: dict) -> list[str]:
     if pv.get("cover_path") and pv.get("cover_mode") != "auto":
         cmd += ["--cover", pv["cover_path"]]
     # 转载稿(copyright=2)不支持活动(B站 code 21071); 自制稿才传 mission-id
-    if cr == 1 and item.get("mission_id"):
+    from . import multipub
+    private = multipub.is_private(item)
+    if private:
+        pa = _bili_private_args(cfg)
+        if pa is None:
+            raise PublishError(_BILI_PRIVATE_HINT)
+        cmd += pa
+    if cr == 1 and item.get("mission_id") and not private:
         cmd += ["--mission-id", str(item["mission_id"])]
     dtime = pv.get("dtime") or item.get("dtime")
     # 过期/临期 dtime(重试时原计划已过点)不再传给 biliup, 直接即时发;
@@ -140,6 +188,8 @@ def required_platforms(item: dict, cfg: dict) -> set:
     from . import multipub
     sel = selected_platforms(item)
     deliverable = {"bilibili"} | set(multipub.enabled_platforms(cfg))
+    if multipub.is_private(item):       # 私密稿: 没有私密能力的平台不算目标(不投, 也不算欠投)
+        deliverable = {p for p in deliverable if multipub.supports_private(p)}
     return deliverable if sel is None else (set(sel) & deliverable)
 
 
@@ -221,10 +271,22 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     if item.get("bvid"):
         done.add("bilibili")
     from . import multipub
+    from . import series as _series
+    private = multipub.is_private(item)
+    in_series = _series.is_series(item)
+    if in_series:
+        item["_collection"] = ((db.get_series(item["series_id"]) or {}).get("collection") or "").strip()
     enabled_multi = multipub.enabled_platforms(cfg)
     want_bili = (sel is None or "bilibili" in sel) and "bilibili" not in done
     base = enabled_multi if sel is None else [p for p in sel if p != "bilibili"]
     multi_wanted = {p for p in base if p in enabled_multi and p not in done}
+    if private:
+        # 私密稿只走有私密能力的平台: 其余平台直接不进目标(publish_to 里还有一道拒投兜底)
+        dropped = {p for p in multi_wanted if not multipub.supports_private(p)}
+        multi_wanted -= dropped
+        if dropped and not multi_wanted and not want_bili and not done:
+            raise PublishError("勾选的平台都不支持「仅自己可见」: "
+                               + "、".join(multipub.PLATFORMS.get(p, p) for p in sorted(dropped)))
 
     if not want_bili and not multi_wanted:
         # 勾选平台全部已成功过 → 只补状态不重投;
@@ -232,12 +294,13 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         if not done:
             raise PublishError("勾选的平台均未启用或未知，无成功投递腿")
         db.mark_published(item_id, item.get("bvid") or "", "全部平台已投递(去重)")
-        if C.get_setting(cfg, "delete_after_publish", False):
+        if _should_delete(item, cfg):
             _delete_files(item, db)
         return item.get("bvid") or ""
 
     # —— 条目级拦截(全平台腿生效, 不只B站; 已有成功腿=内容已审过, 补投不重检) ——
-    if item.get("title") and not done:
+    # 片库分集免同名自查: 「剧名 S01E01/E02」天生高度相似, 查了整季只能发一集
+    if item.get("title") and not done and not in_series:
         from . import precheck as _pc
         for dup in db.list_items(status="published", limit=1000):
             t = dup.get("title") or ""
@@ -245,7 +308,8 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                       or _pc._collision_sim(t, item["title"]) >= 0.9):
                 raise PublishError(
                     f"标题与已发布 #{dup['id']} 高度相似(全平台拦截), 请改标题或跳过")
-    check_daily_limit(db, cfg)      # 全局限额: sau-only 稿件同样受控
+    if not in_series:               # 片库分集手动私密上传, 不占也不受公开投稿日限额
+        check_daily_limit(db, cfg)      # 全局限额: sau-only 稿件同样受控
     # 本地原创稿不做撞稿预检: 它防的是"搬别人搬过的稿", 拿自己的原创标题去搜
     # 只会被别人的相似标题误拦(≥autoskip 还会自动删文件)。同名自查上面照常生效
     if not force and not done and item.get("platform") != "local":      # 撞稿预检: 各目标平台逐平台搜
@@ -304,7 +368,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         _prog.clear(item_id)
         if any(r["ok"] for r in extra):
             db.mark_published(item_id, item.get("bvid") or "", "仅多平台投递")
-            if C.get_setting(cfg, "delete_after_publish", False) \
+            if _should_delete(item, cfg) \
                     and all_selected_done(item, cfg, merged):
                 _delete_files(item, db)
             return item.get("bvid") or ""
@@ -318,6 +382,8 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     bili_block = None
     if cr == 2 and not item.get("source_url"):
         bili_block = "转载投稿必须有 source_url"
+    elif private and _bili_private_args(cfg) is None:
+        bili_block = _BILI_PRIVATE_HINT
 
     from . import progress
     bvid, out = "", ""
@@ -328,7 +394,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         log.warning("item %s B站域阻断(其余平台照常): %s", item_id, bili_block)
     else:
         # 自制稿(1)才允许参加活动: 转载稿B站 code 21071 拒收
-        if cr == 1 and not item.get("mission_id"):
+        if cr == 1 and not item.get("mission_id") and not private:   # 私密稿不参加活动
             from . import missions
             m = missions.pick_mission(cfg, item.get("line", ""), item)
             if m:
@@ -350,6 +416,11 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="ignore")
         parts, last, t0 = [], "", _t.time()
+        # 上传时限按体积放宽: 基础 1 小时, 每 GB 再加半小时(整集剧 2~4GB 在慢上行下 1 小时传不完)
+        try:
+            up_limit = 3600 + Path(item["file_path"]).stat().st_size / (1 << 30) * 1800
+        except OSError:
+            up_limit = 3600
         try:
             import codecs as _cd
             import os as _os
@@ -357,11 +428,11 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
             fd = proc.stdout.fileno()
             dec = _cd.getincrementaldecoder("utf-8")("replace")
             while True:
-                if _t.time() - t0 > 3600:
+                if _t.time() - t0 > up_limit:
                     proc.kill()
                     break
                 # select 轮询: biliup 静默挂死时 read(1) 会永久阻塞,
-                # 这里每分钟醒一次让 3600s 上限真正生效
+                # 这里每分钟醒一次让时限真正生效
                 r, _, _ = _sel.select([fd], [], [], 60)
                 if not r:
                     continue
@@ -397,6 +468,14 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         if proc.returncode == 0 and m:
             bvid = m.group(0)
             results["bilibili"] = {"ok": True, "name": "B站", "bvid": bvid}
+            if private:
+                # 私密回读: False 时稿件已公开在线上, 只能醒目记账让用户立刻去处理
+                pv_ok = _bili_verify_private(cfg, bvid)
+                if pv_ok is not None:
+                    results["bilibili"]["private"] = pv_ok
+                if pv_ok is False:
+                    results["bilibili"]["msg"] = "B站未按「仅自己可见」收稿, 稿件当前公开! 请立即到稿件管理改为仅自己可见或删除"
+                    log.error("item %s %s 私密回读失败: is_only_self=0", item_id, bvid)
         else:
             results["bilibili"] = {"ok": False, "name": "B站",
                                    "msg": errfmt.summarize(out[-1500:])}
@@ -425,7 +504,9 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     if bvid or any(r["ok"] for r in extra):
         db.mark_published(item_id, bvid or item.get("bvid") or "",
                           out[-1000:] if bvid else "多平台投递成功(B站未成功)")
-        if C.get_setting(cfg, "delete_after_publish", False) \
+        if results.get("bilibili", {}).get("private") is False:
+            db.update(item_id, fail_reason=results["bilibili"]["msg"])
+        if _should_delete(item, cfg) \
                 and all_selected_done(item, cfg, results):
             _delete_files(item, db)
         return bvid or item.get("bvid") or ""
@@ -480,8 +561,9 @@ def verify_published(cfg: dict, db: DB, max_age: int = 86400) -> list[dict]:
     out = []
     for it in db.published_unverified(max_age):
         bvid = it.get("bvid")
-        if not bvid:   # 仅多平台投递的条目没有bvid, 无需B站复核
-            db.mark_verified(it["id"])
+        # 私密稿对公共 view API 恒为 -404, 走下面的复核会被误判成"已下架"
+        if not bvid or it.get("series_id") or it.get("visibility") == "private":
+            db.mark_verified(it["id"])   # 仅多平台投递的条目没有bvid, 无需B站复核
             continue
         try:
             r = httpx.get("https://api.bilibili.com/x/web-interface/view",

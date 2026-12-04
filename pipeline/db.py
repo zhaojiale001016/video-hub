@@ -91,6 +91,19 @@ MIGRATIONS = [
          item_id UNINDEXED, tokenize='trigram');""",
     # v7: 发现期播放量——下载挑选的质量信号(NULL=未捕获/太新无数据, 与0次播放区分)
     """ALTER TABLE items ADD COLUMN view_count INTEGER DEFAULT NULL;""",
+    # v8: 私人片库——剧/季/集分组 + 条目级可见性(''=公开 / private=仅自己可见)
+    """CREATE TABLE IF NOT EXISTS series (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         title TEXT NOT NULL, orig_title TEXT DEFAULT '', kind TEXT DEFAULT 'tv',
+         year TEXT DEFAULT '', glossary TEXT DEFAULT '', collection TEXT DEFAULT '',
+         note TEXT DEFAULT '', created_at INTEGER, updated_at INTEGER);
+       ALTER TABLE items ADD COLUMN series_id INTEGER DEFAULT 0;
+       ALTER TABLE items ADD COLUMN season INTEGER DEFAULT 0;
+       ALTER TABLE items ADD COLUMN episode INTEGER DEFAULT 0;
+       ALTER TABLE items ADD COLUMN visibility TEXT DEFAULT '';
+       CREATE INDEX IF NOT EXISTS idx_items_series ON items(series_id);""",
+    # v9: 剧集级 B站分区(分集入库时继承; 0=默认分区)
+    """ALTER TABLE series ADD COLUMN tid INTEGER DEFAULT 0;""",
 ]
 
 
@@ -445,10 +458,57 @@ class DB:
         return out
 
     def published_today(self) -> int:
+        """今日已发布数(每日投稿限额用)。片库条目是手动私密上传, 不占公开投稿额度。"""
         start = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
         return self.conn.execute(
-            "SELECT COUNT(*) c FROM items WHERE published_at >= ?", (start,)
-        ).fetchone()["c"]
+            "SELECT COUNT(*) c FROM items WHERE published_at >= ? AND COALESCE(series_id,0)=0",
+            (start,)).fetchone()["c"]
+
+    # ── v8 私人片库 ──
+    _SERIES_COLS = ("title", "orig_title", "kind", "year", "glossary", "collection", "note", "tid")
+
+    def insert_series(self, title: str, **fields) -> int:
+        now = _now()
+        cols = {"title": title, **{k: v for k, v in fields.items() if k in self._SERIES_COLS}}
+        keys = list(cols)
+        with self._lock:
+            cur = self.conn.execute(
+                f"INSERT INTO series ({','.join(keys)},created_at,updated_at) "
+                f"VALUES ({','.join('?' * len(keys))},?,?)", (*cols.values(), now, now))
+            self.conn.commit()
+            return cur.lastrowid
+
+    def get_series(self, series_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM series WHERE id=?", (series_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_series(self) -> list[dict]:
+        """片库列表, 带分集数与各状态计数(episodes/ready/published)。"""
+        return [dict(r) for r in self.conn.execute(
+            """SELECT s.*, COUNT(i.id) episodes,
+                      SUM(i.status='ready') ready, SUM(i.status='published') published
+               FROM series s LEFT JOIN items i ON i.series_id=s.id
+               GROUP BY s.id ORDER BY s.updated_at DESC, s.id DESC""").fetchall()]
+
+    def update_series(self, series_id: int, **fields):
+        fields = {k: v for k, v in fields.items() if k in self._SERIES_COLS}
+        fields["updated_at"] = _now()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self._lock:
+            self.conn.execute(f"UPDATE series SET {cols} WHERE id=?", (*fields.values(), series_id))
+            self.conn.commit()
+
+    def delete_series(self, series_id: int):
+        """删剧集分组; 分集条目保留(解除归属), 文件与发布记录不动。"""
+        with self._lock:
+            self.conn.execute("UPDATE items SET series_id=0 WHERE series_id=?", (series_id,))
+            self.conn.execute("DELETE FROM series WHERE id=?", (series_id,))
+            self.conn.commit()
+
+    def series_items(self, series_id: int) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM items WHERE series_id=? ORDER BY season, episode, id",
+            (series_id,)).fetchall()]
 
     def downloaded_today(self) -> int:
         """今日完成下载的条数，用于每日下载额度。"""

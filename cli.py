@@ -179,6 +179,8 @@ def main():
     elif args.cmd == "publish-all":
         limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
         for it in db.list_items(status="ready", limit=10 ** 6):
+            if it.get("series_id"):         # 片库分集只手动上传, 不进批量发布
+                continue
             if db.published_today() >= limit:
                 print(f"达到每日上限 {limit}")
                 break
