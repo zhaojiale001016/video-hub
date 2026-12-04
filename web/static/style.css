@@ -421,3 +421,15 @@ dialog.lightbox video { width: 100%; max-height: 82vh; border-radius: 9px; displ
 .prov-rows { display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; }
 .prov { display: grid; grid-template-columns: 120px 190px minmax(0, 1fr) 150px auto auto; gap: 8px; align-items: center; }
 .prof { display: grid; grid-template-columns: 110px 150px 150px minmax(0, 1fr) 170px; gap: 8px; align-items: center; margin-bottom: 7px; font-size: 12px; }
+.showcard img.poster { aspect-ratio: 2 / 3; }
+.showmeta { display: flex; gap: 16px; align-items: flex-start; }
+.showmeta .poster { width: 120px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: var(--radius-sm); flex: none;
+  border: 1px solid var(--line); background: var(--mute-soft); display: flex; align-items: center; justify-content: center; color: var(--text-3); }
+.showmeta .poster .ic { width: 26px; height: 26px; opacity: .5; }
+.metacands { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.metacand { cursor: pointer; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px; background: var(--panel-2); }
+.metacand:hover { border-color: var(--accent); }
+.metacand.busy { opacity: .5; pointer-events: none; }
+.metacand img, .metacand .ph { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 5px; background: var(--mute-soft);
+  display: flex; align-items: center; justify-content: center; color: var(--text-3); }
+.metacand .t { font-size: 12px; font-weight: 600; margin-top: 5px; }

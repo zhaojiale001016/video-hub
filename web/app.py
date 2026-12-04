@@ -1140,12 +1140,30 @@ def _series_fields(body: dict) -> dict:
         if body["kind"] not in _series.KINDS:
             raise HTTPException(400, f"kind 须为 {'/'.join(_series.KINDS)}")
         out["kind"] = body["kind"]
-    if body.get("tid") is not None:
-        try:
-            out["tid"] = max(0, int(body["tid"]))
-        except (TypeError, ValueError):
-            raise HTTPException(400, "tid 须为整数")
+    for k in ("tid", "follow_season"):
+        if body.get(k) is not None:
+            try:
+                out[k] = max(0, int(body[k]))
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{k} 须为整数")
+    if body.get("follow") is not None:
+        out["follow"] = 1 if body["follow"] else 0
+    if body.get("follow_q") is not None:
+        out["follow_q"] = str(body["follow_q"]).strip()[:120]
     return out
+
+
+def _series_view(s: dict) -> dict:
+    """剧集行 → API: 补海报 URL, 去掉内部记账字段。"""
+    x = {k: v for k, v in s.items() if k not in ("follow_seen", "poster_path")}
+    p = s.get("poster_path") or ""
+    x["poster_url"] = ""
+    if p and Path(p).is_file():
+        try:
+            x["poster_url"] = "/media/" + Path(p).relative_to(DL_DIR).as_posix() + f"?v={s.get('updated_at') or 0}"
+        except ValueError:
+            x["poster_url"] = f"/api/series/{s['id']}/poster?v={s.get('updated_at') or 0}"
+    return x
 
 
 @app.get("/api/series")
@@ -1155,7 +1173,7 @@ def series_list():
         eps = db.series_items(s["id"])
         cover = next((d["cover_path_url"] for e in eps
                       if (d := _decorate(dict(e)))["cover_path_url"]), "")
-        out.append({**s, "ready": s["ready"] or 0, "published": s["published"] or 0,
+        out.append({**_series_view(s), "ready": s["ready"] or 0, "published": s["published"] or 0,
                     "cover_url": cover})
     return {"series": out}
 
@@ -1185,13 +1203,101 @@ def series_create(body: dict = Body(...)):
     f = _series_fields(body)
     if not f.get("title"):
         raise HTTPException(400, "title 必填")
-    return {"ok": True, "id": db.insert_series(f.pop("title"), **f)}
+    sid = db.insert_series(f.pop("title"), **f)
+    if body.get("auto_meta", True):         # 片名对得上就静默配上海报/简介, 对不上不动
+        def _auto():
+            try:
+                from pipeline import showmeta
+                showmeta.auto_match(cfg, db, sid)
+            except Exception as e:
+                log.info("series %s auto meta failed: %s", sid, e)
+        threading.Thread(target=_auto, daemon=True).start()
+    return {"ok": True, "id": sid}
 
 
 @app.get("/api/series/{sid}")
 def series_get(sid: int):
     s = _series_or_404(sid)
-    return {"series": s, "episodes": [_decorate(e) for e in db.series_items(sid)]}
+    return {"series": _series_view(s), "episodes": [_decorate(e) for e in db.series_items(sid)]}
+
+
+@app.get("/api/series/{sid}/poster")
+def series_poster(sid: int):
+    p = _series_or_404(sid).get("poster_path") or ""
+    if not p or not Path(p).is_file():
+        raise HTTPException(404, "没有海报")
+    return FileResponse(p)
+
+
+@app.post("/api/series/{sid}/meta/search")
+def series_meta_search(sid: int, body: dict = Body(default={})):
+    """按片名查资料候选(海报/原名/年份/简介), 供用户挑选。"""
+    from pipeline import showmeta
+    s = _series_or_404(sid)
+    try:
+        return showmeta.search(cfg, str(body.get("q") or "").strip() or s["title"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/series/{sid}/meta/auto")
+def series_meta_auto(sid: int):
+    """静默自动匹配: 片名对得上才套用(海报/原名/年份/简介), 对不上返回 matched=false 不动数据。"""
+    from pipeline import showmeta
+    _series_or_404(sid)
+    r = showmeta.auto_match(cfg, db, sid)
+    return {"ok": True, "matched": bool(r), **(r or {})}
+
+
+@app.post("/api/series/{sid}/meta/apply")
+def series_meta_apply(sid: int, body: dict = Body(...)):
+    """套用一个候选: 下海报、写原名/年份/简介(外文简介在 LLM 可用时译成中文)。"""
+    from pipeline import showmeta
+    _series_or_404(sid)
+    c = body.get("candidate")
+    if not isinstance(c, dict) or not c.get("source"):
+        raise HTTPException(400, "candidate 必填")
+    return showmeta.apply(cfg, db, sid, c)
+
+
+def _follow_job(sids: list[int], name: str) -> list[dict]:
+    """逐部检查追更 → 下新集 → 处理到 ready(不上传: 上传永远手动)。"""
+    from pipeline import finder
+    out = []
+    for sid in sids:
+        s = db.get_series(sid)
+        if not s:
+            continue
+        _job_log(name, f"检查《{s['title']}》")
+        try:
+            r = finder.follow_check(cfg, db, sid, progress=lambda m: _job_log(name, m))
+        except Exception as e:
+            _job_log(name, f"《{s['title']}》检查失败: {str(e)[:160]}")
+            out.append({"series": s["title"], "error": str(e)[:200]})
+            continue
+        for p, m in (r.get("errors") or {}).items():
+            _job_log(name, f"搜索源 {p}: {m}")
+        if r["new"]:
+            downloader.process_new_items(cfg, db, item_ids=r["new"], ignore_cap=True,
+                                         progress=lambda m: _job_log(name, m))
+            _notify("追更", f"《{s['title']}》新增 {len(r['new'])} 集 "
+                            f"({', '.join(f'E{e:02d}' for e in r['episodes'])}), 已处理待上传")
+        else:
+            _job_log(name, f"《{s['title']}》没有新集")
+        out.append({"series": s["title"], "new": len(r["new"]), "episodes": r["episodes"],
+                    "failed": r["failed"]})
+    return out
+
+
+@app.post("/api/series/{sid}/follow-check")
+def series_follow_check(sid: int):
+    """立即检查这部剧有没有新集(不要求已开追更; 手动触发不受闲时窗限制)。"""
+    from pipeline import finder
+    _series_or_404(sid)
+    if not finder.providers(cfg):
+        raise HTTPException(400, "还没有配置搜索源: 到 设置→片库搜索 添加")
+    name = f"fetch:follow{sid}"
+    return {"job_id": _run_or_409(name, lambda: _follow_job([sid], name))}
 
 
 @app.patch("/api/series/{sid}")
@@ -1243,9 +1349,14 @@ def series_episode_patch(sid: int, item_id: int, body: dict = Body(...)):
 
 @app.delete("/api/series/{sid}")
 def series_delete(sid: int):
-    """删剧集分组; 分集条目与文件保留(解除归属后回到普通本地稿)。"""
-    _series_or_404(sid)
+    """删剧集分组; 分集条目与文件保留(解除归属后回到普通本地稿)。海报是剧集专属资产, 随剧删除。"""
+    s = _series_or_404(sid)
     db.delete_series(sid)
+    if (p := s.get("poster_path") or "") and Path(p).is_file():
+        try:
+            Path(p).unlink()
+        except OSError:
+            pass
     return {"ok": True}
 
 
@@ -1827,11 +1938,14 @@ SETTINGS_SCHEMA = {
         "providers": dict,                  # {名字: {kind: torznab|ytdlp|http, url, api_key, enabled, ...}}
         "aria_rpc": str, "aria_secret": str,   # 磁力/种子下载后端
         "llm_expand": bool,                 # 搜索前用 LLM 把片名扩成原名/英文名
-        "fetch_timeout_h": int},
+        "fetch_timeout_h": int,
+        "follow_interval_h": int,           # 追更检查间隔(小时), 默认 6, 0=关
+        "follow_max": int,                  # 每部剧每次最多下几集, 默认 3
+        "tmdb_key": str},                   # TMDB API key(可空): 配了资料匹配先查 TMDB
     "blacklist": {"uploaders": list, "keywords": list},
 }
 
-_SECRET_KEYS = {"api_key", "aria_secret"}
+_SECRET_KEYS = {"api_key", "aria_secret", "tmdb_key"}
 _MASK = "***"
 
 
@@ -2003,7 +2117,9 @@ def put_settings(body: dict = Body(...)):
 
     def _persist(o):
         for sec, fields in pending.items():
-            C._deep_merge(o.setdefault(sec, {}), fields)
+            # dict 型键在上面的合并分支里已被替换成完整的 cur, 必须整体覆盖写回——
+            # 深合并没有删除语义, 删掉搜索源/模型接入重启后会复活
+            o.setdefault(sec, {}).update(fields)
     C.update_overrides(_persist)
     return {"ok": True, "applied": applied}
 
@@ -2050,6 +2166,34 @@ def _metrics_scheduler():
         except Exception:
             log.exception("metrics collect failed")
         time.sleep(2 * 3600)
+
+
+def _follow_scheduler():
+    """追更调度: 每 follow_interval_h(默认 6, 0=关)小时把开了追更的剧检查一遍。
+    属于自动下载——只在闲时窗内跑; 有别的下载在跑就让这一轮, 下轮再来。"""
+    time.sleep(240)
+    while True:
+        try:
+            hours = (cfg.get("finder") or {}).get("follow_interval_h")
+            hours = 6 if hours is None else int(hours)
+        except (TypeError, ValueError):
+            hours = 6
+        if hours <= 0:
+            time.sleep(600)
+            continue
+        try:
+            from pipeline import finder
+            sids = [s["id"] for s in db.list_series() if s.get("follow")]
+            if sids and finder.providers(cfg) and downloader.idle_window_open(cfg):
+                try:
+                    run_job("fetch:follow", lambda: _follow_job(sids, "fetch:follow"))
+                except JobBusy:
+                    log.info("follow: 有下载任务在跑, 本轮跳过")
+        except Exception:
+            log.exception("follow scheduler failed")
+        deadline = time.time() + hours * 3600
+        while time.time() < deadline:           # 墙钟到点制, 系统睡眠唤醒后不整轮推迟
+            time.sleep(min(300, max(1, deadline - time.time())))
 
 
 def _scheduler():
@@ -2239,4 +2383,5 @@ def serve(host="127.0.0.1", port=8600):
     threading.Thread(target=_bootstrap_assets, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()
     threading.Thread(target=_metrics_scheduler, daemon=True).start()
+    threading.Thread(target=_follow_scheduler, daemon=True).start()
     uvicorn.run(app, host=host, port=port)

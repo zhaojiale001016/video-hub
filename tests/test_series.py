@@ -625,3 +625,247 @@ def test_review_holds_before_burn_then_approve(app_client, tmp_path, monkeypatch
     assert it["status"] == "ready" and it["sub_hold"] == 2 and burned and "你好" in burned[0]
     assert c.put(f"/api/items/{iid}/subtitle", json={"text": g["text"]}).status_code == 400      # 烧完不能再改
     assert c.post(f"/api/items/{iid}/subtitle/approve").status_code == 400
+
+
+# ---------- 追更 ----------
+
+def _mkseries(db, tmp_path, title="测试剧", **kw):
+    sid = db.insert_series(title, kind="tv", **kw)
+    return sid
+
+
+def _follow_cfg(tmp_path):
+    return {"settings": {"download_dir": str(tmp_path)}, "sources": [],
+            "finder": {"providers": {"t": {"kind": "torznab", "url": "http://x", "key": "k"}},
+                       "follow_max": 3}}
+
+
+def _cand(title, url, ep, season=0, seeders=10):
+    return {"title": title, "url": url, "episode": ep, "season": season, "seeders": seeders,
+            "size": 100, "kind": "magnet", "score": 1.0, "provider": "t"}
+
+
+def test_follow_pick_only_newer_episodes(env, tmp_path, monkeypatch):
+    cfg, db = env
+    cfg.update(_follow_cfg(tmp_path))
+    sid = _mkseries(db, tmp_path)
+    # 已有 E01/E02
+    for ep in (1, 2):
+        iid = db.insert_item({"platform": "local", "source_id": f"e{ep}", "line": "series"})
+        db.update(iid, series_id=sid, season=1, episode=ep)
+    s = db.get_series(sid)
+    monkeypatch.setattr(finder, "search", lambda c, q: {"results": [
+        _cand("测试剧 S01E01 1080p", "magnet:?xt=urn:btih:aaaa", 1, 1),
+        _cand("测试剧 S01E02 1080p", "magnet:?xt=urn:btih:bbbb", 2, 1),
+        _cand("测试剧 S01E03 1080p", "magnet:?xt=urn:btih:cccc", 3, 1),
+        _cand("测试剧 S01E04 1080p", "magnet:?xt=urn:btih:dddd", 4, 1),
+    ], "errors": {}, "queries": ["测试剧"]})
+    picked = finder.follow_pick(cfg, db, s)
+    eps = [c["episode"] for c in picked["picks"]]
+    assert eps == [3, 4], f"应只挑比已有最大集号(2)大的: {eps}"
+
+
+def test_follow_pick_respects_cap_and_filters(env, tmp_path, monkeypatch):
+    cfg, db = env
+    cfg.update(_follow_cfg(tmp_path))
+    sid = _mkseries(db, tmp_path)
+    iid = db.insert_item({"platform": "local", "source_id": "e1", "line": "series"})
+    db.update(iid, series_id=sid, season=0, episode=1)
+    s = db.get_series(sid)
+    monkeypatch.setattr(finder, "search", lambda c, q: {"results": [
+        _cand("测试剧 E02", "magnet:?xt=urn:btih:e002", 2),
+        _cand("测试剧 E03", "magnet:?xt=urn:btih:e003", 3),
+        _cand("测试剧 E04", "magnet:?xt=urn:btih:e004", 4),
+        _cand("测试剧 E05", "magnet:?xt=urn:btih:e005", 5),
+        _cand("测试剧 全集打包", "magnet:?xt=urn:btih:pack", 0),   # 整季包认不出集号
+        _cand("别的剧 E02", "magnet:?xt=urn:btih:othr", 2),          # 片名对不上
+    ], "errors": {}, "queries": ["测试剧"]})
+    picked = finder.follow_pick(cfg, db, s)
+    eps = [c["episode"] for c in picked["picks"]]
+    assert eps == [2, 3, 4], f"应封顶 3 集且滤掉整季包/片名不对的: {eps}"
+
+
+def test_follow_pick_season_filter(env, tmp_path, monkeypatch):
+    cfg, db = env
+    cfg.update(_follow_cfg(tmp_path))
+    sid = db.insert_series("测试剧", kind="tv", follow_season=2)
+    iid = db.insert_item({"platform": "local", "source_id": "e1", "line": "series"})
+    db.update(iid, series_id=sid, season=2, episode=3)
+    s = db.get_series(sid)
+    monkeypatch.setattr(finder, "search", lambda c, q: {"results": [
+        _cand("测试剧 S01E05", "magnet:?xt=urn:btih:s1e5", 5, 1),   # 季不对
+        _cand("测试剧 S02E04", "magnet:?xt=urn:btih:s2e4", 4, 2),
+        _cand("测试剧 S02E02", "magnet:?xt=urn:btih:s2e2", 2, 2),   # 集号不比已有大
+    ], "errors": {}, "queries": ["测试剧"]})
+    picked = finder.follow_pick(cfg, db, s)
+    assert [c["episode"] for c in picked["picks"]] == [4]
+
+
+def test_follow_pick_skips_giveup_urls(env, tmp_path, monkeypatch):
+    cfg, db = env
+    cfg.update(_follow_cfg(tmp_path))
+    sid = _mkseries(db, tmp_path)
+    url = "magnet:?xt=urn:btih:dead"
+    key = finder._ukey(url)
+    db.update_series(sid, follow_seen=json.dumps({key: 3}))
+    s = db.get_series(sid)
+    monkeypatch.setattr(finder, "search", lambda c, q: {"results": [
+        _cand("测试剧 E02", url, 2),
+    ], "errors": {}, "queries": ["测试剧"]})
+    picked = finder.follow_pick(cfg, db, s)
+    assert picked["picks"] == [], "失败 3 次的资源不应再试"
+
+
+def test_follow_check_marks_seen_and_imports(env, tmp_path, monkeypatch):
+    cfg, db = env
+    cfg.update(_follow_cfg(tmp_path))
+    sid = _mkseries(db, tmp_path)
+    ok_url = "magnet:?xt=urn:btih:good"
+    bad_url = "magnet:?xt=urn:btih:bad0"
+    monkeypatch.setattr(finder, "search", lambda c, q: {"results": [
+        _cand("测试剧 E02", ok_url, 2),
+        _cand("测试剧 E03", bad_url, 3),
+    ], "errors": {}, "queries": ["测试剧"]})
+
+    def fake_fetch(c, d, series_id, cand, progress=None):
+        if "good" in cand["url"]:
+            return [{"ok": True, "id": 1001}]
+        raise finder.FetchError("死种")
+
+    monkeypatch.setattr(finder, "fetch", fake_fetch)
+    r = finder.follow_check(cfg, db, sid)
+    assert r["new"] == [1001]
+    assert r["episodes"] == [2]
+    assert len(r["failed"]) == 1
+    s = db.get_series(sid)
+    seen = json.loads(s["follow_seen"])
+    assert seen[finder._ukey(ok_url)] == finder._FOLLOW_DONE
+    assert seen[finder._ukey(bad_url)] == 1
+    assert s["followed_at"] > 0
+
+
+# ---------- 资料匹配 ----------
+
+def test_showmeta_best_match_normalizes():
+    from pipeline import showmeta
+    cands = [
+        {"title": "权力的游戏 第一季", "orig_title": "Game of Thrones", "source": "douban"},
+        {"title": " unrelated ", "orig_title": "", "source": "tvmaze"},
+    ]
+    hit = showmeta.best_match(cands, "权力的游戏")
+    assert hit and hit["source"] == "douban"
+    assert showmeta.best_match(cands, "完全不相关") is None
+    # 用原名也能对上
+    hit2 = showmeta.best_match(cands, "Game of Thrones")
+    assert hit2 and hit2["source"] == "douban"
+
+
+def test_showmeta_save_poster_rejects_bad_host(tmp_path):
+    from pipeline import showmeta
+    cfg = {"settings": {"download_dir": str(tmp_path)}, "sources": []}
+    assert showmeta._save_poster(cfg, 1, "https://evil.com/x.jpg") == ""
+    assert showmeta._save_poster(cfg, 1, "http://img3.doubanio.com/x.jpg") == ""  # 非 https
+    assert showmeta._save_poster(cfg, 1, "notaurl") == ""
+
+
+def test_showmeta_save_poster_accepts_allowed_host(tmp_path, monkeypatch):
+    from pipeline import showmeta
+    cfg = {"settings": {"download_dir": str(tmp_path)}, "sources": []}
+
+    class FakeResp:
+        headers = {"content-type": "image/jpeg"}
+        content = b"\xff\xd8\xff" * 100
+
+    monkeypatch.setattr(showmeta, "_get", lambda *a, **k: FakeResp())
+    p = showmeta._save_poster(cfg, 7, "https://img3.doubanio.com/view/photo/l_ratio_poster/public/x.jpg")
+    assert p and Path(p).is_file() and Path(p).name == "7.jpg"
+
+
+def test_showmeta_apply_writes_fields(env, tmp_path, monkeypatch):
+    from pipeline import showmeta
+    cfg, db = env
+    sid = db.insert_series("权力的游戏", kind="tv")
+    monkeypatch.setattr(showmeta, "_save_poster", lambda c, i, u: str(tmp_path / "p.jpg"))
+    monkeypatch.setattr(showmeta, "_overview_zh", lambda c, t: t)
+    r = showmeta.apply(cfg, db, sid, {"source": "douban", "id": "1", "title": "权力的游戏 第一季",
+                                      "orig_title": "Game of Thrones", "year": "2011",
+                                      "overview": "史诗奇幻剧", "poster": "https://x"})
+    assert r["ok"]
+    s = db.get_series(sid)
+    assert s["orig_title"] == "Game of Thrones"
+    assert s["year"] == "2011"
+    assert s["note"] == "史诗奇幻剧"
+    assert s["poster_path"] == str(tmp_path / "p.jpg")
+    assert s["meta_src"] == "douban:1"
+
+
+def test_showmeta_apply_preserves_user_orig_title(env, tmp_path, monkeypatch):
+    from pipeline import showmeta
+    cfg, db = env
+    sid = db.insert_series("权力的游戏", kind="tv", orig_title="用户填的")
+    monkeypatch.setattr(showmeta, "_save_poster", lambda c, i, u: "")
+    monkeypatch.setattr(showmeta, "_overview_zh", lambda c, t: t)
+    showmeta.apply(cfg, db, sid, {"source": "douban", "id": "1", "title": "x",
+                                  "orig_title": "Game of Thrones", "year": "", "overview": "", "poster": ""})
+    assert db.get_series(sid)["orig_title"] == "用户填的"
+
+
+def test_api_meta_search_and_apply(app_client, tmp_path, monkeypatch):
+    from pipeline import showmeta
+    client, db, _w = app_client
+    sid = db.insert_series("测试剧", kind="tv")
+    monkeypatch.setattr(showmeta, "search", lambda c, q: {"results": [
+        {"source": "douban", "id": "9", "title": "测试剧", "orig_title": "", "year": "2020",
+         "overview": "简介", "poster": ""}], "errors": {}})
+    monkeypatch.setattr(showmeta, "apply", lambda c, d, i, cand: {"ok": True, "applied": ["note"]})
+    r = client.post(f"/api/series/{sid}/meta/search", json={})
+    assert r.status_code == 200 and r.json()["results"][0]["id"] == "9"
+    r = client.post(f"/api/series/{sid}/meta/apply", json={"candidate": {"source": "douban", "id": "9"}})
+    assert r.status_code == 200 and r.json()["ok"]
+
+
+def test_api_follow_check_requires_provider(app_client):
+    client, db, webapp = app_client
+    webapp.cfg["finder"]["providers"] = {}
+    sid = db.insert_series("测试剧", kind="tv")
+    r = client.post(f"/api/series/{sid}/follow-check")
+    assert r.status_code == 400 and "搜索源" in r.json()["detail"]
+
+
+def test_series_view_hides_follow_seen(app_client, tmp_path):
+    client, db, _w = app_client
+    sid = db.insert_series("测试剧", kind="tv", follow_seen='{"x": 1}')
+    r = client.get("/api/series")
+    row = next(s for s in r.json()["series"] if s["id"] == sid)
+    assert "follow_seen" not in row
+    assert "poster_path" not in row
+
+
+def test_series_delete_removes_poster(app_client, tmp_path):
+    client, db, _w = app_client
+    poster = tmp_path / "p.jpg"
+    poster.write_bytes(b"x")
+    sid = db.insert_series("测试剧", kind="tv", poster_path=str(poster))
+    assert client.delete(f"/api/series/{sid}").status_code == 200
+    assert not poster.exists(), "海报应随剧集删除"
+
+
+def test_settings_provider_delete_persists(app_client, monkeypatch, tmp_path):
+    """搜索源/模型接入传 null 删除后, overrides.json 里也要真删——深合并写回会让删除在重启后复活。"""
+    import pipeline.config as C
+    client, db, webapp = app_client
+
+    def real_update(mutate):                    # fixture 把 update_overrides stub 掉了, 这里恢复真写盘
+        with C._ov_lock:
+            over = C.load_overrides()
+            mutate(over)
+            C.save_overrides(over)
+            return over
+    monkeypatch.setattr(webapp.C, "update_overrides", real_update)
+    src = {"kind": "torznab", "url": "http://127.0.0.1:9696/api", "api_key": "k"}
+    assert client.put("/api/settings", json={"finder": {"providers": {"t1": src}}}).status_code == 200
+    over = json.loads((tmp_path / "ov.json").read_text())
+    assert over["finder"]["providers"]["t1"]["kind"] == "torznab"
+    assert client.put("/api/settings", json={"finder": {"providers": {"t1": None}}}).status_code == 200
+    over = json.loads((tmp_path / "ov.json").read_text())
+    assert "t1" not in over["finder"]["providers"], "删除必须持久化到 overrides"

@@ -106,6 +106,14 @@ MIGRATIONS = [
     """ALTER TABLE series ADD COLUMN tid INTEGER DEFAULT 0;""",
     # v10: 烧录前校对字幕——0 不停 / 1 字幕出来后停在烧录前等人工确认 / 2 已确认
     """ALTER TABLE items ADD COLUMN sub_hold INTEGER DEFAULT 0;""",
+    # v11: 剧集资料(海报/来源) + 追更(开关/检索词/限定季/已尝试记录/上次检查时间)
+    """ALTER TABLE series ADD COLUMN poster_path TEXT DEFAULT '';
+       ALTER TABLE series ADD COLUMN meta_src TEXT DEFAULT '';
+       ALTER TABLE series ADD COLUMN follow INTEGER DEFAULT 0;
+       ALTER TABLE series ADD COLUMN follow_q TEXT DEFAULT '';
+       ALTER TABLE series ADD COLUMN follow_season INTEGER DEFAULT 0;
+       ALTER TABLE series ADD COLUMN follow_seen TEXT DEFAULT '';
+       ALTER TABLE series ADD COLUMN followed_at INTEGER DEFAULT 0;""",
 ]
 
 
@@ -467,7 +475,9 @@ class DB:
             (start,)).fetchone()["c"]
 
     # ── v8 私人片库 ──
-    _SERIES_COLS = ("title", "orig_title", "kind", "year", "glossary", "collection", "note", "tid")
+    _SERIES_COLS = ("title", "orig_title", "kind", "year", "glossary", "collection", "note", "tid",
+                    "poster_path", "meta_src", "follow", "follow_q", "follow_season",
+                    "follow_seen", "followed_at")
 
     def insert_series(self, title: str, **fields) -> int:
         now = _now()

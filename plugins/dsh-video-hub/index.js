@@ -281,6 +281,38 @@ const TOOLS = [
     },
   },
   {
+    name: 'hub_series_meta',
+    description: '给剧集配资料(海报/原名/年份/简介)。auto=true: 片名对得上就自动套用; 否则按 q(缺省片名)列出豆瓣/TVmaze/TMDB 候选供挑选',
+    parameters: params({
+      series_id: I('剧集 id'),
+      q: S('检索词(可选, 缺省用片名)'),
+      auto: B('true=自动匹配套用'),
+    }, ['series_id']),
+    execute: (a) => a.auto
+      ? call('POST', `/api/series/${a.series_id}/meta/auto`, { timeout: 120000 })
+      : call('POST', `/api/series/${a.series_id}/meta/search`, { body: a.q ? { q: a.q } : {}, timeout: 120000 }),
+  },
+  {
+    name: 'hub_series_follow',
+    description: '开关一部剧的追更: 定时搜新集→下载→配字幕烧录→停在待上传(不上传)。只追集号比已有更大的, 每轮上限在 设置→片库搜索 调',
+    parameters: params({
+      series_id: I('剧集 id'),
+      on: B('开/关, 默认 true'),
+      q: S('检索词(留空用原名/片名)'),
+      season: I('限定第几季, 0=不限'),
+      check: B('立即检查一轮, 默认 true'),
+    }, ['series_id']),
+    execute: async (a) => {
+      const series = await call('PATCH', `/api/series/${a.series_id}`, {
+        body: { follow: a.on !== false, follow_q: a.q || '', follow_season: a.season || 0 } })
+      const out = { series }
+      if (a.on !== false && a.check !== false) {
+        out.job = await call('POST', `/api/series/${a.series_id}/follow-check`, { timeout: 15000 })
+      }
+      return out
+    },
+  },
+  {
     name: 'hub_find',
     description: '按片名在用户自己接入的搜索源(设置→片库搜索)里找资源, 返回按做种/画质/命中度排序的候选。没配搜索源会报错',
     parameters: params({ q: S('片名'), expand: B('先用 LLM 把片名扩成原名/英文名, 默认 true') }, ['q']),

@@ -1019,8 +1019,8 @@ async function loadShows() {
   try {
     const {series} = await api("/api/series");
     setHtml($("showsGrid"), (series || []).length ? series.map(s => `<div class="showcard" onclick="go('shows','${s.id}')">
-      ${s.cover_url ? `<img src="${esc(s.cover_url)}" loading="lazy">` : `<div class="ph">${ic("film")}</div>`}
-      <div class="t clamp2">${esc(s.title)}</div>
+      ${s.poster_url ? `<img class="poster" src="${esc(s.poster_url)}" loading="lazy">` : s.cover_url ? `<img src="${esc(s.cover_url)}" loading="lazy">` : `<div class="ph">${ic("film")}</div>`}
+      <div class="t clamp2">${esc(s.title)}${s.follow ? ` <span class="badge info">追更中</span>` : ""}</div>
       <div class="faint" style="font-size:11.5px">${esc((SHOW_KINDS.find(k => k[0] === s.kind) || ["", ""])[1])} · ${s.episodes || 0} 集 · 就绪 ${s.ready || 0} · 已传 ${s.published || 0}</div></div>`).join("")
       : `<div class="empty" style="grid-column:1/-1">${ic("film")}片库还是空的, 先在上面新建一部</div>`);
   } catch (e) { toast(e.message, "err"); }
@@ -1039,7 +1039,7 @@ async function loadShow() {
     showCur = d.series; showEps = d.episodes || []; showCaps = caps.platforms || {}; showEnv = caps.env || {};
     curItems = showEps;                        // 抽屉复用: 点分集开详情
     if (first) drawShowShell();
-    drawShowEps(); drawShowCaps(first);
+    drawShowMeta(); drawShowEps(); drawShowCaps(first);
   } catch (e) {
     toast(e.message, "err");
     if (showCur && !showCur.title) $("view").innerHTML = `<div class="page"><div class="empty">${ic("film")}打不开这部剧: ${esc(e.message)}
@@ -1064,6 +1064,7 @@ function drawShowShell() {
       <span class="badge vio">${ic("shield", "sm")}仅自己可见</span><div class="grow"></div>
       <button class="btn ghost" onclick="showDelete(${s.id})">${ic("trash")}删除分组</button></div>
     ${showEnvAlert()}
+    <div class="card" style="margin-bottom:12px"><div class="card-b showmeta" id="showMeta"></div><div id="showMetaCands"></div></div>
     <div class="card" style="margin-bottom:12px"><div class="card-h">找资源<span class="sub">搜索源在 设置 → 片库搜索 里配置, 只搜你自己接入的源</span></div><div class="card-b">
       <div class="row"><input id="showQ" class="input grow" value="${esc(s.orig_title || s.title)}" placeholder="片名 (可带季/集, 如 Black Mirror S03)" onkeydown="if(event.key==='Enter')showSearch()">
         <label class="check" title="用 LLM 把片名扩成原名/英文名再搜"><input type="checkbox" id="showExpand" checked>LLM 扩展片名</label>
@@ -1088,6 +1089,13 @@ function drawShowShell() {
       <label class="field"><span class="lab">原名 / 英文名</span><input id="showOrig" class="input" value="${esc(s.orig_title)}" placeholder="搜资源时更容易命中"></label>
       <label class="field"><span class="lab">合集 / 播放列表名</span><input id="showColl" class="input" value="${esc(s.collection)}" placeholder="仅 YouTube 播放列表生效; B站私密稿暂不归入合集"></label>
       <label class="field"><span class="lab">类型</span><select id="showKind" class="select">${SHOW_KINDS.map(([k, n]) => `<option value="${k}" ${k === s.kind ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <div class="field span2"><span class="lab">追更 <small>定时搜新集 → 下载 → 配字幕烧录, 停在待上传; 只追集号比已有更大的, 每次最多几集在设置里调</small></span>
+        <div class="row wrap">
+          <label class="switch"><input type="checkbox" id="showFollow" ${s.follow ? "checked" : ""}><i></i></label>
+          <input id="showFollowQ" class="input grow" value="${esc(s.follow_q || "")}" placeholder="检索词 (留空 = 用原名/片名)">
+          <input id="showFollowS" class="input" style="width:110px" type="number" min="0" value="${s.follow_season || ""}" placeholder="限定第几季" title="0 或留空 = 不限">
+          <button type="button" class="btn" onclick="showFollowNow(this)">${ic("refresh")}立即检查</button>
+          <span class="faint" style="font-size:11.5px" id="showFollowAt">${s.followed_at ? "上次检查 " + fmtAgo(s.followed_at) : "还没检查过"}</span></div></div>
       <label class="field span2"><span class="lab">B站分区 <small>该剧分集投 B站时用的分区; 改动会同步到未上传的分集</small></span>
         <select id="showTid" class="select"><option value="0">默认 (生活-日常)</option>${Object.entries(tids).map(([v, n]) =>
           `<option value="${v}" ${+v === (s.tid || 0) ? "selected" : ""}>${esc(n)} (${v})</option>`).join("")}</select></label>
@@ -1116,6 +1124,43 @@ function drawShowEps() {
         ${(e.status === "new" || e.status === "downloaded") && !subHeld(e) ? `<button class="btn sm" title="配字幕并烧录" onclick="downloadOne(${e.id},this)">处理</button>` : ""}
         ${e.status !== "published" ? `<button class="btn sm ghost" title="文件名识别错了? 改季/集号" onclick="showRenumber(${e.id})">集号</button>` : ""}</div></td></tr>`;
   }).join("")}</tbody></table>` : `<div class="empty">${ic("inbox")}还没有分集: 上面搜资源下载, 或导入本机文件</div>`);
+}
+// 资料头: 海报 + 年份/原名/简介; 「匹配资料」列出各资料库候选让用户挑
+function drawShowMeta() {
+  const s = showCur, box = $("showMeta"); if (!box || !s) return;
+  setHtml(box, `${s.poster_url ? `<img class="poster" src="${esc(s.poster_url)}">` : `<div class="poster ph">${ic("image")}</div>`}
+    <div class="grow"><div style="font-size:16px;font-weight:650">${esc(s.title)} <span class="faint" style="font-weight:400;font-size:12.5px">${esc([s.year, s.orig_title].filter(Boolean).join(" · "))}</span>
+        ${s.follow ? `<span class="badge info">追更中</span>` : ""}</div>
+      <p class="muted" style="font-size:12.5px;line-height:1.6;margin:8px 0 10px;white-space:pre-wrap">${esc(s.note || "还没有简介。点「匹配资料」从资料库配上海报、年份和简介。")}</p>
+      <button class="btn sm" onclick="showMetaSearch(this)">${ic("search", "sm")}${s.meta_src ? "重新匹配资料" : "匹配资料"}</button>
+      ${s.meta_src ? `<span class="faint" style="font-size:11px;margin-left:6px">来源 ${esc(s.meta_src.split(":")[0])}</span>` : ""}</div>`);
+}
+let showMetaList = [];
+async function showMetaSearch(btn) {
+  await act(btn, async () => {
+    const r = await api(`/api/series/${showCur.id}/meta/search`, "POST", {q: showCur.title});
+    showMetaList = r.results || [];
+    const errs = Object.entries(r.errors || {}).map(([p, m]) => `<span class="faint" style="font-size:11px;color:var(--err)">${esc(p)} 连不上</span>`).join(" ");
+    $("showMetaCands").innerHTML = `<div class="card-b" style="border-top:1px solid var(--line)">
+      <div class="row" style="margin-bottom:8px"><b>挑一个对得上的</b>${errs}<div class="grow"></div><button class="btn sm ghost" onclick="$('showMetaCands').innerHTML=''">收起</button></div>
+      ${showMetaList.length ? `<div class="metacands">${showMetaList.map((c, i) => `<div class="metacand" onclick="showMetaApply(${i},this)">
+        ${c.poster ? `<img src="${esc(c.poster)}" loading="lazy" referrerpolicy="no-referrer">` : `<div class="ph">${ic("image")}</div>`}
+        <div class="t clamp2">${esc(c.title)}</div><div class="faint" style="font-size:11px">${esc([c.year, c.source].filter(Boolean).join(" · "))}</div></div>`).join("")}</div>`
+        : `<div class="empty" style="padding:20px">没查到, 换个写法或填上原名再试</div>`}</div>`;
+  });
+}
+async function showMetaApply(i, el) {
+  const c = showMetaList[i]; if (!c) return;
+  el?.classList?.add("busy");
+  try {
+    const r = await api(`/api/series/${showCur.id}/meta/apply`, "POST", {candidate: c});
+    $("showMetaCands").innerHTML = ""; toast(r.warn || "资料已更新", r.warn ? "err" : "ok");
+    await loadShow();
+    if ($("showOrig") && !$("showOrig").value) $("showOrig").value = showCur.orig_title || "";
+  } catch (e) { toast(e.message, "err"); el?.classList?.remove("busy"); }
+}
+async function showFollowNow(btn) {
+  await act(btn, async () => { await api(`/api/series/${showCur.id}/follow-check`, "POST"); toast("开始检查新集, 进度见「任务」页", "ok"); pollJobs(); });
 }
 function subHeld(e) { return e.sub_hold === 1 && e.status === "downloaded" && !!e.subtitle_path; }
 // 烧录前校对: 直接改整份 srt(时间轴别动, 只改文字); 保存后「确认并烧录」才继续
@@ -1213,7 +1258,8 @@ async function showRenumber(id) {
 async function showSave(btn) {
   await act(btn, async () => {
     const r = await api(`/api/series/${showCur.id}`, "PATCH", {title: $("showTitle").value.trim(), orig_title: $("showOrig").value.trim(),
-      collection: $("showColl").value.trim(), kind: $("showKind").value, glossary: $("showGloss").value, tid: +$("showTid").value || 0});
+      collection: $("showColl").value.trim(), kind: $("showKind").value, glossary: $("showGloss").value, tid: +$("showTid").value || 0,
+      follow: !!$("showFollow").checked, follow_q: $("showFollowQ").value.trim(), follow_season: +$("showFollowS").value || 0});
     $("title").textContent = $("showTitle").value.trim() || showCur.title;
     toast(r.retitled ? `已保存, ${r.retitled} 集标题随剧名更新` : "已保存", "ok"); loadShow();
   });
@@ -1740,6 +1786,9 @@ const SGROUPS = [
   ["finder.aria_rpc", "aria2 RPC 地址", "", "磁力/种子下载用; 默认 http://127.0.0.1:6800/jsonrpc (brew install aria2 && aria2c --enable-rpc -D)"],
   ["finder.aria_secret", "aria2 RPC 密钥", "", "aria2c 启动时带了 --rpc-secret 才需要填"],
   ["finder.fetch_timeout_h", "下载超时 (小时)", "int", "默认 24; 超时自动取消该资源"],
+  ["finder.follow_interval_h", "追更检查间隔 (小时)", "int", "默认 6; 0 = 关闭自动追更(剧集页仍可手动检查)。自动追更只在闲时下载窗口内跑"],
+  ["finder.follow_max", "追更每次最多几集", "int", "默认 3; 每部剧每轮最多下载的新集数, 防一开追就把整季全拉下来"],
+  ["finder.tmdb_key", "TMDB API key", "", "可空。填了资料匹配会先查 TMDB(中文简介最全, 需代理); 不填用豆瓣+TVmaze"],
   ["settings.series_keep_files", "片库上传后保留文件", "bool", "默认开: 片库分集上传后不删本地文件(不受「发布后删文件」影响)"],
  ]],
  ["notify", "通知", [

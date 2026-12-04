@@ -8,7 +8,7 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 22 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) series(私人片库: 剧/季/集+仅自己可见) finder(片库搜索中台+aria2/yt-dlp 下载后端) |
+| `pipeline/` | 22 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) series(私人片库: 剧/季/集+仅自己可见) finder(片库搜索中台+aria2/yt-dlp 下载后端+追更) showmeta(片库资料匹配: 豆瓣/TVmaze/TMDB) |
 | `web/app.py` | FastAPI 控制台后端, 全部 API + 后台任务 + 调度器 + 启动调和 |
 | `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由十视图: dashboard/queue/library/studio/insights/shows/sources/platforms/jobs/settings) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |

@@ -145,6 +145,9 @@ llm:
 #   aria_rpc: "http://127.0.0.1:6800/jsonrpc"   # 磁力/种子下载后端: brew install aria2 && aria2c --enable-rpc -D
 #   aria_secret: ""                # aria2c --rpc-secret 的值(没设留空)
 #   fetch_timeout_h: 24
+#   follow_interval_h: 6           # 追更检查间隔(小时), 0=关闭自动追更(片库页仍可手动检查); 自动追更只在闲时下载窗口内跑
+#   follow_max: 3                  # 每部剧每轮最多下载的新集数, 防一开追就把整季全拉下来
+#   tmdb_key: ""                   # TMDB API key(可空): 配了资料匹配先查 TMDB(中文简介最全, 需代理); 不填用豆瓣+TVmaze
 #   providers:                     # 搜索源, 名字任取(小写slug); 不内置任何站点
 #     prowlarr: {kind: "torznab", url: "http://127.0.0.1:9696/1/api", api_key: "xxx"}   # Prowlarr/Jackett 的 Torznab 地址
 #     yt:       {kind: "ytdlp", prefix: "ytsearch"}                                       # yt-dlp 站内搜索前缀

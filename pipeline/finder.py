@@ -8,6 +8,7 @@
 下载后端: magnet/torrent → aria2 JSON-RPC(finder.aria_rpc); 其余链接 → yt-dlp。
 LLM(task=search)只做片名归一/别名扩展, 不产出下载地址。"""
 import hashlib
+import json
 import logging
 import math
 import re
@@ -161,13 +162,18 @@ def expand_query(cfg: dict, name: str) -> list[str]:
     return out[:4]
 
 
+def title_hit(title: str, queries: list[str]) -> bool:
+    """候选标题里有没有片名(整串, 或各词都在)。追更据此挡掉搜索源返回的无关结果。"""
+    t = (title or "").lower()
+    return any(q.lower() in t or all(w in t for w in re.split(r"[\s.]+", q.lower()) if w)
+               for q in queries if q.strip())
+
+
 def score(c: dict, queries: list[str]) -> float:
     """候选排序分: 做种数(log) + 画质 + 片名命中。纯本地打分, 可解释。"""
     s = c.get("seeders")
     seed = 0.4 if s is None else min(math.log10(max(s, 0) + 1) / 3.0, 1.0)
-    t = c["title"].lower()
-    hit = 1.0 if any(q.lower() in t or all(w in t for w in re.split(r"[\s.]+", q.lower()) if w)
-                     for q in queries) else 0.0
+    hit = 1.0 if title_hit(c["title"], queries) else 0.0
     return round(0.45 * seed + 0.25 * _QSCORE.get(c.get("quality") or "", 0.5) + 0.30 * hit, 4)
 
 
@@ -329,3 +335,75 @@ def fetch(cfg: dict, db, series_id: int, cand: dict, progress=None,
         return out
     finally:
         shutil.rmtree(dest, ignore_errors=True)     # 本模块自己建的临时目录; 已收入的视频已移走
+
+
+# ---------------- 追更 ----------------
+
+_FOLLOW_GIVEUP = 3      # 同一资源下载失败这么多次就不再试(死种/坏链), 等搜索源出新的
+_FOLLOW_DONE = 99
+
+
+def _ukey(url: str) -> str:
+    m = re.search(r"(?i)btih:([0-9a-z]+)", url or "")
+    return (m.group(1).lower() if m else hashlib.sha1((url or "").encode()).hexdigest())[:16]
+
+
+def follow_pick(cfg: dict, db, s: dict) -> dict:
+    """为一部在追的剧挑要下的新集: 集号大于已有最大集号、片名对得上、没试废过的候选,
+    每集取排序最靠前的一条, 一次最多 follow_max 集(默认 3, 防一开追就把整季全拉下来)。
+    整季包(认不出集号)不追——分不清里面是哪几集。返回 {picks, errors, queries}。"""
+    fs = int(s.get("follow_season") or 0)
+    have = [(e.get("season") or 0, e.get("episode") or 0) for e in db.series_items(s["id"])]
+    max_ep = max((ep for se, ep in have if ep and (not fs or se in (0, fs))), default=0)
+    try:
+        seen = json.loads(s.get("follow_seen") or "{}")
+    except ValueError:
+        seen = {}
+    r = search(cfg, (s.get("follow_q") or s.get("orig_title") or s["title"]).strip())
+    names = list(dict.fromkeys([*r["queries"], s["title"], s.get("orig_title") or ""]))
+    best: dict[int, dict] = {}
+    for c in r["results"]:                      # 已按分数降序
+        ep = c.get("episode") or 0
+        if ep <= max_ep or (fs and (c.get("season") or 0) not in (0, fs)):
+            continue
+        if not title_hit(c["title"], names) or int(seen.get(_ukey(c["url"]), 0)) >= _FOLLOW_GIVEUP:
+            continue
+        best.setdefault(ep, c)
+    cap = int(fcfg(cfg).get("follow_max") or 3)
+    return {"picks": [best[k] for k in sorted(best)][:cap], "errors": r["errors"],
+            "queries": r["queries"]}
+
+
+def follow_check(cfg: dict, db, series_id: int, progress=None) -> dict:
+    """检查一部剧有没有新集: 有就下载并收入(不处理——由调用方决定), 记下每条资源的成败。
+    返回 {new: [item_id], episodes: [集号], errors, failed}。"""
+    s = db.get_series(series_id)
+    if not s:
+        raise FetchError(f"剧集 #{series_id} 不存在")
+    picked = follow_pick(cfg, db, s)
+    try:
+        seen = json.loads(s.get("follow_seen") or "{}")
+    except ValueError:
+        seen = {}
+    new, eps, failed = [], [], []
+    for c in picked["picks"]:
+        key = _ukey(c["url"])
+        if progress:
+            progress(f"发现新集 E{c['episode']:02d}: {c['title'][:60]}")
+        try:
+            ok = [r for r in fetch(cfg, db, series_id, c, progress) if r.get("ok")]
+        except Exception as e:
+            ok = []
+            if progress:
+                progress(f"下载失败: {str(e)[:120]}")
+        if ok:
+            seen[key] = _FOLLOW_DONE
+            new += [r["id"] for r in ok]
+            eps.append(c["episode"])
+        else:
+            seen[key] = int(seen.get(key, 0)) + 1
+            failed.append(c["title"][:80])
+    # 只留最近 300 条记录, 防无界增长
+    db.update_series(series_id, followed_at=int(time.time()),
+                     follow_seen=json.dumps(dict(list(seen.items())[-300:])))
+    return {"new": new, "episodes": eps, "errors": picked["errors"], "failed": failed}

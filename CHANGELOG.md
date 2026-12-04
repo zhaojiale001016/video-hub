@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.11.0 (2026-12-04) — 片库: 追更 + 海报简介资料匹配
+
+**feat(追更)**: 剧集页开「追更」后每 `finder.follow_interval_h`(默认 6 小时, 0=关)自动搜新集 → 下载 → 配字幕烧录, 停在待上传(上传永远手动); 只挑集号比已有更大的候选, 整季包不追, 每轮每部最多 `finder.follow_max`(默认 3)集; 同一资源失败 3 次放弃等搜索源出新的; 自动追更只在闲时下载窗口内跑, 也可在剧集页手动「立即检查」; sqlite v11(`series.follow/follow_q/follow_season/follow_seen/followed_at`)。API: `POST /api/series/{id}/follow-check`; 工具: `hub_series_follow`
+
+**feat(资料匹配)**: `pipeline/showmeta.py`——豆瓣(中文片名命中最高, 给海报/年份/原名)+TVmaze(英文简介)+TMDB(填 `finder.tmdb_key` 才启用)三个资料库, 剧集页「匹配资料」挑候选或新建时自动静默匹配(片名对得上才套用); 海报落盘随剧展示, 外文简介在 LLM 可用时译成中文; 海报只从豆瓣/TVmaze/TMDB 图床下(防任意 URL 落盘), 删剧集时随删。API: `POST /api/series/{id}/meta/search|apply|auto`; 工具: `hub_series_meta`
+
+**fix(设置持久化)**: 搜索源/模型接入等 dict 型设置传 null 删除后, 写回 overrides 时深合并把删除吞掉、重启后复活——改为整体覆盖写回
+
+**fix(片库)**: 删剧集时海报随删(之前变孤儿文件)
+
+**实测**: 豆瓣实时搜「权力的游戏」自动套上 Game of Thrones 海报/2011/中文简介; 假 Torznab 源 + aria2 全链——已有 E01 时只挑 E02, 内嵌字幕抽取→翻译→烧录→ready, 二次检查正确报「没有新集」
+
+**测试**: +15 例, 全量 447 例通过
+
 ## v3.10.0 (2026-12-04) — 片库: 本地直接看 + 烧录前校对字幕
 
 **feat(本地观看)**: 片库分集行加播放按钮, 在本机直接看处理好的熟肉; 观看进度存浏览器, 下次从断点续播, 行上显示「看到 12:30 / 已看完」; 关掉预览窗即停播

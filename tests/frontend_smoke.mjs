@@ -17,8 +17,12 @@ const RESP = {
   "/api/tids": {"21": "生活-日常"},
   "/api/stats": {counts: {failed: 391, ready: 2, new: 5, downloaded: 1}, login_ok: true, extra_login: {douyin: false},
                  line_icons: {relax: ["🧼", "解压"]}, disk_free_gb: 80, published_today: 1, daily_limit: 3},
-  "/api/series": {series: [{id: 3, title: "黑镜<b>", kind: "tv", episodes: 2, ready: 1, published: 0, cover_url: ""}]},
-  "/api/series/3": {series: {id: 3, title: "黑镜<b>", orig_title: "Black Mirror", kind: "tv", glossary: "Lacie = 蕾西", collection: ""},
+  "/api/series": {series: [{id: 3, title: "黑镜<b>", kind: "tv", episodes: 2, ready: 1, published: 0, cover_url: "", poster_url: "/media/_posters/3.jpg?v=1", follow: 1}]},
+  "/api/series/3/meta/search": {errors: {tmdb: "ConnectError"}, results: [{source: "douban", id: "1", title: "黑镜 第一季<i>", orig_title: "Black Mirror", year: "2011", poster: "https://img3.doubanio.com/p.jpg", overview: ""}]},
+  "/api/series/3/meta/apply": {ok: true, applied: ["note", "poster_path"]},
+  "/api/series/3/follow-check": {job_id: "j1"},
+  "/api/series/3": {series: {id: 3, title: "黑镜<b>", orig_title: "Black Mirror", kind: "tv", glossary: "Lacie = 蕾西", collection: "",
+                             year: "2011", note: "一部<科幻>剧", poster_url: "/media/_posters/3.jpg?v=1", meta_src: "douban:1", follow: 1, follow_q: "Black Mirror", follow_season: 3, followed_at: 0},
     episodes: [{id: 51, status: "ready", season: 3, episode: 1, title: "黑镜 S03E01", duration: 3600, file_path: "/d/51/video_sub.mp4",
                 extra_pub: JSON.stringify({youtube: {ok: true, name: "YouTube"}, bilibili: {ok: true, name: "B站", private: true},
                                            kuaishou: {ok: true, name: "快手", private: false, msg: "当前公开"}})},
@@ -309,11 +313,29 @@ await run(`showImport()`);
 assert.equal(calls[0][0], "/api/series/3/import");
 assert.deepEqual(JSON.parse(calls[0][1].body), {path: "/tv/Black.Mirror.S03", subtitle: "subs_only", process: true, review: true});
 // 保存剧集信息
+run(`for (const id of ["showFollow","showFollowQ","showFollowS","showTid"]) $(id)`); els.showFollow.checked = true; els.showFollowQ.value = "Black Mirror S03"; els.showFollowS.value = "3";
 els.showTitle.value = "黑镜"; els.showOrig.value = "Black Mirror"; els.showColl.value = "黑镜合集"; els.showKind.value = "tv"; els.showGloss.value = "A = 甲";
 calls.length = 0;
 await run(`showSave()`);
 assert.equal(calls[0][1].method, "PATCH");
-assert.deepEqual(JSON.parse(calls[0][1].body), {title: "黑镜", orig_title: "Black Mirror", collection: "黑镜合集", kind: "tv", glossary: "A = 甲", tid: 0});
+assert.deepEqual(JSON.parse(calls[0][1].body), {title: "黑镜", orig_title: "Black Mirror", collection: "黑镜合集", kind: "tv", glossary: "A = 甲", tid: 0,
+   follow: true, follow_q: "Black Mirror S03", follow_season: 3});
+// 追更字段进 PATCH 体(上面 showSave 的 deepEqual 已含); 资料头/候选/立即检查
+assert.ok(els.showsGrid.innerHTML.includes('class="poster" src="/media/_posters/3.jpg?v=1"') && els.showsGrid.innerHTML.includes("追更中"), "片库卡片缺海报/追更徽标");
+const sm = els.showMeta.innerHTML;
+assert.ok(sm.includes("/media/_posters/3.jpg") && sm.includes("一部&lt;科幻&gt;剧") && sm.includes("2011 · Black Mirror") && sm.includes("重新匹配资料") && sm.includes("来源 douban"), sm);
+assert.ok(sv.includes('id="showFollow" checked') && sv.includes('value="Black Mirror" placeholder="检索词') && sv.includes("showFollowNow("), "追更控件缺失/未回显");
+calls.length = 0;
+await run(`showMetaSearch()`);
+const mc = els.showMetaCands.innerHTML;
+assert.ok(mc.includes("黑镜 第一季&lt;i&gt;") && !mc.includes("<i>") && mc.includes("showMetaApply(0,this)") && mc.includes("tmdb 连不上") && mc.includes("2011 · douban"), mc);
+calls.length = 0;
+await run(`showMetaApply(0)`);
+assert.equal(calls[0][0], "/api/series/3/meta/apply");
+assert.equal(JSON.parse(calls[0][1].body).candidate.source, "douban");
+calls.length = 0;
+await run(`showFollowNow()`);
+assert.equal(calls[0][0], "/api/series/3/follow-check");
 assert.equal(run(`fmtSize(0)`), "—");
 assert.equal(run(`epTag({season: 0, episode: 7})`), "E07");
 

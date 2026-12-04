@@ -195,6 +195,22 @@ def _hub_series_publish(series_id, platforms=None, item_ids=None):
     return _req("POST", f"/api/series/{series_id}/publish", timeout=15, json=body)
 
 
+def _hub_series_meta(series_id, q="", auto=False):
+    if auto:
+        return _req("POST", f"/api/series/{series_id}/meta/auto", timeout=120)
+    return _req("POST", f"/api/series/{series_id}/meta/search", timeout=120,
+                json={"q": q} if q else {})
+
+
+def _hub_series_follow(series_id, on=True, q="", season=0, check=True):
+    r = _req("PATCH", f"/api/series/{series_id}", json={
+        "follow": on, "follow_q": q, "follow_season": season})
+    out = {"series": r}
+    if on and check:
+        out["job"] = _req("POST", f"/api/series/{series_id}/follow-check", timeout=15)
+    return out
+
+
 def _hub_find(q, expand=True):
     return _req("POST", "/api/finder/search", timeout=180, json={"q": q, "expand": expand})
 
@@ -330,6 +346,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "series_id": _I, "platforms": _A,
          "item_ids": {"type": "array", "items": {"type": "integer"}}},
+         "required": ["series_id"]}},
+    {"name": "hub_series_meta", "fn": _hub_series_meta,
+     "description": "给剧集配资料(海报/原名/年份/简介)。auto=true: 片名对得上就自动套用; 否则按 q(缺省片名)列出豆瓣/TVmaze/TMDB 候选供挑选, 挑中后把候选原样提交到 /api/series/{id}/meta/apply",
+     "inputSchema": {"type": "object", "properties": {
+         "series_id": _I, "q": _S, "auto": _B}, "required": ["series_id"]}},
+    {"name": "hub_series_follow", "fn": _hub_series_follow,
+     "description": "开关一部剧的追更: 定时搜新集→下载→配字幕烧录→停在待上传(不上传)。q=检索词(留空用原名/片名), season=限定第几季(0不限), check=true 立即检查一轮。只追集号比已有更大的, 每轮上限在 设置→片库搜索 调",
+     "inputSchema": {"type": "object", "properties": {
+         "series_id": _I, "on": _B, "q": _S, "season": _I, "check": _B},
          "required": ["series_id"]}},
     {"name": "hub_find", "fn": _hub_find,
      "description": "按片名在用户自己接入的搜索源(设置→片库搜索)里找资源, 返回按做种/画质/命中度排序的候选(title/url/kind/size/seeders/season/episode)。expand=True 先用 LLM 把片名扩成原名/英文名。没配搜索源会报错",
