@@ -437,6 +437,40 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         + "; ".join(f"{r['name']}={r['msg'][-100:]}" for r in extra if not r["ok"]))
 
 
+def collect_bili_metrics(cfg: dict, db: DB, fresh_hours: int = 72,
+                         window_days: int = 30) -> list[dict]:
+    """周期快照采集B站稿件指标(与一次性存活校验解耦):
+    fresh_hours 内的新稿由调用方高频调用, window_days 外的老稿不再追踪。
+    公共 view API 无登录成本, 每次快照存 post_metrics 供趋势/选题分析。"""
+    import httpx
+    from . import missions
+    headers = missions._headers(cfg)
+    now = int(time.time())
+    cutoff = now - window_days * 86400
+    items = [it for it in db.list_items(status="published", limit=2000)
+             if it.get("bvid") and (it.get("published_at") or it.get("updated_at") or 0) >= cutoff]
+    out = []
+    for it in items:
+        try:
+            r = httpx.get("https://api.bilibili.com/x/web-interface/view",
+                          params={"bvid": it["bvid"]}, headers=headers, timeout=15)
+            body = r.json()
+        except Exception as e:
+            log.warning("metrics %s failed: %s", it["bvid"], e)
+            continue
+        if body.get("code") != 0:
+            continue
+        st = (body.get("data") or {}).get("stat") or {}
+        stats = {k: int(st[k]) for k in ("view", "like", "coin", "favorite",
+                                         "reply", "danmaku", "share")
+                 if isinstance(st.get(k), (int, float))}
+        if stats:
+            db.add_metric(it["id"], "bilibili", stats)
+            db.update(it["id"], stats=json.dumps({**stats, "t": now}))
+            out.append({"id": it["id"], "bvid": it["bvid"], **stats})
+    return out
+
+
 def verify_published(cfg: dict, db: DB, max_age: int = 86400) -> list[dict]:
     """核对已发稿件在B站的存活状态。下架/退回的标 fail_reason。
     每条每 max_age 秒复核一次。"""

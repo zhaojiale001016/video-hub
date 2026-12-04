@@ -1675,6 +1675,20 @@ def api_reconcile():
     return _reconcile()
 
 
+def _metrics_scheduler():
+    """B站稿件指标周期快照(与存活校验解耦): 启动5分钟后首采, 之后每2小时一轮。
+    30天窗口外的老稿自动停止追踪。其余平台(sau)暂未回传帖子id, 暂无法采集。"""
+    time.sleep(300)                       # 启动先稳一会, 避开启动调和期
+    while True:
+        try:
+            got = uploader.collect_bili_metrics(cfg, db)
+            if got:
+                log.info("metrics: 采集 %d 篇B站稿件快照", len(got))
+        except Exception:
+            log.exception("metrics collect failed")
+        time.sleep(2 * 3600)
+
+
 def _scheduler():
     """常驻调度器：按配置间隔自动轮询(可选连带下载)，实现无人值守。
     每 tick 重读配置, 设置面板改动即时生效免重启。
@@ -1861,4 +1875,5 @@ def serve(host="127.0.0.1", port=8600):
     _reconcile()
     threading.Thread(target=_bootstrap_assets, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()
+    threading.Thread(target=_metrics_scheduler, daemon=True).start()
     uvicorn.run(app, host=host, port=port)

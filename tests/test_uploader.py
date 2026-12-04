@@ -164,3 +164,43 @@ def test_build_upload_cmd_uses_platform_meta(monkeypatch, tmp_path):
     cfg = {"settings": {"biliup_bin": "biliup", "biliup_cookie": "cookies.json", "submit_api": "app"}}
     cmd = " ".join(build_upload_cmd(item, cfg))
     assert "B站专属" in cmd and "B站简介" in cmd and "--tag b" in cmd and str(cover) in cmd
+
+
+
+def test_collect_bili_metrics(tmp_path, monkeypatch):
+    """B站指标周期采集: 快照落 post_metrics 且兼容重跑; 窗口外老稿/无bvid条目跳过。"""
+    import time
+    from pipeline import db as dbmod
+    from pipeline.uploader import collect_bili_metrics
+    conn = dbmod.DB(str(tmp_path / "t.db"))
+    now = int(time.time())
+
+    def mk(source_id, bvid=None, age_h=1):
+        iid = conn.insert_item({"source_name": "s", "line": "sports", "source_id": source_id,
+                                "orig_title": "t"})
+        upd = {"status": "published", "published_at": now - age_h * 3600}
+        if bvid:
+            upd["bvid"] = bvid
+        conn.update(iid, **upd)
+        return iid
+
+    id1 = mk("x1", bvid="BV1aaa")               # 窗口内, 应采
+    mk("x2", bvid="BV1bbb", age_h=40 * 24)      # 30天窗口外
+    mk("x3")                                     # 无bvid
+    stat = {"view": 100, "like": 5, "coin": 1, "favorite": 2,
+            "reply": 3, "danmaku": 4, "share": 6}
+
+    class R:
+        def json(self):
+            return {"code": 0, "data": {"stat": stat}}
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    got = collect_bili_metrics({}, conn)
+    assert len(got) == 1 and got[0]["bvid"] == "BV1aaa"
+    assert got[0]["view"] == 100
+    ms = conn.metrics_for_item(id1)
+    assert len(ms) == 1 and ms[0]["metrics"]["like"] == 5
+    # 重跑=新快照(趋势点递增)
+    collect_bili_metrics({}, conn)
+    assert len(conn.metrics_for_item(id1)) == 2

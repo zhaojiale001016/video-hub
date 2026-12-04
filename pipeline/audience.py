@@ -30,6 +30,7 @@ VISUAL_KEYWORDS = [
     "street food", "tuna cutting", "food factory", "cooking process", "wildlife", "animals",
     "nature", "drone", "aerial", "scenic", "underwater", "ocean", "4k",
     "skiing", "snowboard", "mountain bike", "bmx", "skateboard", "parkour", "surf", "downhill", "tricks",
+    "streetball", "1v1", "3v3", "ankle breaker", "one on one", "pickup game", "aau",
     "dance", "choreography", "choreo", "dance practice", "storm", "tornado", "supercell", "lightning",
     "volcano", "waves", "heavy machinery", "excavator", "bulldozer", "machine", "machinery", "train",
     "aircraft", "ship", "slow motion", "macro", "fluid", "magnet", "physics", "glitch", "funny moments",
@@ -43,6 +44,7 @@ VISUAL_KEYWORDS = [
     "切割", "淘金", "寻宝", "户外", "探险", "荒野", "丛林", "野外", "生存", "建造", "露营",
     "徒步", "美食", "街头美食", "刀工", "金枪鱼", "解体秀", "制作过程", "量产", "风光", "航拍",
     "自然", "动物", "海洋", "野生动物", "极限运动", "滑雪", "骑行", "速降", "特技", "动作",
+    "街球", "单挑", "野球", "脚踝终结", "业余联赛",
     "舞蹈", "编舞", "练习室", "直拍", "延时摄影", "风暴", "龙卷", "闪电", "火山", "海浪", "机械",
     "挖掘机", "重型机械", "工程", "慢动作", "微观", "流体", "视觉实验", "游戏", "搞笑瞬间", "声控",
 ]
