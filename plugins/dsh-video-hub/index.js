@@ -258,9 +258,10 @@ const TOOLS = [
       season: I('季号(可选)'),
       episode: I('集号(可选)'),
       process: B('是否立即处理, 默认 true'),
+      review: B('字幕译完先停在烧录前, 等人工在片库页校对确认'),
     }, ['series_id', 'path']),
     execute: (a) => call('POST', `/api/series/${a.series_id}/import`, {
-      body: { path: a.path, subtitle: a.subtitle || '', season: a.season || 0, episode: a.episode || 0, process: a.process !== false },
+      body: { path: a.path, subtitle: a.subtitle || '', season: a.season || 0, episode: a.episode || 0, process: a.process !== false, review: !!a.review },
       timeout: 120000 }),
   },
   {

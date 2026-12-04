@@ -295,7 +295,8 @@ def _pick_videos(files: list[Path]) -> list[Path]:
     return sorted(p for p in vids if p.stat().st_size >= top * 0.15)
 
 
-def fetch(cfg: dict, db, series_id: int, cand: dict, progress=None) -> list[dict]:
+def fetch(cfg: dict, db, series_id: int, cand: dict, progress=None,
+          review: bool = False) -> list[dict]:
     """下载一个候选并把其中的视频收为该剧分集。返回每个文件的导入结果。"""
     url = str(cand.get("url") or "").strip()
     if not re.match(r"(?i)(magnet:\?|https?://)", url):
@@ -318,7 +319,8 @@ def fetch(cfg: dict, db, series_id: int, cand: dict, progress=None) -> list[dict
             if not any(se) and len(vids) == 1:
                 se = (int(cand.get("season") or 0), int(cand.get("episode") or 0))
             try:
-                r = series.add_file(db, cfg, series_id, str(v), season=se[0], episode=se[1], move=True)
+                r = series.add_file(db, cfg, series_id, str(v), season=se[0], episode=se[1], move=True,
+                                    review=review)
             except Exception as e:
                 r = {"ok": False, "error": str(e)[:200]}
             out.append({"file": v.name, **r})

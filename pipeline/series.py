@@ -105,7 +105,8 @@ def _adopt_subtitle(src: Path, item_dir: Path) -> str:
 
 
 def add_file(db, cfg: dict, series_id: int, path: str, season: int = 0, episode: int = 0,
-             subtitle_file: str = "", sub_policy: str = "", move: bool = False) -> dict:
+             subtitle_file: str = "", sub_policy: str = "", move: bool = False,
+             review: bool = False) -> dict:
     """把一个本地视频收为某部剧的一集。季/集号缺省从文件名解析。
     同名外挂字幕自动带上(显式 subtitle_file 优先); 不剪片头(保字幕时间轴)。"""
     from . import downloader
@@ -124,7 +125,8 @@ def add_file(db, cfg: dict, series_id: int, path: str, season: int = 0, episode:
     if not r.get("ok"):
         return r
     fields = {"series_id": series_id, "season": int(season or 0),
-              "episode": int(episode or 0), "visibility": "private", "tid": int(s.get("tid") or 0)}
+              "episode": int(episode or 0), "visibility": "private", "tid": int(s.get("tid") or 0),
+              "sub_hold": 1 if review else 0}      # review: 字幕出来后先停, 人工校对再烧
     if sub:
         if sp := _adopt_subtitle(sub, Path(r["file_path"]).parent):
             fields["subtitle_path"] = sp
@@ -147,7 +149,8 @@ def _is_hdr(video: str) -> bool:
         return False
 
 
-def scan_dir(db, cfg: dict, series_id: int, directory: str, sub_policy: str = "") -> list[dict]:
+def scan_dir(db, cfg: dict, series_id: int, directory: str, sub_policy: str = "",
+             review: bool = False) -> list[dict]:
     """整季导入: 目录下(不递归)全部视频按文件名解析集号逐个收入, 单个失败不中断。"""
     from . import downloader
     d = Path(directory).expanduser().resolve()
@@ -157,7 +160,7 @@ def scan_dir(db, cfg: dict, series_id: int, directory: str, sub_policy: str = ""
     for f in sorted(x for x in d.iterdir()
                     if x.is_file() and x.suffix.lower() in downloader.LOCAL_EXTS):
         try:
-            out.append({"file": f.name, **add_file(db, cfg, series_id, str(f), sub_policy=sub_policy)})
+            out.append({"file": f.name, **add_file(db, cfg, series_id, str(f), sub_policy=sub_policy, review=review)})
         except Exception as e:
             out.append({"file": f.name, "ok": False, "error": str(e)[:200]})
     return out

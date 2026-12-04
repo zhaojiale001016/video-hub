@@ -104,6 +104,8 @@ MIGRATIONS = [
        CREATE INDEX IF NOT EXISTS idx_items_series ON items(series_id);""",
     # v9: 剧集级 B站分区(分集入库时继承; 0=默认分区)
     """ALTER TABLE series ADD COLUMN tid INTEGER DEFAULT 0;""",
+    # v10: 烧录前校对字幕——0 不停 / 1 字幕出来后停在烧录前等人工确认 / 2 已确认
+    """ALTER TABLE items ADD COLUMN sub_hold INTEGER DEFAULT 0;""",
 ]
 
 

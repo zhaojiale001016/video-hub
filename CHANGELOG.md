@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.10.0 (2026-12-04) — 片库: 本地直接看 + 烧录前校对字幕
+
+**feat(本地观看)**: 片库分集行加播放按钮, 在本机直接看处理好的熟肉; 观看进度存浏览器, 下次从断点续播, 行上显示「看到 12:30 / 已看完」; 关掉预览窗即停播
+
+**feat(字幕校对)**: 导入/下载时可勾「烧录前先让我校对字幕」(`items.sub_hold`, sqlite v10)——译文出来后停在烧录前, 在片库页直接改整份 srt, 「确认并烧录」才继续; 待校对分集不进自动批处理; 烧录后不可再改(原片已删)。API: `GET/PUT /api/items/{id}/subtitle`、`POST /api/items/{id}/subtitle/approve`; `hub_series_import` 加 `review` 参数
+
+**chore**: 核对 biliup 1.3.5 对公开投稿全部参数(自制/转载/活动/定时/封面)的兼容性, 无未知参数
+
+**测试**: +1 例 + 前端冒烟校对/播放断言, 全量 432 例通过
+
 ## v3.9.0 (2026-12-04) — 私人片库: 片名找资源 + 生肉转熟肉 + 仅自己可见上传
 
 **feat(片库)**: 新视图「片库」+ `pipeline/series.py`——剧/季/集分组(sqlite v8: `series` 表 + `items.series_id/season/episode/visibility`); 单文件或整季目录导入, 文件名自动识别 S01E03/第3集; 标题固定「剧名 SxxEyy」不经 LLM 改写; 只手动上传、不进 publish-all、不占每日投稿额度; `series_keep_files` 默认保留本地文件

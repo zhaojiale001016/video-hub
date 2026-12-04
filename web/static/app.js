@@ -666,7 +666,30 @@ async function setCover(id, mode, btn, file) {
 function openLb(url) {
   if (!url) return;
   const v = $("lbv");
+  v.ontimeupdate = null; v.onloadedmetadata = null;
+  $("lb").onclose = () => v.pause();        // 关掉预览窗就停播, 不然声音还在后台放
   v.src = url; $("lb").showModal(); v.play().catch(() => {});
+}
+// 片库本地观看: 记住每集看到哪(存浏览器 localStorage), 下次从断点续播
+function watchGet(id) { try { return JSON.parse(localStorage.getItem("vh-pos-" + id) || "null"); } catch (e) { return null; } }
+function watchInfo(id) {
+  const w = watchGet(id);
+  if (!w || !w.d) return "";
+  return w.t / w.d > 0.92 ? `<span class="badge ok">已看完</span>` : `<span class="badge info">看到 ${fmtDur(w.t)}</span>`;
+}
+function playEp(id) {
+  const e = showEps.find(x => x.id === id);
+  if (!e || !e.file_path_url) { toast("本地文件不在了, 无法播放", "err"); return; }
+  const v = $("lbv"), w = watchGet(id);
+  let last = 0;
+  v.onloadedmetadata = () => { if (w && w.t > 5 && w.t / (w.d || 1) <= 0.92) v.currentTime = w.t; };
+  v.ontimeupdate = () => {
+    if (Math.abs(v.currentTime - last) < 5 || !v.duration) return;
+    last = v.currentTime;
+    try { localStorage.setItem("vh-pos-" + id, JSON.stringify({t: Math.floor(v.currentTime), d: Math.floor(v.duration)})); } catch (x) {}
+  };
+  $("lb").onclose = () => { v.pause(); drawShowEps(); };     // 关窗停播并刷新「看到 xx:xx」
+  v.src = e.file_path_url; $("lb").showModal(); v.play().catch(() => {});
 }
 
 // 已 toast 过的错误: 上层(发布前自动保存)据此不重复提示
@@ -1050,10 +1073,12 @@ function drawShowShell() {
       <label class="field grow"><span class="lab">绝对路径</span><input id="showPath" class="input" placeholder="/Users/me/Downloads/Show.S01 或 …/Show.S01E01.mkv"></label>
       <label class="field" style="width:190px"><span class="lab">字幕</span><select id="showSubPol" class="select">
         <option value="">自动 (现成字幕优先, 没有再转写)</option><option value="always">强制转写+翻译</option><option value="subs_only">只用现成字幕</option><option value="never">不加字幕</option></select></label>
-      <button class="btn" onclick="showImport(this)">${ic("download")}导入并处理</button></div></div>
+      <button class="btn" onclick="showImport(this)">${ic("download")}导入并处理</button>
+      <label class="check" style="flex-basis:100%" title="字幕翻译完先停下, 你在页面上改好译文再烧进画面; 烧录后原片会删除, 无法重烧">
+        <input type="checkbox" id="showReview">烧录前先让我校对字幕 (对搜索下载的资源同样生效)</label></div></div>
     <div class="card" style="margin-bottom:12px"><div class="card-h">分集<span class="sub" id="showEpCnt"></span><div class="grow"></div>
         <button class="btn sm" onclick="showProcess(this)">${ic("spark", "sm")}处理未完成分集</button></div>
-      <div id="showEps"></div></div>
+      <div id="showEps"></div><div id="showSubBox"></div></div>
     <div class="card" style="margin-bottom:12px"><div class="card-h">上传<span class="sub">只能勾支持「仅自己可见」的平台; 不支持的平台不会被投递</span></div><div class="card-b">
       <div class="plat-pick" id="showPlats"></div>
       <div class="row" style="margin-top:10px"><button class="btn primary" onclick="showPublish(this)">${ic("send")}上传全部就绪分集 (仅自己可见)</button>
@@ -1082,13 +1107,39 @@ function drawShowEps() {
       : `<span class="badge ${r.ok ? "ok" : "err"}" title="${esc(r.msg || (r.private ? "已回读确认仅自己可见" : ""))}">${r.ok ? "✓" : "✗"} ${esc(r.name || "")}${r.private ? " · 私密" : ""}</span>`).join(" "); } catch (x) {}
     return `<tr onclick="openDrawer(${e.id})" style="cursor:pointer"><td style="width:74px"><span class="badge line">${epTag(e)}</span></td>
       <td><div style="font-weight:600" class="truncate">${esc(e.title || e.orig_title || "")}</div>
-        <div class="faint" style="font-size:11.5px">${fmtDur(e.duration)}${pg ? ` · ${esc(pg.stage)}${pg.pct != null ? " " + Math.round(pg.pct * 100) + "%" : ""}` : e.fail_reason ? " · " + esc(e.fail_reason.slice(0, 80)) : ""}</div></td>
+        <div class="faint" style="font-size:11.5px">${fmtDur(e.duration)} ${watchInfo(e.id)}${pg ? ` · ${esc(pg.stage)}${pg.pct != null ? " " + Math.round(pg.pct * 100) + "%" : ""}` : e.fail_reason ? " · " + esc(e.fail_reason.slice(0, 80)) : ""}</div></td>
       <td>${subBadge(e)}</td><td>${legs}</td><td style="width:80px"><span class="badge ${st[1]}">${st[0]}</span></td>
-      <td style="width:150px" onclick="event.stopPropagation()"><div class="row" style="gap:4px;justify-content:flex-end">
+      <td style="width:210px" onclick="event.stopPropagation()"><div class="row" style="gap:4px;justify-content:flex-end">
+        ${e.file_path_url ? `<button class="btn sm ghost" title="在本机直接看 (记住观看进度)" onclick="playEp(${e.id})">${ic("play", "sm")}</button>` : ""}
+        ${subHeld(e) ? `<button class="btn sm primary" title="译文已出, 核对后再烧录" onclick="showSubEdit(${e.id})">校对字幕</button>` : ""}
         ${e.status === "ready" || (e.status === "failed" && e.extra_pub) ? `<button class="btn sm accent" title="只上传这一集 (仅自己可见)" onclick="showPublish(this,${e.id})">上传</button>` : ""}
-        ${e.status === "new" || e.status === "downloaded" ? `<button class="btn sm" title="配字幕并烧录" onclick="downloadOne(${e.id},this)">处理</button>` : ""}
+        ${(e.status === "new" || e.status === "downloaded") && !subHeld(e) ? `<button class="btn sm" title="配字幕并烧录" onclick="downloadOne(${e.id},this)">处理</button>` : ""}
         ${e.status !== "published" ? `<button class="btn sm ghost" title="文件名识别错了? 改季/集号" onclick="showRenumber(${e.id})">集号</button>` : ""}</div></td></tr>`;
   }).join("")}</tbody></table>` : `<div class="empty">${ic("inbox")}还没有分集: 上面搜资源下载, 或导入本机文件</div>`);
+}
+function subHeld(e) { return e.sub_hold === 1 && e.status === "downloaded" && !!e.subtitle_path; }
+// 烧录前校对: 直接改整份 srt(时间轴别动, 只改文字); 保存后「确认并烧录」才继续
+async function showSubEdit(id) {
+  const e = showEps.find(x => x.id === id), box = $("showSubBox");
+  if (!e || !box) return;
+  try {
+    const r = await api(`/api/items/${id}/subtitle`);
+    box.innerHTML = `<div class="card-b" style="border-top:1px solid var(--line)">
+      <div class="row" style="margin-bottom:8px"><b>校对字幕 · ${esc(e.title || epTag(e))}</b><span class="faint" style="font-size:11.5px">只改文字, 不要动序号和时间轴; 确认后开始烧录, 烧完不能再改</span></div>
+      <textarea id="showSubText" class="textarea mono" rows="16" spellcheck="false">${esc(r.text)}</textarea>
+      <div class="row" style="margin-top:8px"><button class="btn" onclick="showSubSave(${id},this)">${ic("save")}保存</button>
+        <button class="btn primary" onclick="showSubSave(${id},this,true)">${ic("check")}确认并烧录</button>
+        <button class="btn ghost" onclick="$('showSubBox').innerHTML=''">收起</button></div></div>`;
+    $("showSubText").scrollIntoView?.({behavior: "smooth", block: "center"});
+  } catch (err) { toast(err.message, "err"); }
+}
+async function showSubSave(id, btn, approve) {
+  await act(btn, async () => {
+    const r = await api(`/api/items/${id}/subtitle`, "PUT", {text: $("showSubText").value});
+    if (!approve) { toast(`已保存 ${r.cues} 条字幕`, "ok"); return; }
+    await api(`/api/items/${id}/subtitle/approve`, "POST");
+    $("showSubBox").innerHTML = ""; toast("已确认, 开始烧录", "ok"); pollJobs(); loadShow();
+  });
 }
 function drawShowCaps(first) {
   // 只在首次渲染: 之后的刷新不能冲掉用户手动改过的勾选。B站支持私密且已登录时默认勾上
@@ -1123,7 +1174,7 @@ async function showFetch(btn) {
   const picked = [...document.querySelectorAll(".cand-sel")].filter(x => x.checked).map(x => showCands[+x.dataset.i]);
   if (!picked.length) { toast("先勾选要下载的资源", "err"); return; }
   await act(btn, async () => {
-    await api("/api/finder/fetch", "POST", {series_id: showCur.id, candidates: picked, process: true});
+    await api("/api/finder/fetch", "POST", {series_id: showCur.id, candidates: picked, process: true, review: !!$("showReview")?.checked});
     toast(`已开始下载 ${picked.length} 个资源`, "ok"); pollJobs();
   });
 }
@@ -1131,7 +1182,7 @@ async function showImport(btn) {
   const path = $("showPath").value.trim();
   if (!path) { toast("先填本机路径", "err"); return; }
   await act(btn, async () => {
-    const r = await api(`/api/series/${showCur.id}/import`, "POST", {path, subtitle: $("showSubPol").value, process: true});
+    const r = await api(`/api/series/${showCur.id}/import`, "POST", {path, subtitle: $("showSubPol").value, process: true, review: !!$("showReview")?.checked});
     const bad = (r.results || []).filter(x => !x.ok).length, warn = (r.results || []).find(x => x.warn);
     $("showPath").value = ""; toast(`已收入 ${r.imported} 集${bad ? `, ${bad} 个失败` : ""}, 开始处理`, bad ? "err" : "ok");
     if (warn) toast(warn.warn, "err");

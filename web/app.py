@@ -1270,12 +1270,13 @@ def series_import(sid: int, body: dict = Body(...)):
     pol = str(body.get("subtitle") or "").strip()
     try:
         if Path(path).expanduser().is_dir():
-            res = _series.scan_dir(db, cfg, sid, path, sub_policy=pol)
+            res = _series.scan_dir(db, cfg, sid, path, sub_policy=pol, review=bool(body.get("review")))
         else:
             res = [{"file": Path(path).name, **_series.add_file(
                 db, cfg, sid, path, season=int(body.get("season") or 0),
                 episode=int(body.get("episode") or 0),
-                subtitle_file=str(body.get("subtitle_file") or "").strip(), sub_policy=pol)}]
+                subtitle_file=str(body.get("subtitle_file") or "").strip(), sub_policy=pol,
+                review=bool(body.get("review")))}]
     except ValueError as e:
         raise HTTPException(400, str(e))
     ok = [r["id"] for r in res if r.get("ok")]
@@ -1283,6 +1284,54 @@ def series_import(sid: int, body: dict = Body(...)):
         raise HTTPException(400, "; ".join(f"{r['file']}: {r.get('error')}" for r in res)[:400] or "目录里没有视频文件")
     jid = _series_process(sid, ok) if body.get("process", True) else None
     return {"ok": True, "imported": len(ok), "results": res, "job_id": jid}
+
+
+def _sub_item_or_400(item_id: int) -> dict:
+    it = db.get(item_id)
+    if not it:
+        raise HTTPException(404, "条目不存在")
+    sp = it.get("subtitle_path") or ""
+    if not sp or not Path(sp).is_file():
+        raise HTTPException(400, "该条目还没有字幕文件")
+    return it
+
+
+@app.get("/api/items/{item_id}/subtitle")
+def item_subtitle(item_id: int):
+    """字幕原文(srt)——烧录前校对用。burned=true 表示已烧进画面, 改了也不会重烧。"""
+    it = _sub_item_or_400(item_id)
+    return {"text": Path(it["subtitle_path"]).read_text(encoding="utf-8", errors="replace"),
+            "held": it.get("sub_hold") == 1,
+            "burned": Path(it.get("file_path") or "").stem in ("video_sub", "video_dub")}
+
+
+@app.put("/api/items/{item_id}/subtitle")
+def item_subtitle_put(item_id: int, body: dict = Body(...)):
+    """保存校对后的字幕(整份 srt)。只在烧录前可改; 必须仍是可解析的 srt。"""
+    from pipeline import subtitle as _sub
+    it = _sub_item_or_400(item_id)
+    if Path(it.get("file_path") or "").stem in ("video_sub", "video_dub"):
+        raise HTTPException(400, "字幕已烧进画面, 不能再改(原片已删, 无法重烧)")
+    if _item_busy(item_id):
+        raise HTTPException(400, "该条目正在处理中")
+    text = str(body.get("text") or "")
+    n = len(_sub._parse_blocks(text))
+    if not n:
+        raise HTTPException(400, "不是合法的 srt(需要「序号 / 时间轴 / 文本」三段式)")
+    if len(text) > 2_000_000:
+        raise HTTPException(400, "字幕过大")
+    Path(it["subtitle_path"]).write_text(text, encoding="utf-8")
+    return {"ok": True, "cues": n}
+
+
+@app.post("/api/items/{item_id}/subtitle/approve")
+def item_subtitle_approve(item_id: int):
+    """确认字幕无误, 继续烧录→ready。"""
+    it = _sub_item_or_400(item_id)
+    if it.get("sub_hold") != 1 or it["status"] not in ("new", "downloaded"):
+        raise HTTPException(400, "该条目不在等待校对状态")
+    db.update(item_id, sub_hold=2, fail_reason="")
+    return {"job_id": _process_imported(item_id)}
 
 
 @app.post("/api/series/{sid}/process")
@@ -1358,7 +1407,8 @@ def finder_fetch(body: dict = Body(...)):
         for n, c in enumerate(cands, 1):
             _job_log(name, f"[{n}/{len(cands)}] {str(c.get('title') or c['url'])[:60]}")
             try:
-                res = finder.fetch(cfg, db, sid, c, progress=lambda m: _job_log(name, m))
+                res = finder.fetch(cfg, db, sid, c, progress=lambda m: _job_log(name, m),
+                                   review=bool(body.get("review")))
                 out += res
                 ok += [r["id"] for r in res if r.get("ok")]
             except Exception as e:

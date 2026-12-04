@@ -22,7 +22,10 @@ const RESP = {
     episodes: [{id: 51, status: "ready", season: 3, episode: 1, title: "黑镜 S03E01", duration: 3600, file_path: "/d/51/video_sub.mp4",
                 extra_pub: JSON.stringify({youtube: {ok: true, name: "YouTube"}, bilibili: {ok: true, name: "B站", private: true},
                                            kuaishou: {ok: true, name: "快手", private: false, msg: "当前公开"}})},
-               {id: 52, status: "new", season: 0, episode: 0, title: "黑镜", duration: 0, file_path: "/d/52/video.mkv", extra_pub: ""}]},
+               {id: 52, status: "new", season: 0, episode: 0, title: "黑镜", duration: 0, file_path: "/d/52/video.mkv", extra_pub: ""},
+               {id: 53, status: "downloaded", season: 3, episode: 2, title: "黑镜 S03E02", duration: 60, file_path: "/d/53/video.mkv",
+                file_path_url: "/media/53/video.mkv", subtitle_path: "/d/53/video.zh.srt", sub_hold: 1, extra_pub: ""}]},
+  "/api/items/53/subtitle": {text: "1\n00:00:01,000 --> 00:00:02,000\n你好<b>\n", held: true, burned: false},
   "/api/series/caps": {env: {subtitles: true, burn: true, llm: false},
                        platforms: {bilibili: {name: "B站", private: true, logged_in: true}, youtube: {name: "YouTube", private: true, logged_in: false},
                                    douyin: {name: "抖音", private: false, hint: "上传器暂不支持仅自己可见"}}},
@@ -259,7 +262,17 @@ assert.ok(sv.includes('value="Black Mirror"') && sv.includes("Lacie = 蕾西"), 
 assert.ok(els.showEps.innerHTML.includes("S03E01") && els.showEps.innerHTML.includes("正片") && els.showEps.innerHTML.includes("✓ YouTube")
           && els.showEps.innerHTML.includes("openDrawer(51)"), els.showEps.innerHTML);
 assert.ok(els.showEps.innerHTML.includes("✓ B站 · 私密") && els.showEps.innerHTML.includes("⚠ 快手 当前公开"), "私密回读结论没体现在分集行");
-assert.equal(els.showEpCnt.textContent, "共 2 集 · 就绪 1 · 已上传 0");
+assert.equal(els.showEpCnt.textContent, "共 3 集 · 就绪 1 · 已上传 0");
+// 待校对的分集: 出「校对字幕」而不是「处理」; 有本地文件的可直接播放
+assert.ok(els.showEps.innerHTML.includes("showSubEdit(53)") && !els.showEps.innerHTML.includes("downloadOne(53,this)") && els.showEps.innerHTML.includes("playEp(53)"), "待校对分集行动作不对");
+await run(`showSubEdit(53)`);
+assert.ok(els.showSubBox.innerHTML.includes("你好&lt;b&gt;") && els.showSubBox.innerHTML.includes("确认并烧录"), els.showSubBox.innerHTML.slice(0, 300));
+run(`$("showSubText").value = "1\\n00:00:01,000 --> 00:00:02,000\\n你好呀\\n"`);
+calls.length = 0;
+await run(`showSubSave(53, null, true)`);
+assert.equal(calls[0][1].method, "PUT"); assert.ok(JSON.parse(calls[0][1].body).text.includes("你好呀"));
+assert.equal(calls[1][0], "/api/items/53/subtitle/approve");
+assert.equal(run(`watchInfo(53)`), "", "没有观看记录不出徽标");
 // 不支持私密的平台禁选; B站可用且已登录时默认勾上; 未登录的给提示
 const sp = els.showPlats.innerHTML.replace(/\n\s*/g, " ");
 assert.ok(/data-pl="bilibili"[^>]*> <input type="checkbox" class="show-plat"\s+checked>/.test(sp), sp);
@@ -290,11 +303,11 @@ const sc = els.showCands.innerHTML;
 assert.ok(sc.includes("Black.Mirror.S03E01.1080p&lt;i&gt;") && !sc.includes("<i>") && sc.includes("1.50 GB") && sc.includes(">120<")
           && sc.includes("prowlarr · magnet") && sc.includes("broken: boom") && sc.includes("showFetch("), sc);
 // 导入: 路径+字幕策略进 POST 体
-els.showPath.value = "/tv/Black.Mirror.S03"; els.showSubPol.value = "subs_only";
+els.showPath.value = "/tv/Black.Mirror.S03"; els.showSubPol.value = "subs_only"; run(`$("showReview")`); els.showReview.checked = true;
 calls.length = 0;
 await run(`showImport()`);
 assert.equal(calls[0][0], "/api/series/3/import");
-assert.deepEqual(JSON.parse(calls[0][1].body), {path: "/tv/Black.Mirror.S03", subtitle: "subs_only", process: true});
+assert.deepEqual(JSON.parse(calls[0][1].body), {path: "/tv/Black.Mirror.S03", subtitle: "subs_only", process: true, review: true});
 // 保存剧集信息
 els.showTitle.value = "黑镜"; els.showOrig.value = "Black Mirror"; els.showColl.value = "黑镜合集"; els.showKind.value = "tv"; els.showGloss.value = "A = 甲";
 calls.length = 0;

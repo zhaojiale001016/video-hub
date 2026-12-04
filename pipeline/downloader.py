@@ -727,7 +727,8 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         # downloaded=上次中途被杀的半成品(文件在但没字幕/元数据)，一并捞回来续跑
         items = rank_for_download(
             [it for s in ("new", "downloaded")
-             for it in db.list_items(status=s, limit=limit or 10 ** 6)], cfg)
+             for it in db.list_items(status=s, limit=limit or 10 ** 6)
+             if it.get("sub_hold") != 1], cfg)     # 等人工校对字幕的不进自动批处理
         # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满。
         # 按天旋转起点线——奖励槽位(额度>线数时)逐日在各线间轮转, 类型多样性拉满
         if C.get_setting(cfg, "download_mix_lines", True) is not False:
@@ -784,8 +785,16 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             from . import series as _series
             sub_fields = subtitle.ensure_zh_subtitle(
                 _series.with_context(db.get(item["id"]), db), cfg)
+            held = bool(sub_fields and sub_fields.pop("_held", None))
             if sub_fields:
                 db.update(item["id"], **sub_fields)
+            if held:        # 字幕待人工校对: 停在 downloaded, 确认后续跑直接进烧录
+                db.update(item["id"], fail_reason="字幕待校对: 到片库页核对译文后点「确认并烧录」")
+                msg = f"#{item['id']} 字幕已出, 等待校对"
+                results.append({"id": item["id"], "ok": True, "held": True})
+                if progress:
+                    progress(msg)
+                continue
             # TTS 配音(可选): 字幕/解说稿→配音轨混入, 替换 file_path
             from . import dubbing
             dub_fields = dubbing.maybe_dub(db.get(item["id"]), cfg)

@@ -585,3 +585,43 @@ def test_series_burn_downscales_4k(monkeypatch, tmp_path):
     subtitle.ensure_zh_subtitle({**base, "series_id": 2}, cfg)
     subtitle.ensure_zh_subtitle(base, cfg)
     assert seen == [{"max_h": 1080}, {}]
+
+
+# ---------- 烧录前校对字幕 ----------
+
+def test_review_holds_before_burn_then_approve(app_client, tmp_path, monkeypatch):
+    """review 导入: 字幕出来后停在烧录前(不 ready、不烧); 改完确认才烧。"""
+    c, db, webapp = app_client
+    dl = tmp_path / "dl"; dl.mkdir()
+    cfg = webapp.cfg
+    monkeypatch.setitem(cfg, "settings", {**cfg.get("settings", {}), "download_dir": str(dl)})
+    monkeypatch.setitem(cfg, "subtitles", {"enabled": True, "burn": True})
+    monkeypatch.setitem(cfg, "dub", {"enabled": False})
+    monkeypatch.setattr(downloader, "build_covers", lambda *a, **k: {})
+    from pipeline import assets
+    monkeypatch.setattr(assets, "refresh_item_asset", lambda *a, **k: {})
+    burned = []
+    def fake_burn(video, srt, cfg_, iid=0, **k):
+        burned.append(Path(srt).read_text(encoding="utf-8"))
+        out = Path(video).with_name("video_sub.mp4"); out.write_bytes(b"b"); return str(out)
+    monkeypatch.setattr(subtitle, "burn_subtitle", fake_burn)
+    sid = db.insert_series("某剧")
+    v = _vid(tmp_path, "某剧.E01.mp4")
+    (tmp_path / "某剧.E01.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n泥好\n", encoding="utf-8")
+    iid = series.add_file(db, cfg, sid, v, review=True)["id"]
+    res = downloader.process_new_items(cfg, db, item_ids=[iid], ignore_cap=True)
+    it = db.get(iid)
+    assert res[0].get("held") and it["status"] == "downloaded" and not burned and "校对" in it["fail_reason"]
+    assert downloader.process_new_items(cfg, db) == []                # 自动批处理不碰待校对的
+    g = c.get(f"/api/items/{iid}/subtitle").json()
+    assert g["held"] and not g["burned"] and "泥好" in g["text"]
+    assert c.put(f"/api/items/{iid}/subtitle", json={"text": "乱写"}).status_code == 400
+    assert c.put(f"/api/items/{iid}/subtitle", json={"text": g["text"].replace("泥好", "你好")}).json()["cues"] == 1
+    assert c.post(f"/api/items/{iid}/subtitle/approve").status_code == 200
+    for _ in range(100):
+        if db.get(iid)["status"] == "ready": break
+        time.sleep(0.05)
+    it = db.get(iid)
+    assert it["status"] == "ready" and it["sub_hold"] == 2 and burned and "你好" in burned[0]
+    assert c.put(f"/api/items/{iid}/subtitle", json={"text": g["text"]}).status_code == 400      # 烧完不能再改
+    assert c.post(f"/api/items/{iid}/subtitle/approve").status_code == 400

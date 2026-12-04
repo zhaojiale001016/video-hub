@@ -181,10 +181,11 @@ def _hub_series_add(title, kind="tv", orig_title="", glossary="", tid=0):
         "glossary": glossary, "tid": tid})
 
 
-def _hub_series_import(series_id, path, subtitle="", season=0, episode=0, process=True):
+def _hub_series_import(series_id, path, subtitle="", season=0, episode=0, process=True,
+                       review=False):
     return _req("POST", f"/api/series/{series_id}/import", timeout=120, json={
         "path": path, "subtitle": subtitle, "season": season,
-        "episode": episode, "process": process})
+        "episode": episode, "process": process, "review": review})
 
 
 def _hub_series_publish(series_id, platforms=None, item_ids=None):
@@ -320,10 +321,10 @@ TOOLS = [
          "title": _S, "kind": _S, "orig_title": _S, "glossary": _S, "tid": _I},
          "required": ["title"]}},
     {"name": "hub_series_import", "fn": _hub_series_import,
-     "description": "把本机视频收为某剧分集。path 是文件=单集(season/episode 可显式给, 缺省从文件名识别 S01E03/第3集); 是目录=整季。同名外挂字幕自动带上。subtitle: 空=现成字幕优先否则转写 / always / subs_only / never。process=True 接着配字幕烧录→ready, 返回 job_id",
+     "description": "把本机视频收为某剧分集。path 是文件=单集(season/episode 可显式给, 缺省从文件名识别 S01E03/第3集); 是目录=整季。同名外挂字幕自动带上。subtitle: 空=现成字幕优先否则转写 / always / subs_only / never。process=True 接着配字幕烧录→ready, 返回 job_id; review=True 字幕译完先停在烧录前等人工在片库页校对确认",
      "inputSchema": {"type": "object", "properties": {
          "series_id": _I, "path": _S, "subtitle": _S, "season": _I,
-         "episode": _I, "process": _B}, "required": ["series_id", "path"]}},
+         "episode": _I, "process": _B, "review": _B}, "required": ["series_id", "path"]}},
     {"name": "hub_series_publish", "fn": _hub_series_publish,
      "description": "上传片库分集, 一律「仅自己可见」。platforms 缺省 [bilibili], 只能选支持私密的平台(见 hub_series 的 caps); item_ids 缺省=全部就绪+上次上传失败的分集。B站上传后会回读确认私密。返回 job_id",
      "inputSchema": {"type": "object", "properties": {

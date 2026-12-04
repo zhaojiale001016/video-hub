@@ -838,6 +838,12 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
     # 已烧过(video_sub.mp4)不重复烧——否则输入=输出会毁文件。
     # video_dub 也一样: 配音链路固定在烧录之后, video_dub 必然已带烧录字幕,
     # 重跑时再烧会把字幕叠两层, 且 file_path 退回 video_sub 后配音守卫失效会叠双音轨
+    # 烧录前校对(片库可选): 字幕已出、还没烧 → 停在这里, 人工改完译文确认后(sub_hold=2)再烧。
+    # 烧录要整片重编码且原片随后删除, 烧完才发现译错就只能重来
+    if item.get("sub_hold") == 1 and sc.get("burn", True) and out.get("subtitle_path") \
+            and Path(video).stem == "video":
+        out["_held"] = True
+        return out
     defer_for_commentary = False
     if sc.get("burn", True) and out.get("subtitle_path") and Path(video).stem == "video":
         # commentary 配音会成功时, 转写稿字幕先不烧: 配音步改烧解说稿字幕(音画字句一致)。
