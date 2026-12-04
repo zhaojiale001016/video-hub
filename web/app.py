@@ -1369,8 +1369,9 @@ def sources():
         health = {}
     return {"sources": [
         {**{k: s.get(k) for k in ("name", "line", "kind", "url", "tid",
-                                  "category", "enabled", "limit", "subtitle",
+                                  "category", "limit", "subtitle",
                                   "language_cost", "min_height", "max_height")},
+         "enabled": s.get("enabled", True),
          "health": health.get(s["name"])}
         for s in cfg.get("sources", [])]}
 
@@ -1471,7 +1472,7 @@ def delete_source(name: str):
 # UI 可编辑配置白名单: {段: {键: 类型}}。覆盖层持久化+内存热更新, 不重启生效。
 SETTINGS_SCHEMA = {
     "settings": {
-        "proxy": str, "cookies_file": str, "max_height": int, "poll_limit": int,
+        "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
         "per_source_poll_cap": int, "daily_upload_limit": int,
         "daily_download_limit": int, "default_copyright": int,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
@@ -1536,6 +1537,13 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(body: dict = Body(...)):
+    # cookies_browser 先整体预检: 批量 PUT 中它非法时不能已把前面键热应用进内存。
+    for sec, fields in (body or {}).items():
+        if sec == "settings" and isinstance(fields, dict) and fields.get("cookies_browser"):
+            try:
+                downloader._cookies_browser_spec(str(fields["cookies_browser"]))
+            except ValueError as e:
+                raise HTTPException(400, f"settings.cookies_browser 类型错误: {e}")
     pending = {}
     applied = {}
     for sec, fields in (body or {}).items():
@@ -1632,6 +1640,8 @@ def put_settings(body: dict = Body(...)):
                     else:
                         cur.update(v)
                     v = cur
+                if sec == "settings" and k == "cookies_browser" and v:
+                    downloader._cookies_browser_spec(str(v))
             except (TypeError, ValueError):
                 raise HTTPException(400, f"{sec}.{k} 类型错误: {v!r}")
             cfg.setdefault(sec, {})[k] = v        # 内存热更新, 新任务立即生效

@@ -13,6 +13,9 @@ settings:
   proxy: ""                      # 例: "http://127.0.0.1:7890"
   # 可选：yt-dlp cookies 文件（YouTube 触发人机验证时导出 cookies.txt 填这里）
   cookies_file: ""
+  # 可选：直接读取本机浏览器登录态(chrome/edge/firefox/safari, 可 chrome:Default 指定 profile)
+  # 与 cookies_file 可同时配置, yt-dlp 会合并; 浏览器 cookie 不落盘但可能触发系统钥匙串授权
+  cookies_browser: ""
   max_height: 1080               # 清晰度上限
   poll_limit: 15                 # 每源每轮最多发现的新视频数
   daily_upload_limit: 3          # 每日投稿上限: 条目级全局+每平台限额同值; 养号期 2-3, 成熟后可至 5

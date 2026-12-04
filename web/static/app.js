@@ -1384,6 +1384,7 @@ const SGROUPS = [
  ["base", "基础", [
   ["settings.proxy", "外网代理", "", "留空读环境变量, 如 http://127.0.0.1:7890"],
   ["settings.cookies_file", "yt-dlp cookies", "", "cookies.txt 路径, YouTube 风控时填"],
+  ["settings.cookies_browser", "浏览器登录态", "", "chrome/edge/firefox/safari, 可 chrome:Default; 直接读浏览器 cookies"],
   ["settings.max_height", "清晰度上限 (px)", "int", "默认 1080"],
   ["settings.poll_limit", "每源轮询量", "int", "默认 15"],
   ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 30"],

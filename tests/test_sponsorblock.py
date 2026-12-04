@@ -46,6 +46,16 @@ def test_off_by_default_no_sponsorblock_opts(tmp_path, monkeypatch):
     assert "sponsorblock_remove" not in cap and "sponsorblock_mark" not in cap
 
 
+def test_cookies_browser_passes_ytdlp_tuple(tmp_path, monkeypatch):
+    cap = _run(tmp_path, monkeypatch, {"cookies_browser": "chrome"})
+    assert cap.get("cookiesfrombrowser") == ("chrome",)
+
+
+def test_cookies_browser_supports_profile_suffix(tmp_path, monkeypatch):
+    cap = _run(tmp_path, monkeypatch, {"cookies_browser": "chrome:Default"})
+    assert cap.get("cookiesfrombrowser") == ("chrome", "Default")
+
+
 def test_remove_mode_passes_default_categories(tmp_path, monkeypatch):
     cap = _run(tmp_path, monkeypatch, {"sponsorblock": "remove"})
     assert cap.get("sponsorblock_remove") == {"sponsor", "selfpromo", "interaction",

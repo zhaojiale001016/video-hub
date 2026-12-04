@@ -70,8 +70,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.videohub.pipeline.pl
 ## 快速开始
 
 ```bash
-# 1. 环境（Python ≥3.11 + ffmpeg + 字体见下）
+# 1. 环境（Python ≥3.11 + ffmpeg + Deno + 字体见下）
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+#   YouTube JS 挑战求解还需 Deno 在 PATH: macOS `brew install deno`
 
 # 2. 配置文件
 cp config/sources.example.yaml config/sources.yaml   # 首启缺省时也会自动复制
@@ -104,6 +105,7 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 |---|---|---|
 | Python ≥3.11 | 主程序 | 系统/pyenv |
 | ffmpeg | 音频探测/字幕烧录 | `brew install ffmpeg` |
+| Deno | YouTube JS 挑战求解(配合 yt-dlp-ejs) | macOS `brew install deno`; 其他平台见 deno.land, 需在 PATH |
 | whisper.cpp / faster-whisper | 语音探测+转写 | `pip install` 随 requirements |
 | bin/biliup | B站投稿 | biliup-rs releases 手动放 bin/ |
 | vendor/sau + 其 .venv | 快手/视频号投递 | 见 vendor/sau/README(上游 social-auto-upload) |
@@ -165,7 +167,7 @@ cd vendor/sau && python3 -m venv .venv && .venv/bin/pip install -e . \
 - 新号每日 2-3 条，`daily_upload_limit` 控制上限（条目级全局闸——每平台实际发帖量同值）；短时间连投触发限流(各平台风控规则不同)，用「错峰定时发布」+ `offset_min` 平台间错峰
 - 被退稿/下架是常态，`failed` 里看原因，高危源就 disable
 - cookies 几个月会过期：`cli.py renew` / `login-ks` / `login-sph` 重新登录
-- YouTube 风控出验证码 → 导出 cookies.txt 填 `cookies_file`
+- YouTube 风控出验证码 → 配 `cookies_browser`(如 `chrome`)直接读浏览器登录态, 或导出 cookies.txt 填 `cookies_file`
 
 ## 投稿活动
 

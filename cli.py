@@ -172,6 +172,7 @@ def main():
         print(f"biliup: {bp} {'✓' if Path(bp).exists() else '✗ 未找到(bin/biliup[.exe] 或 biliup_bin 设置)'}")
         for tool in ("ffmpeg", "ffprobe"):
             print(f"{tool}: {_sh.which(tool) or '✗ 未找到(装 ffmpeg 并加入 PATH)'}")
+        print(f"deno: {_sh.which('deno') or '✗ 未找到(YouTube JS 挑战求解需要, 安装 Deno 并加入 PATH)'}")
         sau_py = multipub._sau_py(cfg)
         if (cfg.get('extra_platforms') or {}):
             print(f"sau python: {sau_py} {'✓' if Path(sau_py).exists() else '✗ 需先在 vendor/sau 建 venv(见 README 步骤4)'}")

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from yt_dlp.cookies import CookieLoadError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from pipeline import downloader, errfmt, multipub, uploader  # noqa: E402
@@ -13,6 +14,10 @@ from pipeline.db import DB, MIGRATIONS  # noqa: E402
 DNS_ERR = ("ERROR: [youtube] gqVNaKiGIJY: Unable to download API page: [Errno 8] nodename nor "
            "servname provided, or not known (caused by TransportError('[Errno 8] nodename nor "
            "servname provided, or not known'))")
+BOT_ERR = ("ERROR: [youtube] x: Sign in to confirm you’re not a bot. This helps protect "
+           "our community. Use --cookies-from-browser or --cookies for the authentication.")
+HUMAN_ERR = ("ERROR: [youtube] x: Sign in to confirm you’re human. This helps protect "
+             "our community from bots. Use --cookies-from-browser or --cookies for the authentication.")
 
 
 @pytest.fixture
@@ -42,6 +47,12 @@ def _add(db, n=1, **kw):
 ])
 def test_is_transient(msg, transient):
     assert errfmt.is_transient(msg) is transient
+
+
+@pytest.mark.parametrize("msg", [BOT_ERR, HUMAN_ERR])
+def test_youtube_botwall_detection_covers_wording_variants(msg):
+    assert errfmt.is_youtube_botwall(msg) is True
+    assert errfmt.is_youtube_botwall("ERROR: [youtube] x: Private video") is False
 
 
 # ---------- 下载熔断 ----------
@@ -86,6 +97,82 @@ def test_permanent_error_fails_immediately_and_does_not_trip_breaker(db, monkeyp
                             RuntimeError("ERROR: [youtube] x: Private video")))
     res = downloader.process_new_items(CFG, db)
     assert db.counts() == {"failed": 5} and len(res) == 5     # 全试完, 没熔断
+
+
+def test_youtube_botwall_breaks_batch_after_repeated_failures(db, monkeypatch):
+    """YouTube 人机验证是出口/登录态级故障: 单条仍按确定性失败记账,
+    但连续命中要中止本轮, 避免整队几百条都被同一环境问题刷成 failed。"""
+    ids = _add(db, 10)
+    calls = []
+
+    def boom(item, cfg):
+        calls.append(item["id"])
+        raise RuntimeError(BOT_ERR)
+    monkeypatch.setattr(downloader, "download_item", boom)
+    res = downloader.process_new_items(CFG, db)
+    assert len(calls) == downloader._BOT_BREAK == 3
+    assert "YouTube" in res[-1]["error"] and "本轮中止" in res[-1]["error"]
+    assert db.counts() == {"new": len(ids) - 3, "failed": 3}
+    assert all(db.get(i)["status"] == "failed" for i in calls)
+    assert all(db.get(i)["status"] == "new" for i in ids if i not in calls)
+
+
+def test_botwall_breaker_streak_resets_on_other_failure(db, monkeypatch):
+    """中间出现普通确定性失败说明 YouTube 至少还能返回条目级结果, 风控连击清零。"""
+    _add(db, 6)
+    n = {"i": 0}
+
+    def mixed(item, cfg):
+        n["i"] += 1
+        raise RuntimeError(BOT_ERR if n["i"] % 3 else "ERROR: [youtube] x: Private video")
+    monkeypatch.setattr(downloader, "download_item", mixed)
+    res = downloader.process_new_items(CFG, db)
+    assert n["i"] == 6 and all(r["id"] for r in res)
+    assert db.counts() == {"failed": 6}
+
+
+def test_botwall_streak_ignores_non_youtube_failures(db, monkeypatch):
+    """混线队列里 B站/其他平台结果不能证明 YouTube 风控已恢复, 不应清零连击。"""
+    ids = []
+    for i in range(3):
+        ids += _add(db, 1, source_id=f"yt{i}")
+        if i < 2:
+            ids += _add(db, 1, platform="bilibili", source_id=f"b{i}", line="other")
+    ids += _add(db, 5)
+    calls = []
+
+    def mixed(item, cfg):
+        calls.append((item["id"], item["platform"]))
+        if item["platform"] == "youtube":
+            raise RuntimeError(BOT_ERR)
+        raise RuntimeError("ERROR: [bilibili] x: video not found")
+    monkeypatch.setattr(downloader, "download_item", mixed)
+    res = downloader.process_new_items(CFG, db, item_ids=ids)
+    assert len(calls) == 5       # yt/bili/yt/bili/yt 后第三次 YouTube botwall 触发熔断
+    assert "本轮中止" in res[-1]["error"]
+    assert db.counts()["failed"] == 5
+    assert db.counts()["new"] == len(ids) - 5
+
+
+def test_cookie_load_failure_aborts_without_mass_failing_queue(db, monkeypatch):
+    """浏览器名/钥匙串授权错误是环境级故障: 首条即中止, 全部留队。"""
+    ids = _add(db, 6)
+    calls = []
+
+    def boom(item, cfg):
+        calls.append(item["id"])
+        raise CookieLoadError("failed to load cookies")
+    monkeypatch.setattr(downloader, "download_item", boom)
+    res = downloader.process_new_items(CFG, db)
+    assert len(calls) == 1
+    assert "浏览器登录态读取失败" in res[-1]["error"] and "本轮中止" in res[-1]["error"]
+    assert db.counts() == {"new": len(ids)}
+
+
+def test_poll_source_invalid_cookies_browser_is_source_error_not_crash(db):
+    src = {"name": "s", "url": "https://www.youtube.com/@x", "kind": "youtube"}
+    out = downloader.poll_source(src, {"settings": {"cookies_browser": "netscape"}}, db)
+    assert "不支持的 cookies_browser" in out["error"]
 
 
 def test_breaker_streak_resets_on_non_network_result(db, monkeypatch):

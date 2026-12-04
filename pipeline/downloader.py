@@ -10,7 +10,8 @@ import subprocess
 from pathlib import Path
 
 from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
+from yt_dlp.cookies import CookieLoadError, SUPPORTED_BROWSERS
+from yt_dlp.utils import DownloadError, YoutubeDLError
 
 from . import audience
 from . import config as C
@@ -23,8 +24,30 @@ log = logging.getLogger("downloader")
 class QualityFloorError(RuntimeError):
     """源配置了 min_height, 实际可用/下载结果低于清晰度下限。"""
 
+
+class CookieConfigError(ValueError):
+    """cookies_browser 配置非法——环境级故障, 不该逐条刷死队列。"""
+
 # SponsorBlock 默认切掉类别: 赞助广告/自我推广/求三连互动/片头/片尾(众包库仅覆盖 YouTube)
 SB_DEFAULT_CATS = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
+
+
+def _cookies_browser_spec(raw: str) -> tuple | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    browser, sep, profile = raw.partition(":")
+    browser = browser.strip().lower()
+    if browser not in SUPPORTED_BROWSERS:
+        raise CookieConfigError(f"不支持的 cookies_browser: {browser!r}")
+    profile = profile.strip()
+    return (browser, profile) if sep and profile else (browser,)
+
+
+def _cookie_env_error(exc: Exception) -> bool:
+    """浏览器 cookie 配置/钥匙串读取失败是环境级故障, 不是单稿故障。"""
+    return (isinstance(exc, (CookieLoadError, CookieConfigError))
+            or "failed to load cookies" in str(exc).lower())
 
 
 def _base_opts(cfg: dict) -> dict:
@@ -36,6 +59,8 @@ def _base_opts(cfg: dict) -> dict:
     cookies = C.get_setting(cfg, "cookies_file")
     if cookies:
         opts["cookiefile"] = C.abs_path(cfg, cookies)
+    if spec := _cookies_browser_spec(C.get_setting(cfg, "cookies_browser", "")):
+        opts["cookiesfrombrowser"] = spec
     return opts
 
 
@@ -86,13 +111,13 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
     # 每源可自定义 limit(搜索源调小防同类内容刷屏)，再被全局 per_source_poll_cap 封顶
     limit = int(src.get("limit") or C.get_setting(cfg, "poll_limit", 15))
     limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 30) or 30))
-    opts = _base_opts(cfg) | {"extract_flat": "in_playlist",
-                              "playlistend": limit}
     stats = {"source": src["name"], "found": 0, "new": 0, "skipped": 0, "error": ""}
     try:
+        opts = _base_opts(cfg) | {"extract_flat": "in_playlist",
+                                  "playlistend": limit}
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(src["url"], download=False)
-    except DownloadError as e:
+    except (YoutubeDLError, CookieConfigError) as e:
         stats["error"] = str(e)[:300]
         log.warning("poll %s failed: %s", src["name"], e)
         return stats
@@ -708,6 +733,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
     cap = int(C.get_setting(cfg, "daily_download_limit", 0) or 0)
     results = []
     net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
+    bot_streak = 0      # 连续 YouTube 人机验证数: 到 _BOT_BREAK 即判定缺登录态/出口被风控
     for idx, item in enumerate(items, 1):
         if cap > 0 and not ignore_cap and db.downloaded_today() >= cap:
             msg = f"今日下载额度用完 {db.downloaded_today()}/{cap}，剩余明天自动续跑"
@@ -715,6 +741,8 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                 progress(msg)
             results.append({"id": None, "ok": False, "error": msg})
             break
+        is_yt = item.get("platform") == "youtube"
+        yt_attempt = False       # 只有真正打进 YouTube 下载器的结果才能证实/证伪风控状态
         try:
             if progress:
                 progress(f"[{idx}/{len(items)}] 下载 #{item['id']} {item['orig_title'][:40]}")
@@ -743,6 +771,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                     log.info("#%s 撞稿[%s](%.0f%%)但其他平台可投, 留待发布逐腿拦截",
                              item["id"], hit.get("platform", ""), hit["sim"] * 100)
             if not (item.get("file_path") and Path(item["file_path"]).exists()):
+                yt_attempt = is_yt
                 files = download_item(item, cfg)
                 db.update(item["id"], status="downloaded",
                           downloaded_at=int(time.time()), **files)
@@ -775,26 +804,45 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             msg = f"#{item['id']} 完成 → {meta['title'][:45]}"
             results.append({"id": item["id"], "ok": True, "title": meta["title"]})
             net_streak = 0
+            if yt_attempt:
+                bot_streak = 0
             if item.get("retries"):
                 db.update(item["id"], retries=0)
         except Exception as e:
             reason = errfmt.summarize(e, 300)
             tries = int(item.get("retries") or 0) + 1
+            if _cookie_env_error(e):
+                # 浏览器配置名写错/钥匙串拒绝/浏览器不存在会让每条都以同一方式失败;
+                # 这是环境级故障, 首条即中止并留队, 不把整队刷成 failed。
+                msg = ("浏览器登录态读取失败, 本轮中止(检查 cookies_browser 浏览器/配置名, "
+                       "并确认系统钥匙串授权): " + reason[:140])
+                db.update(item["id"], fail_reason=msg[:300])
+                log.warning("download: %s", msg)
+                results.append({"id": None, "ok": False, "error": msg})
+                if progress:
+                    progress(msg)
+                break
             if isinstance(e, QualityFloorError):
                 # 清晰度不达标是内容筛选结果, 不是可重试故障; 标 skipped 防止
                 # 失败列表污染/人工重试后确定性再失败。
                 net_streak = 0
+                if yt_attempt:
+                    bot_streak = 0
                 db.set_status(item["id"], "skipped", fail_reason=reason)
                 msg = f"#{item['id']} 清晰度不达标跳过: {str(e)[:100]}"
             elif errfmt.is_transient(e) and tries < _MAX_NET_RETRIES:
                 # 网络抖动/断网: 状态不动(new/downloaded), 下轮自动再试——
                 # 一次断网不该把整队打成 failed(实测曾一口气判死 391 条)
                 net_streak += 1
+                if yt_attempt:
+                    bot_streak = 0
                 db.update(item["id"], retries=tries,
                           fail_reason=f"网络问题待重试({tries}/{_MAX_NET_RETRIES}): {reason}"[:300])
                 msg = f"#{item['id']} 网络错误, 留队待重试({tries}/{_MAX_NET_RETRIES})"
             else:
                 net_streak = 0
+                if yt_attempt:
+                    bot_streak = bot_streak + 1 if errfmt.is_youtube_botwall(e) else 0
                 db.set_status(item["id"], "failed", fail_reason=reason)
                 msg = f"#{item['id']} 失败: {str(e)[:120]}"
             results.append({"id": item["id"], "ok": False, "error": str(e)[:300]})
@@ -810,10 +858,19 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             if progress:
                 progress(msg)
             break
+        if bot_streak >= _BOT_BREAK:
+            msg = (f"连续 {bot_streak} 条 YouTube 人机验证, 判定缺登录态或出口 IP 被风控, "
+                   "本轮中止(配好 cookies/代理后到失败页批量重试)")
+            log.warning("download: %s", msg)
+            results.append({"id": None, "ok": False, "error": msg})
+            if progress:
+                progress(msg)
+            break
     return results
 
 
 _NET_BREAK = 3          # 连续 N 条网络类失败 → 熔断本轮
+_BOT_BREAK = 3          # 连续 N 条 YouTube 人机验证 → 熔断本轮, 防整队被同一环境问题刷死
 _MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(防"看着像网络"的坏稿永久堵队头)
 
 def _interleave_by_line(items: list[dict], rotate: int = 0) -> list[dict]:

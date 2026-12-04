@@ -52,3 +52,12 @@ def is_transient(raw) -> bool:
     登录墙/下架/4xx 等确定性失败不算(重试也没用)。"""
     text = _ANSI.sub("", str(raw or ""))
     return bool(_TRANSIENT.search(text)) and not _PERMANENT.search(text)
+
+
+_BOTWALL = re.compile(r"(?i)sign in to confirm[^\n]*(not a bot|human)")
+
+
+def is_youtube_botwall(raw) -> bool:
+    """YouTube 匿名下载人机验证墙——单条是确定性失败, 连续出现则是出口/登录态故障。"""
+    text = _ANSI.sub("", str(raw or ""))
+    return bool(_BOTWALL.search(text))

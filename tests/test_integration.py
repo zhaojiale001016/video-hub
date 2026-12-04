@@ -851,6 +851,20 @@ def test_source_language_cost_roundtrip(app_client, monkeypatch, tmp_path):
     assert webapp.cfg["sources"][0]["language_cost"] == "low"
 
 
+def test_cookies_browser_validated_at_settings_boundary(app_client, monkeypatch):
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setitem(webapp.cfg, "settings", dict(webapp.cfg.get("settings") or {}))
+    before_proxy = webapp.cfg.get("settings", {}).get("proxy")
+    bad = c.put("/api/settings", json={"settings": {
+        "proxy": "http://partial-write-should-not-apply", "cookies_browser": "netscape"}})
+    assert bad.status_code == 400
+    assert webapp.cfg.get("settings", {}).get("proxy") == before_proxy
+    ok = c.put("/api/settings", json={"settings": {"cookies_browser": "chrome:Default"}})
+    assert ok.status_code == 200, ok.text
+    assert webapp.cfg["settings"]["cookies_browser"] == "chrome:Default"
+
+
 def test_commentary_keyword_regex_validated_at_settings_boundary(app_client):
     c, _ = app_client
     bad = c.put("/api/settings", json={"settings": {"commentary_keywords": ["re:["]}})

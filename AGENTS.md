@@ -53,6 +53,10 @@
 - **whisper 资源策略**: `subtitles.whisper_profile`(eco/balanced/performance)映射 cpu_threads+进程 nice; 改动集中在 `subtitle._model`
 - **本地原创线**: `platform=local` 即原创——`metagen.is_original` 是判定入口。差异化: 创作者口吻元数据(无免责声明, `SYSTEM_ORIGINAL`)、创作者填的 title/desc/tags 原样保留、发布不做撞稿预检(同名自查保留)、`dub.enabled_for` 缺省 false、`_prune_stale_new` 豁免。入库走 `downloader.import_local_file`(内容指纹判重); 处理走独立 `import:<id>` 任务族(`POST /api/items/{id}/process`, 订阅源条目 400), 不占下载额度。判 local 一律用 `platform=="local"`, 别用 `source_name`/`line` 猜
 
+## 内容源治理红线
+
+**只能优化, 不能停用/删除, 不做版权甄别**——源/内容线的增删停用与版权判断全是用户的经营决策(用户在发布时自行甄别), agent 只允许: 调时长窗/调参数/新增源/重归类。违反此条即越权。
+
 ## 重启服务(必按此流程, 否则假重启)
 
 `cli.py serve` 进程对 SIGTERM 可能拖延退出(有活跃任务时), kill 后必须确认死透再启动, 否则新实例 bind 失败自杀、老进程继续服役——表现为"重启了但配置/代码不生效"。正确流程:

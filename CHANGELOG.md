@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.8.0 (2026-12-04) — YouTube 登录态直连浏览器 + 人机验证熔断 + 环境故障不刷队
+
+**feat(cookies_browser)**: 新设置直接读取本机浏览器登录态(chrome/edge/firefox/safari, 可 `chrome:Default` 指定 profile)——YouTube 风控不再手工导出 cookies.txt; 与 cookies_file 可同时配置 yt-dlp 合并; 设置边界整体预检(批量 PUT 中它非法不会把前面键热应用成半残状态); README 补 Deno 依赖(yt-dlp-ejs 解 JS 挑战)
+
+**fix(人机验证熔断)**: 连续 3 条 YouTube botwall 判定缺登录态/出口 IP 被风控本轮中止——不再把整队 559 条刷成 failed; 只有真正打进 YouTube 下载器的结果才证实/证伪风控状态(非 YT 稿不干扰计数)
+
+**fix(环境故障不刷队)**: cookies_browser 配置名写错/钥匙串拒绝/浏览器不存在是环境级故障——首条即中止留队, 不逐条刷死; 源列表 enabled 缺省 true 修复
+
+**docs**: AGENTS.md 内容源治理红线——源/内容线的增删停用与版权判断是用户经营决策, agent 只调参数/新增/重归类
+
+**测试**: +10 例(cookies tuple/profile 后缀/设置边界预检/半写回滚/botwall 熔断), 全量 393 例通过
+
+ — B站稿件指标周期采集 + 街球视觉词 + 防假重启文档
+
 ## v3.7.0 (2026-12-03) — B站稿件指标周期采集 + 街球视觉词 + 防假重启文档
 
 **feat(指标回流)**: `uploader.collect_bili_metrics`——公共 view API 周期快照已发B站稿件的播放/点赞/投币/收藏/评论/弹幕/分享, 存 `post_metrics` 供趋势与选题分析; 30 天窗口外老稿自动停止追踪; `_metrics_scheduler` 常驻线程启动 5 分钟后首采、之后每 2 小时一轮, 与一次性存活校验解耦。其余平台(sau)暂未回传帖子 id, 暂无法采集
