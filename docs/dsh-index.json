@@ -22,6 +22,20 @@
       ],
       "versions": [
         {
+          "version": "0.3.12",
+          "publishTimestamp": 1796377895,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaojiale001016/video-hub",
+            "commit": "205b83bfb487d4e96bb7f3cf8c3906a113d21880",
+            "path": "plugins/dsh-video-hub"
+          },
+          "engines": {
+            "node": "^22.19.0 || >=24.0.0",
+            "dsh": ">=0.2.0-rc.2 || >=0.2.1-rc.2"
+          }
+        },
+        {
           "version": "0.3.11",
           "publishTimestamp": 1796377386,
           "source": {
