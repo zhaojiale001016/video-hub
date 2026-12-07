@@ -68,18 +68,18 @@
 
 ## 重启服务(必按此流程, 否则假重启)
 
-`cli.py serve` 进程对 SIGTERM 可能拖延退出(有活跃任务时), kill 后必须确认死透再启动, 否则新实例 bind 失败自杀、老进程继续服役——表现为"重启了但配置/代码不生效"。正确流程:
+服务由 launchd  agent `com.videohub.pipeline` 托管(`~/Library/LaunchAgents/com.videohub.pipeline.plist`, `KeepAlive=true`, 用 `.venv/bin/python3` 起, 工作目录正确)——**杀掉进程后 launchd 几秒内自动拉起新实例, 不要手动 nohup 启动**: 手动实例会撞 bind 自杀(Errno 48), 两个写者还会把日志写花。运行日志在 `data/server.log`(launchd stdout/stderr), 不是 video-hub.out.log。正确流程:
 
 ```bash
 L=$(lsof -tiTCP:8600 -sTCP:LISTEN | head -1)   # 杀真实监听器, 别信 pid 文件
 [ -n "$L" ] && kill "$L"
 for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$L" 2>/dev/null || break; sleep 1; done
 kill -0 "$L" 2>/dev/null && kill -9 "$L"       # 10秒不死升级SIGKILL
-nohup .venv/bin/python cli.py serve --port 8600 > data/video-hub.out.log 2>&1 &
-sleep 5; lsof -tiTCP:8600 -sTCP:LISTEN | head -1 > data/video-hub.pid
+sleep 5                                        # 等 launchd KeepAlive 自动拉起
+lsof -tiTCP:8600 -sTCP:LISTEN | head -1 > data/video-hub.pid
 ```
 
-验证重启生效必须看业务信号(如 /api/sources 反映最新源), 不能只看进程在。
+验证重启生效必须看业务信号(如 /api/sources 反映最新源、/api/stats 200), 不能只看进程在; 新实例启动时间晚于代码提交时间即跑到新代码。仅当 launchd 代理被卸载(launchctl list 查不到)时才回退手动 `nohup .venv/bin/python cli.py serve --port 8600 &`。
 
 ## 环境命令
 
