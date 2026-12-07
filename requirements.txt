@@ -15,3 +15,4 @@ edge-tts>=7.0           # dub 配音默认后端(免费TTS)
 
 # 开发/测试
 pytest
+opencc-python-reimplemented>=1.1

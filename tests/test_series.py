@@ -264,7 +264,19 @@ def test_embedded_subtitle_preferred_over_transcribe(tmp_path, monkeypatch):
     out = subtitle.ensure_zh_subtitle(
         {"id": 1, "platform": "local", "file_path": str(v), "sub_policy": "always"},
         {"subtitles": {"enabled": True, "burn": False}})
-    assert out["subtitle_path"] == str(emb)
+    # 现成中文字幕统一归一成简体标准 srt(video.zh.srt), 不再原样引用
+    zh = tmp_path / "video.zh.srt"
+    assert out["subtitle_path"] == str(zh)
+    assert "你好" in zh.read_text(encoding="utf-8")
+
+
+def test_traditional_chinese_subtitle_normalized_to_simplified(tmp_path):
+    """油管 zh-TW 轨是繁体: _is_zh 判"是中文"通过, 但烧录必须归一成简体。"""
+    v = tmp_path / "video.mkv"; v.write_bytes(b"x")
+    emb = tmp_path / "video.emb.srt"
+    emb.write_text("1\n00:00:01,000 --> 00:00:02,000\n世界大賽讓所有人念念不忘\n", encoding="utf-8")
+    out = subtitle._adopt_zh(str(emb), str(tmp_path / "video.zh.srt"))
+    assert out and "世界大赛让所有人念念不忘" in open(out, encoding="utf-8").read()
 
 
 # ---------- 搜索中台 ----------

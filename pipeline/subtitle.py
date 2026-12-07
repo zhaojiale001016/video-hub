@@ -93,6 +93,43 @@ def _is_zh(text: str) -> bool:
     return zh / len(lines) >= 0.3
 
 
+
+def _t2s_conv():
+    """OpenCC 繁→简转换器; 未装 opencc 时 None(字幕保持原样, 不阻断链路)。"""
+    try:
+        import opencc
+    except Exception:
+        return None
+    if not hasattr(_t2s_conv, "_cc"):
+        _t2s_conv._cc = opencc.OpenCC("t2s")
+    return _t2s_conv._cc
+
+
+def _adopt_zh(src_path: str, zh_path: str) -> str | None:
+    """现成中文字幕归一成简体标准 srt: vtt 先转 srt, cue 文本过 OpenCC t2s。
+    油管自带 zh-TW/zh-Hant 轨是繁体——_is_zh 只判"是不是中文"不判简繁, 直接烧不符合
+    大陆排版惯例; 顺便统一格式/清洗 ASS 残留, 失败或空轨返回 None 由调用方回退原文件。"""
+    if src_path.endswith(".vtt"):
+        conv = str(Path(src_path).with_suffix(".conv.srt"))
+        subprocess.run(["ffmpeg", "-y", "-i", src_path, conv], capture_output=True)
+        if Path(conv).exists():
+            src_path = conv
+    try:
+        blocks = _parse_blocks(Path(src_path).read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return None
+    if not blocks:
+        return None
+    cc = _t2s_conv()
+    if cc is not None:
+        blocks = [(st, en, cc.convert(body)) for st, en, body in blocks]
+    lines = [f"{i}\n{st} --> {en}\n{body}\n" for i, (st, en, body) in enumerate(blocks, 1)]
+    try:
+        Path(zh_path).write_text("\n".join(lines), encoding="utf-8")
+    except Exception:
+        return None
+    return zh_path
+
 def _audio_args(video_path: str) -> list[str]:
     """烧录输出(mp4)的音轨参数。常规片源(单条 aac/mp3)原样拷贝;
     影视片源常见 DTS/TrueHD/FLAC 或多音轨——这些塞进 mp4 要么封装失败要么播不出声,
@@ -772,7 +809,7 @@ def _zh_from_transcript(raw: str | None, zh_path: str, cfg: dict, iid: int = 0,
     if not raw:
         return None
     if _is_zh(Path(raw).read_text(encoding="utf-8", errors="ignore")[:5000]):
-        return raw
+        return _adopt_zh(raw, zh_path) or raw
     from . import progress
     progress.set_stage(iid, "翻译中")
     kw = {"ctx": ctx} if ctx is not None else {}
@@ -803,7 +840,8 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
         existing = extract_embedded(video) or ""
 
     if existing and _is_zh(Path(existing).read_text(encoding="utf-8", errors="ignore")[:5000]):
-        out["subtitle_path"] = existing                     # 已是中文字幕
+        # 已是中文字幕——但 zh-TW/zh-Hant 轨是繁体, 归一成简体标准 srt 再用
+        out["subtitle_path"] = _adopt_zh(existing, zh_path) or existing
     elif existing:                                          # 有官方外语字幕→翻译
         try:
             progress.set_stage(iid, "翻译官方字幕中")
