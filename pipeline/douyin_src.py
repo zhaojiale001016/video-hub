@@ -127,7 +127,7 @@ def poll(src: dict, cfg: dict, db) -> dict:
     url = (src.get("url") or "").strip()
     try:
         if is_profile_url(url):
-            limit = int(src.get("limit") or C.get_setting(cfg, "poll_limit", 15))
+            limit = int(src.get("limit") or src.get("poll_limit") or C.get_setting(cfg, "poll_limit", 15))
             entries = [{"id": v["aweme_id"], "title": v["title"],
                         "url": f"https://www.douyin.com/video/{v['aweme_id']}",
                         "duration": v.get("duration") or 0,

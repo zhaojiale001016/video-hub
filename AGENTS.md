@@ -50,7 +50,7 @@
 - **影视片源适配**: 「字幕是不是中文」一律用 `subtitle._is_zh`(按行判, 排除假名)——只看有无汉字(`_has_cjk`)会把日语当中文而跳过翻译; 烧录音轨参数走 `subtitle._audio_args`: 单条 aac/mp3 原样 copy, DTS/无损/多音轨只留第一条并转 AAC 立体声(否则 mp4 里播不出声), 输出恒 `-pix_fmt yuv420p`(10-bit 片源)。实测基线: 40 分钟 720p + 852 条字幕 转写→翻译→烧录全程约 10 分钟(M 系 mps + kscc)
 - **熟肉增强**: 字幕来源优先级 外挂字幕 → 内嵌文本轨(`subtitle.extract_embedded`, 仅 platform=local) → whisper 转写。片库分集翻译带 `ctx`(术语表 + 上文 6 行译文, `series.with_context` 挂 `_glossary`); 非片库条目提示词不变。翻译/片名归一经 `llm.for_task(cfg, task)` 取 `llm.profiles.<task>` 覆盖层——新增 LLM 任务想单独接模型就登记 `llm.TASKS`
 - **搜索中台**: `pipeline/finder.py` 只做协议适配(torznab/ytdlp/http 模板), **不内置任何资源站**, 源全在 `finder.providers`(用户自配)。LLM 只扩展检索词, 不产出下载地址; 排序是本地可解释打分。下载: magnet/torrent→aria2 JSON-RPC, 其余→yt-dlp, 产物经 `series.add_file(move=True)` 收入后清临时目录 `data/fetch/<hash>`。密钥类字段(`api_key`/`aria_secret`)回显恒掩码 `***`, PUT 时掩码值不写回(`_merge_keyed`); 设置键名不能含数字(`test_settings_ui_matches_schema` 的正则只认 `[a-z_]`)
-- **源列表持久化**: UI 增删改源写回 `sources.yaml`(`_persist_sources`), **不进 overrides**——列表型数据进覆盖层会快照遮蔽 yaml 后续手工编辑; overrides 只放标量/dict 型设置
+- **源列表持久化**: UI 增删改源写回 `sources.yaml`(`_persist_sources`), **不进 overrides**——列表型数据进覆盖层会快照遮蔽 yaml 后续手工编辑; overrides 只放标量/dict 型设置。源级限量键正典是 `limit`(UI/水线/轮询全读它), `poll_limit` 只是容错别名——手写源别用, 曾致 37 个源带死键静默超采
 - **ready 出水口**: `_prune_stale_ready` 每日任务, `ready_stale_days`(默认12,0=关)+`ready_stale_by_line` 按线收紧; 只清订阅源稿(origin=feed), 本地导入豁免
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动

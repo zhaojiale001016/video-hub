@@ -108,7 +108,7 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
             or douyin_src.is_douyin_url(src.get("url") or "")):
         return douyin_src.poll(src, cfg, db)          # 抖音源走专用解析链
     # 每源可自定义 limit(搜索源调小防同类内容刷屏)，再被全局 per_source_poll_cap 封顶
-    limit = int(src.get("limit") or C.get_setting(cfg, "poll_limit", 15))
+    limit = int(src.get("limit") or src.get("poll_limit") or C.get_setting(cfg, "poll_limit", 15))
     limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 30) or 30))
     stats = {"source": src["name"], "found": 0, "new": 0, "skipped": 0, "error": ""}
     try:
@@ -159,10 +159,42 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
 
 
 def poll_all(cfg: dict, db: DB) -> list[dict]:
+    """流量闭环控制: 待下载队列是水库, 下载配额是出水口——入库必须追随出水量,
+    否则队列无限堆积(实测曾积到 647 条, 绝大多数放到过期都轮不到下载)。
+    两级水位: 单线 poll_line_queue_cap(默认4, 保障线间多样性不被高产线挤占)
+    + 总量 poll_queue_cap(默认0=关, 作兜底)。水位满则该线本轮休渔,
+    等下载消耗腾出空间再进新货——队列因此收敛在 数日下载量 量级。"""
+    line_cap = int(C.get_setting(cfg, "poll_line_queue_cap", 4) or 0)
+    total_cap = int(C.get_setting(cfg, "poll_queue_cap", 0) or 0)
+    line_depth: dict[str, int] = {}
+    total_new = 0
+    if line_cap or total_cap:
+        for row in db.conn.execute(
+                "SELECT COALESCE(line,''), COUNT(*) FROM items WHERE status='new' GROUP BY line"):
+            line_depth[row[0]] = row[1]
+            total_new += row[1]
     out = []
     for src in C.enabled_sources(cfg):
         jobctl.checkpoint()
-        out.append(poll_source(src, cfg, db))
+        ln = src.get("line") or ""
+        if total_cap and total_new >= total_cap:
+            out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
+                        "error": f"总水位满({total_new}/{total_cap}), 本轮休渔"})
+            continue
+        if line_cap and line_depth.get(ln, 0) >= line_cap:
+            out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
+                        "error": f"线水位满({line_depth[ln]}/{line_cap}), 本轮休渔"})
+            continue
+        if line_cap:
+            # 门内也要节水: 源单批次最多补到水位线, 防一个批次越过 cap 超额灌水
+            src = dict(src)
+            room = line_cap - line_depth.get(ln, 0)
+            src["limit"] = min(int(src.get("limit") or src.get("poll_limit") or C.get_setting(cfg, "poll_limit", 15)), room)
+        st = poll_source(src, cfg, db)
+        if line_cap or total_cap:
+            line_depth[ln] = line_depth.get(ln, 0) + st.get("new", 0)
+            total_new += st.get("new", 0)
+        out.append(st)
     return out
 
 
@@ -850,6 +882,12 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                     bot_streak = 0
                 db.set_status(item["id"], "skipped", fail_reason=reason)
                 msg = f"#{item['id']} 清晰度不达标跳过: {str(e)[:100]}"
+            elif errfmt.is_upcoming_premiere(e) and tries < _MAX_PREMIERE_RETRIES:
+                # 首映未开播: 留队等播出——不是网络问题, 不计 net/bot 熔断;
+                # 重试窗口放宽(首播常在数小时后), 满次数才判死
+                db.update(item["id"], retries=tries,
+                          fail_reason=f"首映未开播待重试({tries}/{_MAX_PREMIERE_RETRIES}): {reason}"[:300])
+                msg = f"#{item['id']} 首映未开播, 留队待重试({tries}/{_MAX_PREMIERE_RETRIES})"
             elif errfmt.is_transient(e) and tries < _MAX_NET_RETRIES:
                 # 网络抖动/断网: 状态不动(new/downloaded), 下轮自动再试——
                 # 一次断网不该把整队打成 failed(实测曾一口气判死 391 条)
@@ -892,6 +930,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
 _NET_BREAK = 3          # 连续 N 条网络类失败 → 熔断本轮
 _BOT_BREAK = 3          # 连续 N 条 YouTube 人机验证 → 熔断本轮, 防整队被同一环境问题刷死
 _MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(防"看着像网络"的坏稿永久堵队头)
+_MAX_PREMIERE_RETRIES = 5  # 首映留队窗口放宽: 首播常在数小时~1天后, 3 次可能等不到播出
 
 def _interleave_by_line(items: list[dict], rotate: int = 0) -> list[dict]:
     """内容线轮转混排: 每线轮流取一条(a,b,c,a,b,c…), 任一线耗尽自然让位。

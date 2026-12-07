@@ -128,7 +128,7 @@ def poll(src: dict, cfg: dict, db) -> dict:
         stats["error"] = str(e)[:300]
         return stats
     from .downloader import _blocked
-    limit = int(src.get("limit") or C.get_setting(cfg, "poll_limit", 15))
+    limit = int(src.get("limit") or src.get("poll_limit") or C.get_setting(cfg, "poll_limit", 15))
     limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 30) or 30))
     entries = entries[:limit]
     stats["found"] = len(entries)

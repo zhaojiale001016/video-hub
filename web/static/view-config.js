@@ -186,6 +186,8 @@ const SGROUPS = [
   ["settings.max_height", "清晰度上限 (px)", "int", "默认 1080"],
   ["settings.poll_limit", "每源轮询量", "int", "默认 15"],
   ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 30"],
+  ["settings.poll_line_queue_cap", "单线待下载水位", "int", "默认 4: 待下载达此数该线休渔, 防高产线挤占多样性"],
+  ["settings.poll_queue_cap", "总待下载水位", "int", "默认 0=关, 兜底总闸"],
   ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载"],
   ["settings.line_icons", "内容线图标", "dict", 'JSON: 线名 → ["emoji","显示名","badge样式(可选)"]'],
  ]],

@@ -2208,7 +2208,7 @@ def delete_source(name: str):
 SETTINGS_SCHEMA = {
     "settings": {
         "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
-        "per_source_poll_cap": int, "daily_upload_limit": int,
+        "per_source_poll_cap": int, "poll_line_queue_cap": int, "poll_queue_cap": int, "daily_upload_limit": int,
         "daily_download_limit": int, "default_copyright": int,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
         "auto_download_after_poll": bool, "delete_after_publish": bool,

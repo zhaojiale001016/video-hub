@@ -38,3 +38,19 @@ def test_empty_and_ansi():
 def test_length_cap():
     s = errfmt.summarize("x" * 999, limit=100)
     assert len(s) <= 100
+
+
+def test_is_upcoming_premiere():
+    """首映未开播是独立类别: 不是网络问题(不进 transient 连击), 也不是永久失败。"""
+    assert errfmt.is_upcoming_premiere("ERROR: [youtube] x: Premieres in 3 hours") is True
+    assert errfmt.is_upcoming_premiere("premieres in 20 minutes") is True
+    assert errfmt.is_upcoming_premiere("\x1b[31mPremieres in 3 hours\x1b[0m") is True   # ANSI 序列要先剥
+    assert errfmt.is_upcoming_premiere("ERROR: [youtube] x: Private video") is False
+    assert errfmt.is_upcoming_premiere("Read timed out.") is False
+    assert errfmt.is_upcoming_premiere("") is False
+    assert errfmt.is_upcoming_premiere(None) is False
+
+
+def test_premiere_is_neither_transient_nor_permanent_dead():
+    """首映不进 transient(否则 3 次就判死, 等不到数小时后的播出)。"""
+    assert errfmt.is_transient("ERROR: [youtube] x: Premieres in 3 hours") is False

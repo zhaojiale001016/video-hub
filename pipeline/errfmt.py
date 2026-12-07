@@ -43,8 +43,16 @@ _TRANSIENT = re.compile(
     r"|timed? ?out|transporterror|remote ?disconnected|incompleteread|ssl(error|:)| eof occurred"
     r"|http error 5\d\d|proxyerror|unable to connect to proxy)")
 _PERMANENT = re.compile(
-    r"(?i)(sign in to confirm|premieres in|private video|video unavailable|members-only"
+    r"(?i)(sign in to confirm|private video|video unavailable|members-only"
     r"|removed by|copyright|http error 4\d\d|时长(超限|不足))")
+_PREMIERE = re.compile(r"(?i)premieres in")
+
+
+def is_upcoming_premiere(raw) -> bool:
+    """首映尚未开播——现在不存在但不是永久失败, 播出后重试可成。
+    不进 transient: 它不是网络问题, 不该算进连续网络失败熔断。"""
+    text = _ANSI.sub("", str(raw or ""))
+    return bool(_PREMIERE.search(text))
 
 
 def is_transient(raw) -> bool:

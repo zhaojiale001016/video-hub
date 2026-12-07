@@ -323,3 +323,144 @@ def test_search_whole_table_and_escapes_wildcards(db):
     assert db.count_items(q="%") == 1                    # % 是字面量, 不是通配
     assert db.count_items(q="_") == 1
     assert db.count_items(status="new", line="relax", q="t14") == 11   # t14, t140..t149
+
+
+# ---------- 首映留队 ----------
+
+def test_premiere_stays_queued_with_wider_retry_window(db, monkeypatch):
+    """首映未开播: 不是失败也不是网络问题——留队等播出, 窗口放宽到 5 次,
+    第 5 次仍没播才判 failed(首播常在数小时~1天后, 3 次窗口等不到)。"""
+    (iid,) = _add(db, 1)
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (_ for _ in ()).throw(
+                            RuntimeError("ERROR: [youtube] x: Premieres in 3 hours")))
+    for round_no, expect in enumerate(("new", "new", "new", "new", "failed"), 1):
+        downloader.process_new_items(CFG, db, item_ids=[iid])
+        it = db.get(iid)
+        assert it["status"] == expect
+        if expect == "new":     # 留队期间 retries 逐轮爬升, fail_reason 标出宽窗口进度
+            assert it["retries"] == round_no
+            assert f"首映未开播待重试({round_no}/{downloader._MAX_PREMIERE_RETRIES})" in it["fail_reason"]
+    assert "Premieres" in db.get(iid)["fail_reason"]        # 判死后原因留给人工判断
+
+
+def test_premiere_reason_tagged_and_no_breaker_tripped(db, monkeypatch):
+    """整队都是首映也不熔断: 不计网络连击不计风控连击, fail_reason 标明首映待重试。"""
+    ids = _add(db, 6)
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (_ for _ in ()).throw(
+                            RuntimeError("ERROR: [youtube] x: Premieres in 3 hours")))
+    res = downloader.process_new_items(CFG, db)
+    assert len(res) == 6 and all(r["id"] for r in res)          # 没熔断, 全试完
+    assert db.counts() == {"new": 6}                            # 一条都没判死
+    assert all("首映未开播" in db.get(i)["fail_reason"] for i in ids)
+    assert all(db.get(i)["retries"] == 1 for i in ids)
+
+
+# ---------- 轮询水位控制 ----------
+
+def _poll_cfg(sources, **settings):
+    return {"settings": settings,
+            "sources": [{"name": n, "url": "https://www.youtube.com/@x", "line": ln,
+                         "enabled": True} for n, ln in sources]}
+
+
+def _fake_poll(monkeypatch, new_per_call=1):
+    caps = {}
+
+    def fake(src, c, d):
+        caps[src["name"]] = src.get("limit")
+        return {"source": src["name"], "found": new_per_call, "new": new_per_call,
+                "skipped": 0, "error": ""}
+    monkeypatch.setattr(downloader, "poll_source", fake)
+    return caps
+
+
+def test_poll_line_cap_satiated_line_takes_break(db, monkeypatch):
+    """单线待下载达到水位线(默认4)该线本轮休渔——高产线不能挤占其他线的多样性。"""
+    for i in range(4):
+        _add(db, 1, source_id=f"rl{i}", line="relax")          # relax 已满 4 条
+    _fake_poll(monkeypatch)
+    out = downloader.poll_all(_poll_cfg([("s1", "relax"), ("s2", "gaming")],
+                                        poll_line_queue_cap=4), db)
+    assert "线水位满" in out[0]["error"] and out[0]["new"] == 0
+    assert out[1]["new"] == 1 and not out[1]["error"]          # 别的线照常
+
+
+def test_poll_line_cap_clamps_batch_to_remaining_room(db, monkeypatch):
+    """线内已有 3 条/水位 4: 源配额再宽, 本批也最多补 1 条空间。"""
+    _add(db, 3, line="relax")
+    caps = _fake_poll(monkeypatch)
+    downloader.poll_all(_poll_cfg([("s1", "relax")],
+                                  poll_line_queue_cap=4, poll_limit=15), db)
+    assert caps["s1"] == 1
+
+
+def test_poll_line_cap_accounts_new_items_within_round(db, monkeypatch):
+    """同一线多个源: 第一个源灌满水位后, 同线后面的源本轮跟着休渔。"""
+    _fake_poll(monkeypatch, new_per_call=2)
+    out = downloader.poll_all(_poll_cfg([("s1", "relax"), ("s2", "relax")],
+                                        poll_line_queue_cap=2), db)
+    assert out[0]["new"] == 2
+    assert "线水位满" in out[1]["error"]
+
+
+def test_poll_total_cap_is_global_backstop(db, monkeypatch):
+    """总水位(默认0=关)开了就是总闸: 满了所有线一起休渔。"""
+    _add(db, 5, line="relax")
+    _fake_poll(monkeypatch)
+    out = downloader.poll_all(_poll_cfg([("s1", "gaming"), ("s2", "food")],
+                                        poll_line_queue_cap=0, poll_queue_cap=5), db)
+    assert all("总水位满" in o["error"] for o in out)
+
+
+def test_poll_caps_zero_means_unlimited(db, monkeypatch):
+    """两级水位都关=旧行为: 队列再深也照常轮询。"""
+    _add(db, 30, line="relax")
+    _fake_poll(monkeypatch)
+    out = downloader.poll_all(_poll_cfg([("s1", "relax")],
+                                        poll_line_queue_cap=0, poll_queue_cap=0), db)
+    assert out[0]["new"] == 1 and not out[0]["error"]
+
+
+def test_poll_source_limit_key_resolution(db, monkeypatch):
+    """源级限量键: limit 是正典(UI/文档都写它), poll_limit 作别名兜底——
+    与全局设置同形, 手写容易混, 静默失效过(37 个源写了死键)。"""
+    cap = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            cap.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            return {"entries": []}
+    monkeypatch.setattr(downloader, "YoutubeDL", FakeYDL)
+    base = {"name": "s", "url": "https://www.youtube.com/@x", "line": "gaming"}
+    cfg = {"settings": {"poll_limit": 15}}
+
+    downloader.poll_source({**base, "limit": 3}, cfg, db)
+    assert cap["playlistend"] == 3                       # 正典键
+    downloader.poll_source({**base, "poll_limit": 2}, cfg, db)
+    assert cap["playlistend"] == 2                       # 别名兜底
+    downloader.poll_source({**base, "limit": 5, "poll_limit": 2}, cfg, db)
+    assert cap["playlistend"] == 5                       # 并存正典优先
+    downloader.poll_source(base, cfg, db)
+    assert cap["playlistend"] == 15                      # 都没有才落全局
+
+
+def test_poll_source_level_limit_feeds_water_clamp(db, monkeypatch):
+    """水位钳制读同一套键: 别名 poll_limit 的源在门内也被正确节水。"""
+    caps = _fake_poll(monkeypatch)
+    cfg = {"settings": {"poll_line_queue_cap": 10, "poll_limit": 15},
+           "sources": [
+               {"name": "a", "url": "u", "line": "gaming", "enabled": True, "limit": 3},
+               {"name": "b", "url": "u", "line": "gaming", "enabled": True, "poll_limit": 2},
+           ]}
+    downloader.poll_all(cfg, db)
+    assert caps["a"] == 3 and caps["b"] == 2
