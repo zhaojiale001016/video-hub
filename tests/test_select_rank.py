@@ -109,3 +109,12 @@ def test_local_originals_get_neutral_audience_score():
     foreign = {"platform": "youtube", "duration": 600, "orig_title": "analysis documentary interview"}
     assert abs(select_score(local, cfg) - 0.55) < 0.01
     assert select_score(foreign, cfg) < 0.2
+
+
+def test_select_score_zero_or_negative_weights_fall_back():
+    """手写 yaml 把三项权重都配成 0/负值时不能全稿同分——回退默认权重。"""
+    it = {"view_count": 1_000_000, "duration": 20 * 60}
+    zero = {"settings": {"select_w_popularity": 0, "select_w_duration": 0, "select_w_audience": 0}}
+    negative = {"settings": {"select_w_popularity": -1, "select_w_duration": -1, "select_w_audience": -1}}
+    assert abs(select_score(it, zero) - 0.865) < 0.01
+    assert abs(select_score(it, negative) - 0.865) < 0.01

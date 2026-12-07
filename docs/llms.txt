@@ -1,6 +1,6 @@
 # video-hub
 
-> 本地优先 AI 视频内容操作系统：订阅源/RSS/单链接/浏览器插件/本地文件 → 下载(播放量/时长/观众语言成本适配打分挑选 + SponsorBlock 净片/章节内嵌) → whisper 字幕烧录 → 可选 TTS 中文配音(WordBoundary 逐词对齐字幕) → LLM 中文元数据 → 素材资产库/全文检索 → AI 证据驱动二创剪辑 → 审核 → 分平台文案并投递到 B站/快手/抖音/视频号等 12 个平台 → 指标回流与选题建议。无鉴权，仅监听 127.0.0.1。当前版本 v3.13.0。
+> 本地优先 AI 视频内容操作系统：订阅源/RSS/单链接/浏览器插件/本地文件 → 下载(播放量/时长/观众语言成本适配打分挑选 + SponsorBlock 净片/章节内嵌) → whisper 字幕烧录 → 可选 TTS 中文配音(WordBoundary 逐词对齐字幕) → LLM 中文元数据 → 素材资产库/全文检索 → AI 证据驱动二创剪辑 → 审核 → 分平台文案并投递到 B站/快手/抖音/视频号等 12 个平台 → 指标回流与选题建议。无鉴权，仅监听 127.0.0.1。当前版本 v3.14.0。
 
 ## 能力速览
 
@@ -11,6 +11,7 @@
 - 变现链路：B站活动单向外匹配+权重排序；视频号原创声明 `extra_platforms.tencent.declare_original`(auto/always/never)
 - 可选功能（默认关）：TTS 配音 `dub.*`、抖音源 `kind: douyin`、多渠道推送 `settings.notify`、闲时下载窗口 `settings.idle_window`、去水印 `watermark_enabled`
 - 本地原创线：`platform=local`（控制台直传 / `cli.py import` / `hub_import`）按原创处理——创作者口吻元数据无免责声明、免撞稿预检、默认不配音、内容指纹判重、不占下载额度
+- 配置校验(v3.14)：`PUT /api/settings` 数值范围/枚举/格式三层边界校验+跨字段约束(precheck_autoskip≥threshold、select_w 不全0), 整批先验后原子提交; 轮询总闸按线深度先补浅水区; downloaded 半成品优先续跑; 默认 daily_upload_limit=3/daily_download_limit=5/delete_after_publish=true
 - 轮询水位闭环(v3.13)：单线 `poll_line_queue_cap`(默认4)+总量 `poll_queue_cap`(默认0=关) 两级水位, 满则该线本轮休渔, 入库追随下载出水量; `Premieres in` 首映未开播留队重试(窗口5次, 不计网络/风控连击)
 - v3 采集扩展：`POST /api/import-url` 单链接入队；`kind: rss` 订阅 RSS/Atom/RSSHub 并支持关键词过滤；`extension/chrome/` 一键发送当前页
 - v3 数据底座：sqlite 迁移 v9，`clips/post_metrics/items_fts` + `media_info/qa_report/platform_meta/subtitle_text`; 分平台文案在 B站与 sau 腿统一生效

@@ -950,3 +950,58 @@ def test_collision_hit_not_in_targets_ignored(app_client, monkeypatch, tmp_path)
     r = uploader.publish(i, webapp.cfg, db, dry_run=True)
     assert "DRY" in r                              # 照常进投递流程不拦截
     assert db.get(i)["status"] == "ready"
+
+
+def test_settings_domain_validation_ranges(app_client, monkeypatch):
+    """配置治理: UI/API 写入要有语义边界, 防止误输造成静默停摆/资源失控。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda f: None)
+    # 格式与枚举
+    assert c.put("/api/settings", json={"settings": {"publish_slots": ["25:00"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"publish_slots": ["12:00", "12:00"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"idle_window": "7pm-9pm"}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"submit_api": "web2"}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"sponsorblock_cats": ["ads"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"sau_headed_platforms": ["Bad Platform!"]}}).status_code == 400
+    # 数值范围: 0/负数在部分键是合法语义, 其余必须限制在系统可承载范围
+    assert c.put("/api/settings", json={"settings": {"poll_limit": 0}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"auto_poll_interval_min": 5}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"precheck_threshold": 0.2}}).status_code == 400
+    assert c.put("/api/settings", json={"dub": {"speed": 3}}).status_code == 400
+    # dub.pitch 允许负值(低沉音调), 不能被通用"整数不能为负"误拦
+    old_pitch = (webapp.cfg.get("dub") or {}).get("pitch")
+    try:
+        assert c.put("/api/settings", json={"dub": {"pitch": -8}}).status_code == 200
+        assert webapp.cfg["dub"]["pitch"] == -8
+    finally:
+        webapp.cfg.setdefault("dub", {})["pitch"] = old_pitch
+    assert c.put("/api/settings", json={"dub": {"pitch": -60}}).status_code == 400
+    # 高级 whisper 设备值不被 UI 常用选项误杀
+    old_dev = (webapp.cfg.get("subtitles") or {}).get("whisper_device")
+    try:
+        assert c.put("/api/settings", json={"subtitles": {"whisper_device": "cuda"}}).status_code == 200
+    finally:
+        webapp.cfg.setdefault("subtitles", {})["whisper_device"] = old_dev
+
+
+def test_settings_put_is_atomic_and_cross_field_validated(app_client, monkeypatch):
+    """批量 PUT 先整体校验再热提交: 不能前面键已进内存、后面键 400 后留下半截配置。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda f: None)
+    st = webapp.cfg.setdefault("settings", {})
+    old_limit = st.get("poll_limit")
+    try:
+        st["poll_limit"] = 6
+        r = c.put("/api/settings", json={"settings": {"poll_limit": 20, "publish_slots": ["bad"]}})
+        assert r.status_code == 400
+        assert webapp.cfg["settings"]["poll_limit"] == 6
+        # 撞稿阈值组合: 单值都在范围内, 但 autoskip 低于 threshold 没意义
+        assert c.put("/api/settings", json={"settings": {
+            "precheck_threshold": 0.90, "precheck_autoskip": 0.80}}).status_code == 400
+        # 三项权重同时为 0 会让所有候选同分, 批量校验拦截
+        assert c.put("/api/settings", json={"settings": {
+            "select_w_popularity": 0, "select_w_duration": 0, "select_w_audience": 0}}).status_code == 400
+    finally:
+        st["poll_limit"] = old_limit

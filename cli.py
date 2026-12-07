@@ -177,7 +177,7 @@ def main():
         if (cfg.get('extra_platforms') or {}):
             print(f"sau python: {sau_py} {'✓' if Path(sau_py).exists() else '✗ 需先在 vendor/sau 建 venv(见 README 步骤4)'}")
     elif args.cmd == "publish-all":
-        limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
+        limit = int(C.get_setting(cfg, "daily_upload_limit", 3))
         for it in db.list_items(status="ready", limit=10 ** 6):
             if it.get("series_id"):         # 片库分集只手动上传, 不进批量发布
                 continue

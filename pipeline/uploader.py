@@ -83,7 +83,7 @@ def _to_bytes(v: str, unit: str) -> float:
 
 
 def check_daily_limit(db: DB, cfg: dict):
-    limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
+    limit = int(C.get_setting(cfg, "daily_upload_limit", 3))
     done = db.published_today()
     if done >= limit:
         raise PublishError(f"已达每日投稿上限 {done}/{limit}")
@@ -130,7 +130,7 @@ def _bili_verify_private(cfg: dict, bvid: str) -> bool | None:
 
 def _should_delete(item: dict, cfg: dict) -> bool:
     """发布后是否删本地文件: 片库分集默认保留(series_keep_files), 其余跟 delete_after_publish。"""
-    if not C.get_setting(cfg, "delete_after_publish", False):
+    if not C.get_setting(cfg, "delete_after_publish", True):
         return False
     from . import series
     return not (series.is_series(item) and series.keep_files(cfg))

@@ -1,6 +1,29 @@
 # Changelog
 
-## v3.13.0 (2026-12-07) — 轮询水位闭环 + 首映留队重试 + 源限量死键修复
+## v3.14.0 (2026-12-07) — 配置边界校验+原子提交 + 队列调度修正 + 默认值调整
+
+**新功能**
+
+- **feat(配置校验)**: `PUT /api/settings` 从"类型能解析就收"升级为领域边界校验——数值范围(如 `poll_line_queue_cap` 0~20 / `daily_upload_limit` 0~10 / `max_height` 360~4320)、枚举值(whisper 后端/档速、sponsorblock、submit_api、dub 后端等)、格式(`idle_window` 须 HH:MM-HH:MM、`publish_slots` 定时档须合法 HH:MM 且≤8 个)三层拦误输入; 跨字段逻辑约束: `precheck_autoskip` 不能低于 `precheck_threshold`、`select_w_*` 权重不能同时为 0。整批先验后提交: 深拷贝工作副本验完一整批, 落盘成功才原子换引用——非法批不再半落内存半不落盘; `dub.pitch` 负值(降调)不再被类型层误杀
+- **feat(轮询排序)**: 总水位 `poll_queue_cap` 开启时按各线待下载深度升序先补浅水区, 平局按天轮庄, 组内源也轮庄——否则 yaml 靠前的线每轮先吃总水位, 靠后的线长期饿死
+- **feat(半成品优先)**: downloaded 中途态(上次中断时已下载/转写了一半的)排在 new 队列前续跑清账——已投入的下载和算力不能被新队列挤到后面; 两档各自保持按线轮转
+- **feat(设置项补齐)**: schema 补 `download_mix_lines`/`trim_black_intro`/`sau_headed_platforms` 进 UI; README/example 字幕策略文档对齐现行规则(music/asmr never, 其余 auto)
+
+**修复**
+
+- **fix(打分权重)**: `select_w_*` 手写配成负数/非数值/三项全 0 时回退默认权重——全 0 所有稿件同分, 质量挑选静默失效
+
+**默认值调整**(只影响未显式配置的用户; 已有 yaml/overrides 配置不变)
+
+- `daily_upload_limit` 5→3 —— 养号期防 B站 21566 风控优先
+- `daily_download_limit` 0(不限)→5 —— 配合轮询水位闭环, 入库出库同量级
+- `auto_download_after_poll` false→true —— 轮询发现即下载加工, 流水线自转
+- `delete_after_publish` false→**true** —— 全平台投递成功即清本地文件, 磁盘不再悄悄涨满(片库分集 `series_keep_files` 仍豁免)。**升级用户注意: 想留文件的请在设置里显式关掉**
+- `per_source_poll_cap` 30→15; `llm.timeout` 45→120s(长片翻译大批量块不再超时)
+
+**测试**: +5 例(配置边界/原子性+跨字段/半成品优先/浅水优先/权重回退), 全量 495 例通过
+
+## v3.13.0 (2026-12-07) — 轮询水位闭环 + 首映留队重试 + 源限量死键修复 (2026-12-07) — 轮询水位闭环 + 首映留队重试 + 源限量死键修复
 
 **新功能**
 

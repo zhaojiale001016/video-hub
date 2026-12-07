@@ -109,7 +109,7 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
         return douyin_src.poll(src, cfg, db)          # 抖音源走专用解析链
     # 每源可自定义 limit(搜索源调小防同类内容刷屏)，再被全局 per_source_poll_cap 封顶
     limit = int(src.get("limit") or src.get("poll_limit") or C.get_setting(cfg, "poll_limit", 15))
-    limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 30) or 30))
+    limit = min(limit, int(C.get_setting(cfg, "per_source_poll_cap", 15) or 15))
     stats = {"source": src["name"], "found": 0, "new": 0, "skipped": 0, "error": ""}
     try:
         opts = _base_opts(cfg) | {"extract_flat": "in_playlist",
@@ -174,7 +174,31 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
             line_depth[row[0]] = row[1]
             total_new += row[1]
     out = []
-    for src in C.enabled_sources(cfg):
+    sources = list(C.enabled_sources(cfg))
+    if total_cap and len(sources) > 1:
+        # 总闸开启时先补浅水区: 按各线当前待下载深度升序排，平局按天轮庄；
+        # 否则 yaml 靠前的线每轮都先吃总水位，靠后的线长期饿死。
+        import time as _time
+        day = int(_time.time() // 86400)
+        grouped = {}
+        line_order = []
+        for src in sources:
+            ln = src.get("line") or ""
+            if ln not in grouped:
+                grouped[ln] = []
+                line_order.append(ln)
+            grouped[ln].append(src)
+        nlines = len(line_order)
+        def _line_key(ln):
+            pos = line_order.index(ln)
+            return line_depth.get(ln, 0), (pos - day) % nlines
+        ordered = []
+        for ln in sorted(line_order, key=_line_key):
+            group = grouped[ln]
+            rot = day % len(group) if len(group) > 1 else 0
+            ordered.extend(group[rot:] + group[:rot])
+        sources = ordered
+    for src in sources:
         jobctl.checkpoint()
         ln = src.get("line") or ""
         if total_cap and total_new >= total_cap:
@@ -757,15 +781,21 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                  if (it := db.get(i)) and it.get("status") in ("new", "downloaded")]
     else:
         # downloaded=上次中途被杀的半成品(文件在但没字幕/元数据)，一并捞回来续跑
-        items = rank_for_download(
-            [it for s in ("new", "downloaded")
-             for it in db.list_items(status=s, limit=limit or 10 ** 6)
-             if it.get("sub_hold") != 1], cfg)     # 等人工校对字幕的不进自动批处理
+        rows = [it for s in ("new", "downloaded")
+                for it in db.list_items(status=s, limit=limit or 10 ** 6)
+                if it.get("sub_hold") != 1]          # 等人工校对字幕的不进自动批处理
+        # downloaded=上次中断时已下载/已转写了一半的半成品: 先续跑清账,
+        # 再排 new——已投入的下载和算力不能被新队列挤到后面。
+        half_done = rank_for_download([it for it in rows if it.get("status") == "downloaded"], cfg)
+        fresh_items = rank_for_download([it for it in rows if it.get("status") == "new"], cfg)
+        items = half_done + fresh_items
         # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满。
         # 按天旋转起点线——奖励槽位(额度>线数时)逐日在各线间轮转, 类型多样性拉满
         if C.get_setting(cfg, "download_mix_lines", True) is not False:
-            items = _interleave_by_line(items, rotate=int(time.time() // 86400))
-    cap = int(C.get_setting(cfg, "daily_download_limit", 0) or 0)
+            rot = int(time.time() // 86400)
+            items = (_interleave_by_line(half_done, rotate=rot)
+                     + _interleave_by_line(fresh_items, rotate=rot))
+    cap = int(C.get_setting(cfg, "daily_download_limit", 5) or 0)
     results = []
     net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
     bot_streak = 0      # 连续 YouTube 人机验证数: 到 _BOT_BREAK 即判定缺登录态/出口被风控
@@ -990,9 +1020,14 @@ def select_score(item: dict, cfg: dict | None = None) -> float:
     观众适配分惩罚解说/访谈/分析这类高语言成本内容，奖励集锦/过程/现场等视觉驱动内容。
     权重 settings.select_w_popularity/select_w_duration/select_w_audience 可调(默认 .45/.25/.30)。"""
     st = (cfg or {}).get("settings") or {}
-    wp = float(st["select_w_popularity"]) if st.get("select_w_popularity") is not None else 0.45
-    wd = float(st["select_w_duration"]) if st.get("select_w_duration") is not None else 0.25
-    wa = float(st["select_w_audience"]) if st.get("select_w_audience") is not None else 0.30
+    try:
+        wp = max(0.0, float(st["select_w_popularity"])) if st.get("select_w_popularity") is not None else 0.45
+        wd = max(0.0, float(st["select_w_duration"])) if st.get("select_w_duration") is not None else 0.25
+        wa = max(0.0, float(st["select_w_audience"])) if st.get("select_w_audience") is not None else 0.30
+    except (TypeError, ValueError):
+        wp, wd, wa = 0.45, 0.25, 0.30
+    if wp + wd + wa <= 0:
+        wp, wd, wa = 0.45, 0.25, 0.30
     # 本地原创不存在"外语观看成本": 观众适配项取中性 .55,
     # 防止原创解说/教程被面向搬运内容的低语言成本策略误伤。
     afit = 0.55 if item.get("platform") == "local" else audience.fit_score(item, cfg)

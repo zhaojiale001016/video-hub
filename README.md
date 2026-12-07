@@ -198,15 +198,16 @@ subtitles:
   font_size: 0             # 0=按高度自适应(1080p≈60, 720p≈40)
   margin_v: 0              # 0=自适应(画面高7.5%); >0=固定px
   policy:                  # 业务线默认策略; 源上可加 subtitle: 字段覆盖
-    vlog: "subs_only"      # 只翻官方字幕(无语音/转写不可靠的线)
-    food: "auto"           # 官方字幕→翻译; 没有→探测有语音才转写
+    music: "never"         # 歌词/现场是表演不是解说, whisper 对唱歌不可靠
+    asmr: "never"          # 耳语/触发音是表演不是解说, 转写不可靠
+    food: "auto"           # 其余线建议 auto: 有解说就配中字, 纯画面自然不烧
 ```
 
 - 策略取值：`always` 强制whisper转写 | `auto` 探测有语音才配 | `subs_only` 仅翻译官方字幕 | `never` 不配
 - 探测逻辑：whisper 对前3分钟试转写（VAD 过滤幻觉），字符/分钟 ≥60 判定有解说才全片转写
-- 典型配置：纯ASMR/无解说源 `subtitle: "never"`；全程旁白解说的源 `"always"`
+- 典型配置：`music`/`asmr` 两条纯欣赏线 `"never"`；其余线 `"auto"`，全程旁白解说的源可显式 `"always"`
 - 烧录样式：底部居中白字黑边，字幕组惯例字号≈画面高1/18、距底≈7.5%高度，`margin_v`/`font_size` 可覆盖
-- 注意：硬字幕不可逆；whisper 对唱歌/纯音乐不可靠（音乐线默认只翻官方字幕）
+- 注意：硬字幕不可逆；whisper 对唱歌/耳语不可靠，因此 music/asmr 线默认不转写
 
 ## 控制台
 
@@ -383,7 +384,7 @@ docker compose up -d --build          # 镜像内含 ffmpeg/CJK字体/双venv/sa
 **手动 vs 自动的区别**（仅此两点）：
 | | 自动(调度器/批量按钮) | 手动(卡片下载按钮/--id) |
 |---|---|---|
-| 每日额度 | 受 3 条/天限制(可调) | 不受限 |
+| 每日额度 | 受 `daily_download_limit` 限制 | 不受限 |
 | 处理范围 | 按队列顺序取 new | 指定单条 |
 | 流水线 | 完全相同：下载→字幕判定→LLM标题→ready | 相同 |
 

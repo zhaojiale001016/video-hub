@@ -1,4 +1,5 @@
 """FastAPI 管理台：队列预览 / 元数据编辑 / 一键发布 / 后台任务。"""
+import copy
 import json
 import logging
 import re
@@ -393,9 +394,9 @@ def stats():
                 for s in ("new", "downloaded", "ready", "published", "failed")},
             "published_today": db.published_today(),
             "disk_free_gb": d["free"], "downloads_gb": d["used"],
-            "daily_limit": C.get_setting(cfg, "daily_upload_limit", 5),
+            "daily_limit": C.get_setting(cfg, "daily_upload_limit", 3),
             "downloaded_today": db.downloaded_today(),
-            "daily_download_limit": int(C.get_setting(cfg, "daily_download_limit", 0) or 0),
+            "daily_download_limit": int(C.get_setting(cfg, "daily_download_limit", 5) or 0),
             "llm_enabled": metagen.llm.is_enabled(cfg),
             "login_ok": _login_ok(),
             "extra_login": {p: multipub.logged_in(cfg, p)
@@ -1834,7 +1835,7 @@ def publish_all(schedule: bool = False):
 
 
 def _publish_all_job(schedule: bool):
-    limit = int(C.get_setting(cfg, "daily_upload_limit", 5))
+    limit = int(C.get_setting(cfg, "daily_upload_limit", 3))
     used_slots: set = set()
     results = []
     # 片库分集只手动上传(仅自己可见), 不进批量自动发布
@@ -2210,6 +2211,7 @@ SETTINGS_SCHEMA = {
         "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
         "per_source_poll_cap": int, "poll_line_queue_cap": int, "poll_queue_cap": int, "daily_upload_limit": int,
         "daily_download_limit": int, "default_copyright": int,
+        "download_mix_lines": bool, "trim_black_intro": bool,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
         "auto_download_after_poll": bool, "delete_after_publish": bool,
         "publish_slots": list, "min_free_gb": int,
@@ -2226,6 +2228,7 @@ SETTINGS_SCHEMA = {
         "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
         "sponsorblock": str,                # off(默认)|remove(切掉)|mark(只标章节) SponsorBlock 净片, 仅 YouTube
         "sponsorblock_cats": list,          # 切掉类别, 默认 sponsor/selfpromo/interaction/intro/outro
+        "sau_headed_platforms": list,       # 服务级有头浏览器名单(高级兜底; 优先用平台级 headed)
         "idle_window": str, "ready_stale_days": int,
            "ready_stale_by_line": dict,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
         "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
@@ -2263,6 +2266,97 @@ SETTINGS_SCHEMA = {
 _SECRET_KEYS = {"api_key", "aria_secret", "tmdb_key"}
 _MASK = "***"
 
+# 配置取值边界: 类型检查只保证"能解析", 这里保证"在系统语义内有意义"。
+# 目标不是限制高级用户手写 yaml, 而是拦住 UI/API 误输入造成的静默停摆或资源失控。
+_INT_RANGES = {
+    ("settings", "max_height"): (360, 4320),
+    ("settings", "poll_limit"): (1, 30),
+    ("settings", "per_source_poll_cap"): (1, 50),
+    ("settings", "poll_line_queue_cap"): (0, 20),
+    ("settings", "poll_queue_cap"): (0, 200),
+    ("settings", "daily_upload_limit"): (0, 10),
+    ("settings", "daily_download_limit"): (0, 30),
+    ("settings", "min_free_gb"): (0, 200),
+    ("settings", "stale_days"): (0, 60),
+    ("settings", "ready_stale_days"): (0, 60),
+    ("settings", "publish_slot_gap_h"): (0, 12),
+    ("subtitles", "font_size"): (0, 120),
+    ("subtitles", "margin_v"): (0, 200),
+    ("llm", "timeout"): (10, 600),
+    ("dub", "pitch"): (-50, 50),
+    ("finder", "fetch_timeout_h"): (1, 168),
+    ("finder", "follow_interval_h"): (0, 72),
+    ("finder", "follow_max"): (1, 10),
+}
+_FLOAT_RANGES = {
+    ("settings", "precheck_threshold"): (0.50, 0.98),
+    ("settings", "precheck_autoskip"): (0.50, 0.99),
+    ("settings", "select_w_popularity"): (0.0, 1.0),
+    ("settings", "select_w_duration"): (0.0, 1.0),
+    ("settings", "select_w_audience"): (0.0, 1.0),
+    ("settings", "cover_settle_s"): (0.0, 30.0),
+    ("dub", "speed"): (0.5, 2.0),
+    ("dub", "max_speed"): (1.0, 3.0),
+}
+_ENUM_VALUES = {
+    ("settings", "submit_api"): {"app", "web"},
+    ("settings", "sponsorblock"): {"off", "remove", "mark", ""},
+    ("subtitles", "whisper_device"): {"cpu", "mps", "cuda", "auto"},
+    ("subtitles", "whisper_profile"): {"eco", "balanced", "performance"},
+    ("dub", "mode"): {"subtitle", "commentary"},
+    ("dub", "backend"): {"edge", "minimax", "doubao", "kokoro"},
+    ("llm", "backend"): {"kscc", "api"},
+}
+
+
+def _validate_config_value(sec: str, k: str, v):
+    """标量/列表键的领域边界校验; dict 型键在各自合并分支里做结构校验。"""
+    if isinstance(v, bool) or v is None:
+        return
+    key = (sec, k)
+    if key in _INT_RANGES and isinstance(v, int):
+        lo, hi = _INT_RANGES[key]
+        if not lo <= v <= hi:
+            raise ValueError(f"须在 {lo}~{hi} 之间")
+    if key in _FLOAT_RANGES and isinstance(v, (int, float)):
+        lo, hi = _FLOAT_RANGES[key]
+        if not lo <= float(v) <= hi:
+            raise ValueError(f"须在 {lo:g}~{hi:g} 之间")
+    if key in _ENUM_VALUES and isinstance(v, str):
+        if v not in _ENUM_VALUES[key]:
+            raise ValueError(f"可选值: {'/'.join(sorted(x for x in _ENUM_VALUES[key] if x))}")
+    if key == ("settings", "auto_poll_interval_min") and isinstance(v, int):
+        if v and not 30 <= v <= 1440:
+            raise ValueError("须为 0(关闭)或 30~1440 分钟")
+    if key == ("settings", "idle_window") and isinstance(v, str) and v.strip():
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", v.strip())
+        if not m or not (int(m.group(1)) < 24 and int(m.group(3)) < 24
+                         and int(m.group(2)) < 60 and int(m.group(4)) < 60):
+            raise ValueError("格式须为 HH:MM-HH:MM")
+    if key == ("settings", "publish_slots") and isinstance(v, list):
+        if len(v) > 8 or len(set(v)) != len(v):
+            raise ValueError("定时档位须去重且不超过 8 个")
+        for slot in v:
+            if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", slot):
+                raise ValueError(f"定时档位须为 HH:MM: {slot!r}")
+    if key == ("settings", "commentary_filter_lines") and isinstance(v, list):
+        for ln in v:
+            if ln != "*" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", ln):
+                raise ValueError(f"内容线名非法: {ln!r}")
+    if key == ("settings", "sponsorblock_cats") and isinstance(v, list):
+        allowed = {"sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "filler", "music_offtopic"}
+        bad = [x for x in v if x not in allowed]
+        if bad:
+            raise ValueError(f"未知 SponsorBlock 类别: {bad}")
+    if key == ("settings", "sau_headed_platforms") and isinstance(v, list):
+        for pid in v:
+            if err := multipub.valid_platform_id(pid):
+                raise ValueError(f"平台id非法: {pid!r} ({err})")
+    if key == ("settings", "ready_stale_by_line") and isinstance(v, dict):
+        for ln, days in v.items():
+            if not isinstance(days, (int, float)) or not 0 <= int(days) <= 60:
+                raise ValueError("ready_stale_by_line 天数须在 0~60 之间")
+
 
 def _mask_secret(sec: str, k: str, v):
     """回显脱敏: 代理里的 user:pass@ → ***@; 模型/搜索源密钥 → ***; 空/无凭据原样。"""
@@ -2299,6 +2393,7 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(body: dict = Body(...)):
+    global cfg
     # cookies_browser 先整体预检: 批量 PUT 中它非法时不能已把前面键热应用进内存。
     for sec, fields in (body or {}).items():
         if sec == "settings" and isinstance(fields, dict) and fields.get("cookies_browser"):
@@ -2306,6 +2401,7 @@ def put_settings(body: dict = Body(...)):
                 downloader._cookies_browser_spec(str(fields["cookies_browser"]))
             except ValueError as e:
                 raise HTTPException(400, f"settings.cookies_browser 类型错误: {e}")
+    work_cfg = copy.deepcopy(cfg)       # 先验完一整批再热提交: 非法批不能半落内存半不落盘
     pending = {}
     applied = {}
     for sec, fields in (body or {}).items():
@@ -2330,7 +2426,7 @@ def put_settings(body: dict = Body(...)):
                         v = bool(v)
                 elif typ is int:
                     v = int(v)
-                    if v < 0:
+                    if v < 0 and not (sec == "dub" and k == "pitch"):
                         raise ValueError("不能为负数")
                     if k == "default_copyright" and v not in (1, 2):
                         raise ValueError("default_copyright 须为 1 或 2")
@@ -2359,9 +2455,9 @@ def put_settings(body: dict = Body(...)):
                     if not isinstance(v, dict):
                         raise ValueError("not a dict")
                     # 嵌套配置按键深合并(保留未提交的字段, 如 account/policy 其他键)
-                    cur = cfg.setdefault(sec, {}).setdefault(k, {})
+                    cur = work_cfg.setdefault(sec, {}).setdefault(k, {})
                     if not isinstance(cur, dict):
-                        cur = cfg[sec][k] = {}
+                        cur = work_cfg[sec][k] = {}
                     if sec == "extra_platforms":
                         # v 是该平台的字段字典 {enabled?, account?, cover?,
                         # offset_min?, headed?, declaration?};
@@ -2424,18 +2520,34 @@ def put_settings(body: dict = Body(...)):
                     v = cur
                 if sec == "settings" and k == "cookies_browser" and v:
                     downloader._cookies_browser_spec(str(v))
-            except (TypeError, ValueError):
-                raise HTTPException(400, f"{sec}.{k} 类型错误: {v!r}")
-            cfg.setdefault(sec, {})[k] = v        # 内存热更新, 新任务立即生效
+                _validate_config_value(sec, k, v)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(400, f"{sec}.{k} 取值非法: {exc}") from exc
+            work_cfg.setdefault(sec, {})[k] = v   # 先写工作副本, 全批验完再一次热提交
             pending.setdefault(sec, {})[k] = v
             applied[f"{sec}.{k}"] = v
+
+    # 跨字段逻辑约束: 单键合法不代表组合有意义。
+    st = work_cfg.get("settings") or {}
+    try:
+        th = float(st.get("precheck_threshold", 0.72))
+        skip = float(st.get("precheck_autoskip", 0.85))
+        if skip < th:
+            raise HTTPException(400, "settings.precheck_autoskip 不能低于 precheck_threshold")
+        weights = [float(st.get(k, d)) for k, d in (
+            ("select_w_popularity", 0.45), ("select_w_duration", 0.25), ("select_w_audience", 0.30))]
+        if sum(max(0.0, w) for w in weights) <= 0:
+            raise HTTPException(400, "select_w_* 三项权重不能同时为 0")
+    except (TypeError, ValueError):
+        raise HTTPException(400, "settings 数值配置类型非法")
 
     def _persist(o):
         for sec, fields in pending.items():
             # dict 型键在上面的合并分支里已被替换成完整的 cur, 必须整体覆盖写回——
             # 深合并没有删除语义, 删掉搜索源/模型接入重启后会复活
             o.setdefault(sec, {}).update(fields)
-    C.update_overrides(_persist)
+    C.update_overrides(_persist)          # 先落盘成功再热提交; 任一步失败都不留半截内存配置
+    cfg = work_cfg                        # 原子换引用: 运行中任务继续用旧快照, 新任务用新配置
     return {"ok": True, "applied": applied}
 
 
@@ -2545,7 +2657,7 @@ def _scheduler():
             for d in dead:
                 if d.get("alive") is False:
                     _notify("稿件下架", f"#{d['id']} {d['bvid']} 审核未通过/已下架")
-            if bool(C.get_setting(cfg, "auto_download_after_poll", False)):
+            if bool(C.get_setting(cfg, "auto_download_after_poll", True)):
                 if not downloader.idle_window_open(cfg):
                     log.info("scheduler: 非闲时窗口(idle_window), 本轮自动下载跳过")
                 else:
@@ -2634,7 +2746,7 @@ def _reconcile():
     published 且全平台已投完但文件还在 = 死在删文件前 → 补删;
     部分成功的稿件文件是补投材料, 必须保留。"""
     orphans, pending = [], []
-    auto_del = C.get_setting(cfg, "delete_after_publish", False)
+    auto_del = C.get_setting(cfg, "delete_after_publish", True)
     for it in db.list_items(status="published", limit=10 ** 6):
         fp = it.get("file_path") or ""
         if not (fp and Path(fp).exists()):

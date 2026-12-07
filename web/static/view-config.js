@@ -185,7 +185,7 @@ const SGROUPS = [
   ["settings.cookies_browser", "浏览器登录态", "", "chrome/edge/firefox/safari, 可 chrome:Default; 直接读浏览器 cookies"],
   ["settings.max_height", "清晰度上限 (px)", "int", "默认 1080"],
   ["settings.poll_limit", "每源轮询量", "int", "默认 15"],
-  ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 30"],
+  ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 15"],
   ["settings.poll_line_queue_cap", "单线待下载水位", "int", "默认 4: 待下载达此数该线休渔, 防高产线挤占多样性"],
   ["settings.poll_queue_cap", "总待下载水位", "int", "默认 0=关, 兜底总闸"],
   ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载"],
@@ -194,8 +194,9 @@ const SGROUPS = [
  ["sched", "限额与调度", [
   ["settings.auto_poll_interval_min", "轮询间隔 (分钟)", "int", "默认 360, 0 = 关闭自动轮询"],
   ["settings.idle_window", "闲时下载窗口", "", "如 02:00-07:00(可跨零点); 自动下载只在窗内跑, 手动下载不受限; 留空 = 不限"],
-  ["settings.daily_download_limit", "每日自动下载", "int", "0 = 不限"],
-  ["settings.daily_upload_limit", "每日投稿", "int", "默认 5, 防 B站 21566 风控"],
+  ["settings.daily_download_limit", "每日自动下载", "int", "默认 5, 0 = 不限"],
+  ["settings.download_mix_lines", "按内容线轮转下载", "bool", "每日额度跨线均摊, 避免单一线吃满"],
+  ["settings.daily_upload_limit", "每日投稿", "int", "默认 3, 养号期 2-3 / 成熟后≤5, 防 B站 21566 风控"],
   ["settings.auto_download_after_poll", "轮询后自动下载", "bool", "轮询发现新条目后接着跑下载加工"],
   ["settings.auto_workdays_only", "仅工作日自动", "bool", "周末暂停自动轮询/下载"],
   ["settings.precheck_before_download", "下载前撞稿预检", "bool", "按目标平台搜(B站/YouTube 可搜), 撞稿不下载"],
@@ -219,6 +220,7 @@ const SGROUPS = [
   ["settings.submit_api", "B站投稿接口", "sel:app|web", "默认 app; web 接口已被 B站废弃"],
   ["settings.tencent_content_label", "视频号标注", "", "none = 不勾任何标注; 可填如 含AI生成内容"],
   ["missions.enabled", "自动参加 B站活动", "bool", "仅自制稿: 关键词命中活动即候选, 语境一致加权排前"],
+  ["settings.trim_black_intro", "剪掉片头纯黑段", "bool", "默认开: 0.4~8 秒片头纯黑会剪掉, 防平台取黑首帧当封面"],
   ["settings.cover_hook_text", "封面钩子字", "bool", "给源封面压中文钩子标题; 抽帧兜底封面恒压字"],
   ["settings.cover_strict", "封面必须设上", "bool", "重试 3 次仍失败则发布前中止该平台腿(可重投)"],
   ["settings.watermark_enabled", "去水印总开关", "bool", "按源上配置的 watermark 矩形 delogo(会重编码)"],
@@ -227,6 +229,7 @@ const SGROUPS = [
   ["settings.cover_settle_s", "封面落账等待 (秒)", "float", "默认 3: 封面确认后到点「发布」之间的等待"],
   ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组"],
   ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],
+  ["settings.sau_headed_platforms", "有头浏览器平台", "csv", "高级兜底: 这些 sau 平台弹真实浏览器便于人工过验证码; 优先用「平台」页分平台 headed"],
  ]],
  ["sub", "字幕", [
   ["subtitles.enabled", "启用中文字幕", "bool", "官方字幕翻译, 或 whisper 转写后翻译"],
@@ -288,7 +291,7 @@ const SGROUPS = [
   ["settings.biliup_bin", "biliup 二进制", "", "默认 bin/biliup"],
   ["settings.biliup_cookie", "B站 cookie", "", "默认 data/cookies.json"],
   ["settings.download_dir", "下载目录", "", "默认 data/downloads"],
-  ["settings.archive_file", "去重存档", "", "默认 data/archive.txt"],
+  ["settings.archive_file", "去重存档", "", "默认 data/downloaded.archive"],
  ]],
  ["block", "屏蔽名单", [
   ["blacklist.uploaders", "UP主屏蔽", "lines", "每行一个, 命中即跳过"],
@@ -338,7 +341,25 @@ function polAdd(id) {
   row.innerHTML = polRow(ln, "auto");
   box.appendChild(row.firstElementChild || row); inp.value = ""; setMarkDirty();
 }
-function cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v; }
+const UI_DEFAULTS = {
+  "settings.auto_workdays_only": true,
+  "settings.auto_download_after_poll": true,
+  "settings.precheck_before_download": true,
+  "settings.delete_after_publish": true,
+  "settings.download_mix_lines": true,
+  "settings.trim_black_intro": true,
+  "settings.cover_hook_text": true,
+  "settings.cover_strict": true,
+  "settings.series_keep_files": true,
+  "missions.enabled": true,
+  "subtitles.enabled": false,
+  "subtitles.burn": true,
+  "dub.enabled": false,
+  "dub.mute_orig": false,
+  "llm.enabled": true,
+  "finder.llm_expand": true,
+};
+function cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v ?? UI_DEFAULTS[key]; }
 function listVal(key, v, sep) {
   if (Array.isArray(v)) return v;
   if (typeof v === "string") return v.split(sep || /[\n,，]/).map(x => x.trim()).filter(Boolean);

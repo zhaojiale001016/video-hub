@@ -20,7 +20,7 @@ settings:
   poll_limit: 15                 # 每源每轮最多发现的新视频数
   daily_upload_limit: 3          # 每日投稿上限: 条目级全局+每平台限额同值; 养号期 2-3, 成熟后可至 5
   default_copyright: 1           # 1=自制(可参加活动) 2=转载(需source,禁活动)
-  daily_download_limit: 10        # 每日自动下载+生成上限；手动单条下载不受限
+  daily_download_limit: 5         # 每日自动下载+生成上限；建议≈每日投稿上限×1.5, 手动单条下载不受限
   download_mix_lines: true       # 按内容线轮转下载: 每日额度跨线均摊, 不被单一线吃满
   # ---- 下载挑选打分(每日额度花在刀刃上) ----
   select_w_popularity: 0.45  # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
@@ -53,7 +53,7 @@ settings:
   publish_slots: ["12:00", "18:00", "19:30", "21:00", "22:30"]  # 错峰定时档
   per_source_poll_cap: 15        # 每源每轮发现上限(防单一搜索源刷爆队列)
   poll_line_queue_cap: 4         # 单线待下载水位: 待下载达此数该线休渔, 防高产线挤占多样性; 0=关
-  # poll_queue_cap: 0            # 总待下载水位(兜底总闸), 默认 0=关
+  # poll_queue_cap: 0            # 总待下载水位(兜底总闸), 默认 0=关; 多内容线建议设为每日下载量×3~4
   min_free_gb: 10                # 磁盘剩余低于此值暂停下载
   precheck_before_download: true # 下载前先按目标平台搜撞稿(B站/YouTube可搜), ≥85%相似直接跳过
   # idle_window: "02:00-07:00"   # 闲时窗: 自动下载(含转写/烧录等重活)只在窗内跑,
@@ -62,6 +62,7 @@ settings:
                                 # remove = 下载时 ffmpeg 直接切掉赞助广告/求三连/片头片尾段;
                                 # mark = 只标章节不删(无损不增耗时); 不配/off = 不动
   # sponsorblock_cats: [sponsor, selfpromo, interaction, intro, outro]  # 切掉类别(默认值即此)
+  # sau_headed_platforms: []     # 高级兜底: 整服务级有头浏览器平台名单; 优先用 extra_platforms.<平台>.headed
   # douyin_cookie: ""            # 抖音用户主页订阅源必填(或环境变量 DOUYIN_COOKIE);
                                 # 单条视频/图集链接源不需要
   # notify:                      # 多渠道推送: 配哪个渠道推哪个, 全可选
@@ -86,10 +87,10 @@ subtitles:
   font_size: 0             # 0=按高度自适应(1080p≈60, 720p≈40)
   margin_v: 0              # 0=自适应(画面高7.5%)
   policy:                  # 按内容线(line)配默认策略; 源上可写 subtitle: 覆盖
-    vlog: "subs_only"      # 示例: 只翻官方字幕(无语音/转写不可靠的线)
-    food: "auto"           # 示例: 官方字幕→翻译, 没有→探测有语音才转写
-    tech: "auto"           # 示例: 探测到解说/旁白就配中字
-    # 自定义内容线直接在下面加一行即可, 如: gaming: "always"
+    music: "never"         # 歌词/现场是表演不是解说, whisper 对唱歌不可靠
+    asmr: "never"          # 耳语/触发音是表演不是解说, 转写不可靠
+    # 其余内容线建议 auto: 官方字幕→翻译, 没有→探测有解说才转写并烧中字
+    # 例: gaming: "auto"; 特殊需要才用 always(强制) / subs_only(仅官方字幕)
   # 策略取值: always(强制转写) | auto(探测) | subs_only(仅翻官方) | never(不配)
 
 # 撞稿屏蔽名单

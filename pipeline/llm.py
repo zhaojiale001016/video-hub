@@ -120,7 +120,7 @@ def _api_gen_json(cfg: dict, system: str, user: str, timeout: int | None = None)
                                {"role": "user", "content": user}],
                            "temperature": 0.7,
                            "response_format": {"type": "json_object"},
-                       }, timeout=timeout or lc.get("timeout", 45))
+                       }, timeout=timeout or lc.get("timeout", 120))
         r.raise_for_status()
         text = r.json()["choices"][0]["message"]["content"]
         s, e = text.find("{"), text.rfind("}")

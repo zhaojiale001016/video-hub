@@ -464,3 +464,34 @@ def test_poll_source_level_limit_feeds_water_clamp(db, monkeypatch):
            ]}
     downloader.poll_all(cfg, db)
     assert caps["a"] == 3 and caps["b"] == 2
+
+
+def test_poll_total_cap_prioritizes_shallower_lines(db, monkeypatch):
+    """总闸开启时的补水顺序不是 yaml 固定序: 深线让浅水线先补, 防队列头部垄断。"""
+    for i in range(3):
+        _add(db, 1, source_id=f"deep{i}", line="relax")       # relax 已有 3 条
+    order = []
+
+    def fake(src, c, d):
+        order.append(src["name"])
+        return {"source": src["name"], "found": 1, "new": 1, "skipped": 0, "error": ""}
+    monkeypatch.setattr(downloader, "poll_source", fake)
+    cfg = _poll_cfg([("deep", "relax"), ("shallow", "gaming")],
+                    poll_line_queue_cap=10, poll_queue_cap=20)
+    downloader.poll_all(cfg, db)
+    assert order == ["shallow", "deep"]
+
+
+def test_interrupted_downloaded_items_resume_before_new_queue(db, monkeypatch):
+    """进程重启后 downloaded 中途态必须先续跑: 已下载/转写投入不能排在高分新片后面。"""
+    (half,) = _add(db, 1, source_id="half", line="making", view_count=100, duration=3600)
+    (fresh,) = _add(db, 1, source_id="fresh", line="gaming", view_count=1_000_000, duration=600)
+    db.set_status(half, "downloaded")
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    downloader.process_new_items({"settings": {"precheck_before_download": False,
+                                                "daily_download_limit": 0,
+                                                "download_mix_lines": True}}, db)
+    assert calls[0] == half and fresh in calls
