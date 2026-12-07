@@ -54,9 +54,7 @@ def _cookie_env_error(exc: Exception) -> bool:
 def _base_opts(cfg: dict) -> dict:
     opts = {"quiet": True, "no_warnings": True, "ignoreerrors": True,
             "noplaylist": True, "socket_timeout": 30}
-    proxy = C.proxy(cfg)
-    if proxy:
-        opts["proxy"] = proxy
+    opts["proxy"] = C.proxy(cfg) or ""
     cookies = C.get_setting(cfg, "cookies_file")
     if cookies:
         opts["cookiefile"] = C.abs_path(cfg, cookies)

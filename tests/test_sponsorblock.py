@@ -56,6 +56,27 @@ def test_cookies_browser_supports_profile_suffix(tmp_path, monkeypatch):
     assert cap.get("cookiesfrombrowser") == ("chrome", "Default")
 
 
+def test_unconfigured_proxy_forces_direct_connection(tmp_path, monkeypatch):
+    """macOS 系统代理会被 yt-dlp 隐式拾取; 未显式配置时必须强制直连,
+    否则系统代理坏掉会把轮询/下载拖死在 SSL EOF。"""
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    cap = _run(tmp_path, monkeypatch, {})
+    assert cap.get("proxy") == ""
+
+
+def test_explicit_proxy_wins_over_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://env-proxy:7890")
+    cap = _run(tmp_path, monkeypatch, {"proxy": "http://cfg-proxy:7890"})
+    assert cap.get("proxy") == "http://cfg-proxy:7890"
+
+
+def test_environment_proxy_is_used_when_setting_is_empty(tmp_path, monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://env-proxy:7890")
+    cap = _run(tmp_path, monkeypatch, {"proxy": ""})
+    assert cap.get("proxy") == "http://env-proxy:7890"
+
+
 def test_remove_mode_passes_default_categories(tmp_path, monkeypatch):
     cap = _run(tmp_path, monkeypatch, {"sponsorblock": "remove"})
     assert cap.get("sponsorblock_remove") == {"sponsor", "selfpromo", "interaction",

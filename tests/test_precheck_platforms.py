@@ -82,3 +82,29 @@ def test_below_threshold_passes(cfg, monkeypatch):
     _patch(monkeypatch, bili_hit={**HIT, "sim": 0.5})
     assert precheck.check_collision(cfg, {"title": "t", "orig_title": "o"},
                                     targets={"bilibili"}, threshold=0.72) is None
+
+
+def test_youtube_search_uses_downloader_proxy_policy(monkeypatch):
+    """撞稿预检里的 ytsearch 也必须遵守统一直连/显式代理语义,
+    否则 macOS 系统代理会让预检先于下载卡死。"""
+    import yt_dlp
+    cap = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            cap.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            return {"entries": []}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    precheck._search_youtube({"settings": {}}, ["x"], 1, 0, set())
+    assert cap.get("proxy") == ""

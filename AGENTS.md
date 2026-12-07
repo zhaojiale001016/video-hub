@@ -26,6 +26,7 @@
 - **封面策略按线**: `downloader.cover_policy(cfg, line)` 读 `settings.cover_line_policy`(auto/plain/manual); `build_covers(as_is=True)` = 用户自带封面原样用。manual 线 publish 不自愈抽帧, 无封面直接 PublishError
 - **封面守卫**: sau 四平台(快手/视频号/抖音/小红书) `set_thumbnail` 走 `vendor/sau/utils/cover_guard.py`——重试后打 `[SAU_COVER] ok|failed|partial` 标记, `multipub.cover_result` 解析进 `extra_pub.<pid>.cover`; `cover_strict`(默认开)时失败在发布前中止该腿。新接平台的上传器要么接守卫, 要么 cover 记账为未知(缺键)
 - **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`
+- **代理语义**: yt-dlp 不显式传 `proxy` 时会隐式拾取 macOS 系统代理; `_base_opts` 恒传 `settings.proxy`/`https_proxy`, 两者都空时传 `""` 强制直连——坏系统代理会把轮询/下载拖成 `SSL: UNEXPECTED_EOF_WHILE_READING`
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
 - **SponsorBlock 净片**: `settings.sponsorblock`(off/remove/mark)+`sponsorblock_cats` 注入下载 opts, 仅 YouTube 有效; remove 会重编码

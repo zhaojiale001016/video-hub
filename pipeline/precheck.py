@@ -130,11 +130,12 @@ def _search_youtube(cfg: dict, queries: list, topk: int,
                     own_mid: int, own_bvids: set, exclude_ids: set = frozenset()) -> dict | None:
     """YouTube 搜索后端: yt-dlp ytsearch 公开搜索, 免登录。"""
     from yt_dlp import YoutubeDL
+    from .downloader import _base_opts
     best = None
     for q in queries:
         try:
-            with YoutubeDL({"quiet": True, "no_warnings": True,
-                            "extract_flat": True, "noplaylist": True}) as y:
+            with YoutubeDL(_base_opts(cfg) | {"extract_flat": True,
+                                              "ignoreerrors": False}) as y:
                 data = y.extract_info(f"ytsearch{topk}:{q}", download=False) or {}
         except Exception as e:
             log.warning("precheck youtube query failed: %s", e)
