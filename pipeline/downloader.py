@@ -16,6 +16,7 @@ from yt_dlp.utils import DownloadError, YoutubeDLError
 from . import audience
 from . import config as C
 from . import errfmt
+from . import jobctl
 from .db import DB
 
 log = logging.getLogger("downloader")
@@ -162,6 +163,7 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
 def poll_all(cfg: dict, db: DB) -> list[dict]:
     out = []
     for src in C.enabled_sources(cfg):
+        jobctl.checkpoint()
         out.append(poll_source(src, cfg, db))
     return out
 
@@ -747,6 +749,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         is_yt = item.get("platform") == "youtube"
         yt_attempt = False       # 只有真正打进 YouTube 下载器的结果才能证实/证伪风控状态
         try:
+            jobctl.begin_item(item["id"], idx, len(items))
             if progress:
                 progress(f"[{idx}/{len(items)}] 下载 #{item['id']} {item['orig_title'][:40]}")
             # 撞稿预检前移: 下载前先按目标平台搜相似稿, 高相似直接跳过省下载+转写+烧录
@@ -823,6 +826,10 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                 bot_streak = 0
             if item.get("retries"):
                 db.update(item["id"], retries=0)
+        except jobctl.ItemSkipped:
+            # 用户在任务面板跳过了这一条: 状态原样留队(不算失败), 接着跑下一条
+            msg = f"#{item['id']} 已手动跳过本轮(留在队列)"
+            results.append({"id": item["id"], "ok": False, "skipped": True, "error": "手动跳过本轮"})
         except Exception as e:
             reason = errfmt.summarize(e, 300)
             tries = int(item.get("retries") or 0) + 1

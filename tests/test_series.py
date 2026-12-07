@@ -869,3 +869,118 @@ def test_settings_provider_delete_persists(app_client, monkeypatch, tmp_path):
     assert client.put("/api/settings", json={"finder": {"providers": {"t1": None}}}).status_code == 200
     over = json.loads((tmp_path / "ov.json").read_text())
     assert "t1" not in over["finder"]["providers"], "删除必须持久化到 overrides"
+
+
+# ---------- 片库易用性: 猜片名 / 从文件夹直接建 / 目录浏览 / 带资料新建 ----------
+
+@pytest.mark.parametrize("name,want", [
+    ("Black.Mirror.S03.1080p.WEB-DL.x264", "Black Mirror"),
+    ("Black.Mirror.S03E01.1080p.mkv", "Black Mirror"),
+    ("[字幕组] 进击的巨人 第四季 [01-12]", "进击的巨人"),
+    ("The.Bear.2022.S01.2160p", "The Bear"),
+    ("Oppenheimer.2023.BluRay.1080p.mkv", "Oppenheimer"),
+    ("2001.A.Space.Odyssey.1968.1080p.mkv", "2001 A Space Odyssey"),
+    ("某剧 第2季", "某剧"),
+    ("[进击的巨人][01][1080p].mp4", "进击的巨人"),
+    ("我的旅行视频", "我的旅行视频"),
+])
+def test_guess_title(name, want):
+    assert series.guess_title(name) == want
+
+
+def test_guess_kind(tmp_path):
+    d = tmp_path / "Show.S01"; d.mkdir()
+    (d / "Show.S01E01.mkv").write_bytes(b"1"); (d / "Show.S01E02.mkv").write_bytes(b"2")
+    assert series.guess_kind(d) == "tv"
+    m = tmp_path / "Movie.2023"; m.mkdir(); (m / "Movie.2023.1080p.mkv").write_bytes(b"3")
+    assert series.guess_kind(m) == "movie" and series.guess_kind(m / "Movie.2023.1080p.mkv") == "movie"
+    assert series.guess_kind(d / "Show.S01E01.mkv") == "tv"
+    assert set(series.KINDS) >= {"tv", "movie", "anime", "show", "doc", "other"}
+
+
+def test_api_series_from_path_creates_and_reuses(app_client, tmp_path, monkeypatch):
+    c, db, webapp = app_client
+    monkeypatch.setattr(webapp, "_series_process", lambda sid, ids: "job1")
+    monkeypatch.setattr(webapp, "_series_auto_meta", lambda sid: None)
+    monkeypatch.setattr(webapp.downloader, "build_covers", lambda *a, **k: {})
+    monkeypatch.setitem(webapp.cfg, "settings", {**(webapp.cfg.get("settings") or {}), "download_dir": str(tmp_path / "dl")})
+    d = tmp_path / "Black.Mirror.S03.1080p.WEB-DL"; d.mkdir()
+    (d / "Black.Mirror.S03E01.mkv").write_bytes(b"a" * 4096)
+    (d / "Black.Mirror.S03E02.mkv").write_bytes(b"b" * 4096)
+    r = c.post("/api/series/from-path", json={"path": str(d)})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["created"] and j["title"] == "Black Mirror" and j["imported"] == 2 and j["job_id"] == "job1"
+    s = db.get_series(j["id"])
+    assert s["kind"] == "tv" and [e["episode"] for e in db.series_items(j["id"])] == [1, 2]
+    # 同名的剧已存在 → 收进同一部, 不再新建
+    d2 = tmp_path / "Black Mirror S04"; d2.mkdir(); (d2 / "Black.Mirror.S04E01.mkv").write_bytes(b"c" * 4096)
+    j2 = c.post("/api/series/from-path", json={"path": str(d2)}).json()
+    assert j2["id"] == j["id"] and not j2["created"] and len(db.series_items(j["id"])) == 3
+    # 单个没有集号的文件 → 电影; 可显式给片名
+    f = tmp_path / "Oppenheimer.2023.1080p.mkv"; f.write_bytes(b"d" * 4096)
+    j3 = c.post("/api/series/from-path", json={"path": str(f), "title": "奥本海默"}).json()
+    assert db.get_series(j3["id"])["kind"] == "movie" and j3["title"] == "奥本海默"
+    assert c.post("/api/series/from-path", json={"path": str(tmp_path / "nope")}).status_code == 400
+    empty = tmp_path / "empty"; empty.mkdir()
+    r = c.post("/api/series/from-path", json={"path": str(empty)})
+    assert r.status_code == 400 and not any(x["title"] == "empty" for x in db.list_series())     # 空目录不留空壳剧
+
+
+def test_api_fs_browse(app_client, tmp_path):
+    c, db, webapp = app_client
+    (tmp_path / "Show.S01").mkdir(); (tmp_path / "Show.S01" / "e1.mkv").write_bytes(b"1")
+    (tmp_path / ".hidden").mkdir(); (tmp_path / "a.mp4").write_bytes(b"12345"); (tmp_path / "note.txt").write_text("x")
+    j = c.get("/api/fs/browse", params={"path": str(tmp_path)}).json()
+    assert j["path"] == str(tmp_path.resolve()) and j["parent"] == str(tmp_path.resolve().parent)
+    assert [d["name"] for d in j["dirs"]] == ["Show.S01"] and j["dirs"][0]["videos"] == 1
+    assert [f["name"] for f in j["files"]] == ["a.mp4"] and j["files"][0]["size"] == 5
+    assert c.get("/api/fs/browse").json()["path"]                 # 缺省从用户主目录开始
+    assert c.get("/api/fs/browse", params={"path": str(tmp_path / "nope")}).status_code == 400
+
+
+def test_api_series_create_with_candidate_and_list_counts(app_client, monkeypatch):
+    c, db, webapp = app_client
+    seen = {}
+    from pipeline import showmeta
+    monkeypatch.setattr(showmeta, "apply", lambda cfg, d, sid, cand: seen.update(sid=sid, cand=cand) or {"ok": True})
+    monkeypatch.setattr(showmeta, "search", lambda cfg, q: {"results": [{"source": "douban", "id": "1", "title": q, "kind": "movie"}], "errors": {}})
+    assert c.post("/api/showmeta/search", json={"q": "奥本海默"}).json()["results"][0]["kind"] == "movie"
+    assert c.post("/api/showmeta/search", json={"q": " "}).status_code == 400
+    sid = c.post("/api/series", json={"title": "奥本海默", "candidate": {"source": "douban", "id": "1", "kind": "movie"}}).json()["id"]
+    assert seen["sid"] == sid and db.get_series(sid)["kind"] == "movie"       # 分类跟着资料走, 不用人选
+    assert c.post("/api/series", json={"title": "动画", "kind": "anime", "auto_meta": False}).status_code == 200
+    for n, st in enumerate(["new", "downloaded", "failed", "ready"]):
+        i = db.insert_item({"platform": "local", "source_id": f"x{n}", "line": "series"})
+        db.update(i, series_id=sid, episode=n + 1, status=st)
+    row = next(s for s in c.get("/api/series").json()["series"] if s["id"] == sid)
+    assert (row["episodes"], row["processing"], row["failed"], row["ready"]) == (4, 2, 1, 1)
+
+
+def test_api_showmeta_poster_proxy_whitelist(app_client, monkeypatch):
+    c, db, webapp = app_client
+    from pipeline import showmeta
+
+    class R:
+        headers = {"content-type": "image/jpeg"}; content = b"\xff\xd8\xffjpg"
+    seen = []
+    monkeypatch.setattr(showmeta, "_get", lambda cfg, url, **k: seen.append((url, k.get("headers"))) or R())
+    r = c.get("/api/showmeta/poster", params={"url": "https://img9.doubanio.com/view/p1.jpg"})
+    assert r.status_code == 200 and r.content == b"\xff\xd8\xffjpg" and r.headers["content-type"] == "image/jpeg"
+    assert seen[0][1]["Referer"].startswith("https://movie.douban.com")
+    for bad in ("https://evil.example/x.jpg", "http://img9.doubanio.com/x.jpg", "file:///etc/passwd"):
+        assert c.get("/api/showmeta/poster", params={"url": bad}).status_code == 404     # 不是任意 URL 代理
+    assert len(seen) == 1
+
+
+def test_api_series_caps_lists_search_sources(app_client, monkeypatch):
+    """剧集页据此决定显示「搜索」还是「先接一个源」; 页面内联接入走 PUT finder.providers 的合并语义。"""
+    c, db, webapp = app_client
+    monkeypatch.setitem(webapp.cfg, "finder", {"providers": {}})
+    assert c.get("/api/series/caps").json()["sources"] == []
+    r = c.put("/api/settings", json={"finder": {"providers": {"yt": {"kind": "ytdlp", "enabled": True, "prefix": "ytsearch"}}}})
+    assert r.status_code == 200, r.text
+    r = c.put("/api/settings", json={"finder": {"providers": {"jk": {"kind": "torznab", "enabled": True, "url": "http://127.0.0.1:9117/api", "api_key": "k"}}}})
+    assert r.status_code == 200, r.text
+    assert c.get("/api/series/caps").json()["sources"] == [{"name": "yt", "kind": "ytdlp"}, {"name": "jk", "kind": "torznab"}]   # 再接一个不冲掉已有的
+    assert c.put("/api/settings", json={"finder": {"providers": {"bad": {"kind": "torznab", "url": "nope"}}}}).status_code == 400

@@ -115,7 +115,9 @@ def refresh_all_assets(db, cfg: dict, limit: int = 5000) -> dict:
     缺文件的旧记录也会写入 exists=false/空 QA, 避免每次启动重复扫描。"""
     rows = db.items_with_file_paths(limit=limit)
     out = {"scanned": len(rows), "refreshed": 0, "missing": 0, "errors": 0}
+    from . import jobctl
     for it in rows:
+        jobctl.checkpoint()
         if not Path(it.get("file_path") or "").exists():
             out["missing"] += 1
         r = refresh_item_asset(db, cfg, it["id"])

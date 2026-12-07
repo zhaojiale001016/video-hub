@@ -8,9 +8,9 @@
 | 路径 | 作用 |
 |---|---|
 | `cli.py` | 全部手动入口(poll/download/publish/login/serve/doctor) |
-| `pipeline/` | 22 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) series(私人片库: 剧/季/集+仅自己可见) finder(片库搜索中台+aria2/yt-dlp 下载后端+追更) showmeta(片库资料匹配: 豆瓣/TVmaze/TMDB) |
+| `pipeline/` | 23 个模块: config db downloader precheck subtitle metagen llm missions uploader multipub progress errfmt notify dubbing douyin_src + assets(媒体探测/QA/FTS重建) clips(AI剪辑证据包/validator/ffmpeg渲染/转发布) rss_src(RSS/Atom源) ingest(单链接采集) pmeta(分平台文案读取清洗) series(私人片库: 剧/季/集+仅自己可见) finder(片库搜索中台+aria2/yt-dlp 下载后端+追更) showmeta(片库资料匹配: 豆瓣/TVmaze/TMDB) jobctl(任务终止/跳过当前条目/子进程登记) |
 | `web/app.py` | FastAPI 控制台后端, 全部 API + 后台任务 + 调度器 + 启动调和 |
-| `web/static/` | 控制台前端(index.html 外壳 + app.js 逻辑 + style.css 手写设计系统; 原生 JS, 无框架无构建; hash 路由十视图: dashboard/queue/library/studio/insights/shows/sources/platforms/jobs/settings) |
+| `web/static/` | 控制台前端(index.html 外壳+弹层 / app.js 核心: 工具·路由·外壳·轮询 / view-*.js 各视图 / style.css 设计系统; 原生 JS, 无框架无构建; hash 路由十视图: dashboard/jobs/queue/library/studio/shows/insights/sources/platforms/settings) |
 | `mcp_server.py` | MCP stdio server(零协议依赖, 薄封装 HTTP API) |
 | `plugins/dsh-video-hub/` | DeepSeek Harness 原生插件包(29 个 hub_* 工具进 dsh 工具系统) |
 | `vendor/sau/` | social-auto-upload vendored 副本(见 PATCHES.md 本地补丁清单) |
@@ -40,7 +40,9 @@
 - **观众语言成本**: `pipeline/audience.py` 统一评估低语言成本/视觉驱动适配。源级 `language_cost`(low/medium/high) 是人工强先验; 标题/简介/分类/tags 里的集锦、过程、现场、风光、动作词加分, 解说、访谈、纪录片、分析词降分。`settings.commentary_filter_lines` 缺省等同 `["*"]`(显式空列表才关闭), 命中的线在轮询入库前按标题硬过滤解说向内容, `commentary_keywords` 可覆盖词表。剪辑侧 `is_visual_first` 会切到动作/场景密度优先, 不把长篇外语旁白当看点。
 - **清晰度下限**: 源级 `min_height` 是 yt-dlp 格式硬下限, 与 `max_height` 组成清晰度窗口; 不达标宁可跳过也不悄悄降级到低清; yt-dlp 前置格式窗口 + 下载后 ffprobe 双保险(覆盖抖音专用链), `QualityFloorError` 记 skipped 不进 failed。UI 加源可配 `language_cost/min_height`。
 
-- **私人片库(series)**: sqlite v8 增 `series` 表 + `items.series_id/season/episode/visibility`(v9 加 `series.tid` 剧集级 B站分区)。分集是 `platform=local` 的普通条目(走原处理链), 经 `series.add_file` 入库(不剪片头——保字幕时间轴; 同名外挂字幕自动带上)。判片库一律用 `series.is_series(item)`(=有 `series_id`), 语义差异: 标题固定「剧名 SxxEyy」走 `series.meta` 不经 LLM; 免同名自查(整季标题天生相似); 不占/不受 `daily_upload_limit`; 不进 publish-all(Web 与 CLI 都过滤); 封面策略缺省 plain(不花 LLM 压钩子字); 「重生成」对分集=按模板复位; 改剧名/集号时只重算仍是模板标题的未发布分集(手改过的不动); 私密稿的 `required_platforms` 只含有私密能力的平台; `series_keep_files`(默认开)时发布后不删文件——删文件判定统一走 `uploader._should_delete`
+- **共享连接必须串行化**: `db.DB.conn` 是 `_Conn` 包装——所有语句持锁执行, 查询在锁内取尽(`_Rows`)。多线程共用一条 sqlite 连接时相同 SQL 命中语句缓存会互相重置游标(读到 None/空集, 曾致 `/api/stats` 三成 500); 不要绕过包装直接拿原始连接, 也不要只锁写不锁读
+- **任务可终止(jobctl)**: 任务跑在线程里杀不掉, 靠检查点协作停止——`progress.set_stage`/`_job_log`/批处理循环 `jobctl.begin_item`/子进程 `wait` 返回处都是检查点; `jobctl.install()` 把登记版 Popen 装进 subprocess, 任务线程起的子进程终止时连带杀掉。`JobCancelled/ItemSkipped` 继承 **BaseException**: 必须穿透管线里的 `except Exception`(终止不是失败, 条目状态原样留队)——新写批处理循环要显式 `except jobctl.ItemSkipped` 后 continue, 别用裸 `except BaseException` 吞掉。**投递腿在 shield 区内**(`multipub.publish_all` 每条腿 / B站腿从开传到落账): 安全终止等这条腿出结果并记账后才停, 只有 `force` 才打断(可能留半截稿件)——新增投递路径必须把「开传→结果落账」整段罩进 shield, 否则「已发出没记账」→ 重试重复发稿。端点: `POST /api/jobs/{id}/cancel {force?}` / `POST /api/jobs/{id}/skip-item` / `GET /api/jobs/{id}`(全量日志+涉及条目, 结束的任务落盘 `data/job_details/`) / `POST /api/items/run {action: download|publish, ids}`(对点名条目起任务)
+- **私人片库(series)**: sqlite v8 增 `series` 表 + `items.series_id/season/episode/visibility`(v9 加 `series.tid` 剧集级 B站分区)。分集是 `platform=local` 的普通条目(走原处理链), 经 `series.add_file` 入库(不剪片头——保字幕时间轴; 同名外挂字幕自动带上)。判片库一律用 `series.is_series(item)`(=有 `series_id`), 语义差异: 标题固定「剧名 SxxEyy」走 `series.meta` 不经 LLM; 免同名自查(整季标题天生相似); 不占/不受 `daily_upload_limit`; 不进 publish-all(Web 与 CLI 都过滤); 封面策略缺省 plain(不花 LLM 压钩子字); 「重生成」对分集=按模板复位; 改剧名/集号时只重算仍是模板标题的未发布分集(手改过的不动); 私密稿的 `required_platforms` 只含有私密能力的平台; `series_keep_files`(默认开)时发布后不删文件——删文件判定统一走 `uploader._should_delete`。`series.KINDS`(tv/movie/anime/show/doc/other)只是分类标签, 唯一行为差异是 movie 标题不带集号; 分类由资料候选或文件自动判断(`guess_kind`), 不要求用户先选。入口三条: 资料候选直接建(`POST /api/series {candidate}`) / 丢文件夹一步建(`POST /api/series/from-path`, 片名走 `series.guess_title`, 同名并入) / 手动建; `GET /api/fs/browse` 只读列目录供点选; 候选海报预览走 `/api/showmeta/poster` 代理(只代 `_IMG_HOSTS` 白名单, 豆瓣图床按 TLS 指纹拦 Python 客户端时回退系统 curl)
 - **仅自己可见**: `multipub.is_private(item)`(片库分集恒真, 其余看 `visibility=="private"`)。能力登记在 `multipub.PRIVATE_OK`(当前仅 youtube `--visibility private`) + B站 `uploader._bili_private_args`(探测 biliup 是否有 `--is-only-self`)。**不支持的平台/二进制必须拒投该腿, 绝不能降级成公开发出**——不要走 `--extra-fields is_only_self`(社区有不生效报告)。给新平台加私密: 先在 vendor/sau 上传器实现并实测, 再登记 `PRIVATE_OK`; `/api/series/caps` 是前端禁选依据。B站私密投稿后必经 `_bili_verify_private`(`biliup show` 回读 `is_only_self`)记进 `extra_pub.bilibili.private`, false 时写 fail_reason 醒目告警; 私密稿对公共 view API 恒 -404, `verify_published` 必须跳过它们(否则误判下架)。实测基线: biliup-cli 1.3.5 + `--submit app` 私密生效(0.2.4 无此参数, 备份在 `data/biliup-0.2.4.bak`)
 - **烧录前校对**: `items.sub_hold`(v10) 0 不停 / 1 字幕出来后 `ensure_zh_subtitle` 返回 `_held` 不烧、`process_new_items` 留在 downloaded 并写 fail_reason / 2 已确认。待校对条目不进无 item_ids 的自动批处理; 字幕只能在烧录前改(`PUT /api/items/{id}/subtitle` 校验可解析 srt), 烧录后原片已删不可重烧。片库本地播放的观看进度只存浏览器 localStorage(`vh-pos-<id>`), 后端无状态
 - **影视片源适配**: 「字幕是不是中文」一律用 `subtitle._is_zh`(按行判, 排除假名)——只看有无汉字(`_has_cjk`)会把日语当中文而跳过翻译; 烧录音轨参数走 `subtitle._audio_args`: 单条 aac/mp3 原样 copy, DTS/无损/多音轨只留第一条并转 AAC 立体声(否则 mp4 里播不出声), 输出恒 `-pix_fmt yuv420p`(10-bit 片源)。实测基线: 40 分钟 720p + 852 条字幕 转写→翻译→烧录全程约 10 分钟(M 系 mps + kscc)
@@ -96,12 +98,13 @@ curl -s http://127.0.0.1:8600/api/stats        # 服务在跑时
 - 改 `vendor/` 下 vendored 包必须同步登记对应 `PATCHES.md`(sau/douyindl)
 - 涉及新平台: 改 `multipub.SAU_PLATFORMS/PLATFORMS` + 能力矩阵 + 跑 `test_multipub`
 - 配置项进 UI: `SETTINGS_SCHEMA` + SGROUPS(前端) + example.yaml 注释三处同步(前两处由 `tests/test_frontend.py::test_settings_ui_matches_schema` 双向核对)
-- 改前端: 同步 `tests/frontend_smoke.mjs`(node vm + 假 DOM, 断言渲染产物里的类名/文案); 内联事件引用的函数必须是 app.js 顶层函数
+- 改前端: 同步 `tests/frontend_smoke.mjs`(node vm + 假 DOM, 断言渲染产物里的类名/文案); 内联事件引用的函数必须是 app.js / view-*.js 里的顶层函数(`test_frontend.py` 核对); 新增脚本文件要加进 index.html(冒烟会核对清单一致)
+- 测试隔离: `tests/conftest.py` 把 `web.app.DATA_DIR` 指到临时目录——测试里不得往真实 `data/` 写任务历史/详情
 - 发版: CHANGELOG 加条目 + `docs/index.html` 首屏版本号 + `docs/llms.txt` 版本号; dsh 插件改了才动 `plugins/dsh-video-hub/package.json` 版本与 `docs/dsh-index.json`(需提交后的 commit hash)
 
 ## 已知设计约束(非缺陷)
 
 - **sau 上传器异构**: 每平台浏览器自动化特征各异, 风控改版即碎——以"投递结果记账+补投"兜底而非预判全部风控
 - **Docker 场景受限**: 容器内跑不了有头浏览器(扫码登录需宿主机先 login-extra 生成 cookie 再挂载); B站 QR 登录走 API 不受限
-- **前端无框架**: `web/static/` = index.html(外壳+弹层)/app.js(逻辑)/style.css(设计变量+组件); 原生 JS 无构建链。加视图: `VIEWS` 登记 + `route()` 分发表加渲染函数 + `renderNav` 加入口。颜色只用 CSS 变量(明暗主题共用), 不写死色值; 内联事件函数必须是 app.js 顶层函数, `frontend_smoke.mjs` 同步补断言
+- **前端无框架**: `web/static/` = index.html(外壳+弹层) / app.js(核心) / view-*.js(视图: queue 含条目抽屉与新建稿件, jobs, home 含总览与数据, library 含工坊, shows, config 含订阅源/平台/设置) / style.css(设计变量+组件)。原生 JS 无构建链, 各文件是共享全局作用域的普通脚本。加视图: 在某个 view-*.js 里 `VIEWS.<id> = {title, icon, sub, render(arg), refresh?(soft), onStats?, onJobs?(finished), badge?, itemIds?, rearg?}` + 把 id 加进 app.js 的 `NAV`。条目动作统一走 `itemAct()`, 条目详情统一走 `openItem(id)`(现取 `/api/items/{id}`, 任何视图都能开); 确认/输入一律用 `ask()` 不用原生 confirm/prompt。颜色只用 CSS 变量(明暗主题共用), 不写死色值; `frontend_smoke.mjs` 同步补断言
 - **官网** `docs/`(GitHub Pages 根): index.html 单文件自包含无外链资源; 控制台示意是 CSS 模型+示例数据, 不放含真实账号/稿件的截图

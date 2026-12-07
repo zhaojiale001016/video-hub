@@ -10,7 +10,7 @@ jobs:
           python-version: "3.11"
       - run: python -m compileall -q pipeline web cli.py mcp_server.py vendor/douyindl vendor/sau/utils/cover_guard.py
       - name: JS syntax
-        run: node --check web/static/app.js
+        run: for f in web/static/*.js; do node --check "$f" || exit 1; done
       - name: DSH plugin syntax
         run: cp plugins/dsh-video-hub/index.js /tmp/dsh-plugin.mjs && node --check /tmp/dsh-plugin.mjs
   test:

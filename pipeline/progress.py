@@ -11,7 +11,10 @@ _ITEMS: dict[int, dict] = {}
 
 
 def set_stage(item_id: int, stage: str, pct: float | None = None, detail: str = ""):
-    """pct: 0~1 或 None(不确定进度只显示阶段)。"""
+    """pct: 0~1 或 None(不确定进度只显示阶段)。
+    同时是任务检查点: 所属任务被终止/跳过时在这里抛出(见 jobctl)。"""
+    from . import jobctl
+    jobctl.checkpoint(item_id)
     with _LOCK:
         _ITEMS[item_id] = {"stage": stage, "pct": pct,
                            "detail": detail, "ts": time.time()}

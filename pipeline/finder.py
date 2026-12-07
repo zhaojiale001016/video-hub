@@ -251,10 +251,19 @@ def _aria2(cfg: dict, method: str, *params, _retry: bool = True):
 
 
 def _aria2_download(cfg: dict, url: str, dest: Path, progress=None) -> list[Path]:
+    from . import jobctl
     gid = _aria2(cfg, "addUri", [url], {"dir": str(dest), "seed-time": "0"})
     deadline = time.time() + float(fcfg(cfg).get("fetch_timeout_h") or 24) * 3600
     last = 0.0
     while True:
+        try:
+            jobctl.checkpoint()
+        except (jobctl.JobCancelled, jobctl.ItemSkipped):
+            try:                                # 任务被终止/跳过: aria2 那头也得停, 否则后台接着下
+                _aria2(cfg, "remove", gid)
+            except Exception:
+                pass
+            raise
         st = _aria2(cfg, "tellStatus", gid, ["status", "totalLength", "completedLength",
                                               "downloadSpeed", "errorMessage", "followedBy"])
         if st["status"] == "complete" and st.get("followedBy"):

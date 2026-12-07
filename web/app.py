@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pipeline import config as C
-from pipeline import downloader, uploader, metagen, multipub, progress, ingest, clips
+from pipeline import downloader, uploader, metagen, multipub, progress, ingest, clips, jobctl
 from pipeline.db import DB
+
+jobctl.install()        # 任务线程里起的子进程自动登记, 终止任务时能连带杀掉
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("web")
@@ -122,11 +124,16 @@ class JobBusy(Exception):
         self.name = name
 
 
+JOB_CTL: dict[str, jobctl.Ctl] = {}       # 在跑任务的控制柄(终止/跳过), 结束即摘
+_LOG_CAP = 3000                            # 单任务日志行数上限, 超了丢最旧的
+
+
 def run_job(name: str, fn, *args, **kwargs) -> str:
     """同名任务在跑时复用其 job_id(双击幂等); 同族不同名抛 JobBusy。
     check+insert 同锁原子, 快速双击不会产生双任务。"""
     fam = name.split(":")[0].split("-")[0]
     jid = uuid.uuid4().hex[:8]
+    ctl = jobctl.Ctl(jid, name)
     with JOBS_LOCK:
         for k, j in JOBS.items():
             if j["status"] != "running":
@@ -135,29 +142,99 @@ def run_job(name: str, fn, *args, **kwargs) -> str:
                 return k
             if j["name"].split(":")[0].split("-")[0] == fam:
                 raise JobBusy(j["name"])
-        JOBS[jid] = {"name": name, "status": "running", "log": [], "ts": time.time()}
+        JOBS[jid] = job = {"id": jid, "name": name, "status": "running", "log": [], "log_t": [],
+                           "ts": time.time()}
+        JOB_CTL[jid] = ctl
         _save_running()
     _prune_jobs()
 
+    def finish(status: str, result, brief: str, **extra):
+        with JOBS_LOCK:
+            job.update(status=status, result=result, ended=time.time(), items=list(ctl.items), **extra)
+            job.pop("stopping", None)
+            JOB_CTL.pop(jid, None)
+            _save_running()
+            snap = dict(job, log=list(job["log"]), log_t=list(job["log_t"]))
+        _job_archive(snap)
+        _jobs_log(name, status, brief, jid=jid, dur=int(snap["ended"] - snap["ts"]))
+
     def worker():
+        jobctl.bind(ctl)
         try:
             result = fn(*args, **kwargs)
-            with JOBS_LOCK:
-                JOBS[jid].update(status="done", result=json.loads(
-                    json.dumps(result, ensure_ascii=False, default=str)))
-                _save_running()
+            finish("done", json.loads(json.dumps(result, ensure_ascii=False, default=str)),
+                   _job_brief(result))
             _notify(f"{name} 完成", _job_brief(result))
-            _jobs_log(name, "done", _job_brief(result))
+        except (jobctl.JobCancelled, jobctl.ItemSkipped):
+            # 终止不是失败: 条目状态原样留队, 只清掉本任务留下的进度登记
+            for iid in ctl.items:
+                progress.clear(iid)
+            how = "已强制终止" if ctl.force else "已终止"
+            finish("cancelled", how, how)
         except Exception as e:
             log.exception("job %s failed", name)
-            with JOBS_LOCK:
-                JOBS[jid].update(status="error", result=str(e)[:500])
-                _save_running()
+            import traceback
+            finish("error", str(e)[:500], str(e)[:120], trace=traceback.format_exc()[-4000:])
             _notify(f"{name} 失败", str(e)[:80])
-            _jobs_log(name, "error", str(e)[:120])
+        finally:
+            jobctl.bind(None)
 
     threading.Thread(target=worker, daemon=True).start()
     return jid
+
+
+def _job_archive(job: dict):
+    """结束的任务把完整日志/结果落盘(data/job_details/<id>.json), 重启后详情仍可查; 留最近 300 份。"""
+    try:
+        d = DATA_DIR / "job_details"
+        d.mkdir(exist_ok=True)
+        (d / f"{job['id']}.json").write_text(json.dumps(job, ensure_ascii=False, default=str),
+                                             encoding="utf-8")
+        files = sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        for old in files[:-300]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _job_view(job: dict, detail: bool = False) -> dict:
+    """任务 → API 形状: 补「能做什么」(终止/跳过当前条目)与当前条目; detail 时把涉及条目展开成卡片信息。"""
+    ctl = JOB_CTL.get(job.get("id") or "")
+    out = dict(job)
+    running = job["status"] == "running" and ctl is not None
+    out["can_cancel"] = running
+    out["can_skip"] = bool(running and ctl.item and (ctl.item.get("total") or 0) > 1 and not ctl.cancel)
+    if running:
+        out["item"] = ctl.item
+        out["stopping"] = "force" if ctl.force else "cancel" if ctl.cancel else "skip" if ctl.skip else ""
+        out["shielded"] = ctl.shield > 0
+        ids = list(ctl.items)
+    else:
+        ids = list(job.get("items") or [])
+    if not detail:
+        out["log"] = job["log"][-40:]
+        out["log_t"] = (job.get("log_t") or [])[-40:]
+        out["log_total"] = len(job["log"])
+        out["items"] = ids[-50:]
+        out.pop("trace", None)
+        return out
+    out["log"], out["log_t"] = list(job["log"]), list(job.get("log_t") or [])
+    m = re.search(r":(\d+)$", job["name"])
+    if m and int(m.group(1)) not in ids:
+        ids.append(int(m.group(1)))
+    prog = progress.snapshot()
+    items = []
+    for i in ids[-200:]:
+        it = db.get(i)
+        if not it:
+            continue
+        it = _decorate(it)
+        items.append({"id": i, "title": it.get("title") or it.get("orig_title") or "", "status": it["status"],
+                      "line": it.get("line") or "", "cover_url": it.get("cover_path_url") or "",
+                      "fail_reason": it.get("fail_reason") or "", "series_id": it.get("series_id") or 0,
+                      "progress": prog.get(i)})
+    out["items"] = items
+    return out
 
 
 def _save_running():
@@ -221,7 +298,7 @@ def _notify(title: str, msg: str):
         pass
 
 
-def _jobs_log(name: str, status: str, brief: str):
+def _jobs_log(name: str, status: str, brief: str, jid: str = "", dur: int | None = None):
     """任务结果落盘，重启后 cli.py jobs 仍能看到历史。"""
     try:
         p = DATA_DIR / "jobs.log"
@@ -229,17 +306,22 @@ def _jobs_log(name: str, status: str, brief: str):
             p.write_text("\n".join(p.read_text(
                 encoding="utf-8").splitlines()[-500:]) + "\n", encoding="utf-8")
         with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"t": int(time.time()), "job": name,
-                                "status": status, "brief": brief},
-                               ensure_ascii=False) + "\n")
+            row = {"t": int(time.time()), "job": name, "status": status, "brief": brief}
+            if jid:
+                row["id"] = jid
+            if dur is not None:
+                row["dur"] = dur
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
 
 def _job_brief(result) -> str:
     if isinstance(result, list):
-        ok = sum(1 for r in result if r.get("ok") or r.get("bvid"))
+        ok = sum(1 for r in result if isinstance(r, dict) and (r.get("ok") or r.get("bvid")))
         return f"共{len(result)}条, 成功{ok}"
+    if isinstance(result, dict):
+        return " · ".join(f"{k} {v}" for k, v in result.items() if isinstance(v, (int, float, str)))[:80]
     return str(result)[:80]
 
 
@@ -252,12 +334,12 @@ def index():
     # (页面是新的、脚本是旧的)。这里给资源 URL 拼文件 mtime 版本号, 文件一改 URL 就变。
     static = ROOT / "web" / "static"
     html = (static / "index.html").read_text(encoding="utf-8")
-    for name in ("app.js", "style.css"):
+    def ver(m):
         try:
-            ver = int((static / name).stat().st_mtime)
+            return f'"/static/{m.group(1)}?v={int((static / m.group(1)).stat().st_mtime)}"'
         except OSError:
-            continue
-        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={ver}"')
+            return m.group(0)
+    html = re.sub(r'"/static/([\w./-]+\.(?:js|css))"', ver, html)
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
@@ -754,6 +836,46 @@ def bulk(body: dict = Body(...)):
             "ids": done[:200]}
 
 
+@app.post("/api/items/run")
+def items_run(body: dict = Body(...)):
+    """对点名的条目起一个任务。action: download(下载+加工, 不占每日额度) | publish(逐条投递)。
+    状态不符的条目略过; 与同族任务互斥(409)。任务可在任务中心终止/跳过当前条目。"""
+    action, ids = body.get("action"), body.get("ids")
+    if action not in ("download", "publish"):
+        raise HTTPException(400, f"未知 action: {action!r}")
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or not ids:
+        raise HTTPException(400, "ids 须为非空整数数组")
+    want = ("new", "downloaded") if action == "download" else ("ready",)
+    rows = [it for i in ids[:500] if (it := db.get(i)) and it["status"] in want and not _item_busy(i)]
+    if not rows:
+        raise HTTPException(400, "所选条目里没有" + ("可下载加工的(需待下载/处理中)" if action == "download" else "可发布的(需待发布)"))
+    run = [it["id"] for it in rows]
+    name = f"{action}:batch"
+    if action == "download":
+        def job():
+            return downloader.process_new_items(cfg, db, item_ids=run, ignore_cap=True,
+                                                progress=lambda m: _job_log(name, m))
+    else:
+        def job():
+            out = []
+            for n, i in enumerate(run, 1):
+                try:
+                    jobctl.begin_item(i, n, len(run))
+                    _job_log(name, f"[{n}/{len(run)}] 发布 #{i}")
+                    try:
+                        out.append({"id": i, "bvid": uploader.publish(i, cfg, db)})
+                        _job_log(name, f"#{i} 成功")
+                    except Exception as e:
+                        _job_log(name, f"#{i} 失败: {str(e)[:120]}")
+                        out.append({"id": i, "error": str(e)[:200]})
+                except jobctl.ItemSkipped:
+                    progress.clear(i)
+                    _job_log_id(jobctl.current().job_id, f"#{i} 已手动跳过本轮")
+                    out.append({"id": i, "skipped": True, "error": "手动跳过本轮"})
+            return out
+    return {"job_id": _run_or_409(name, job), "count": len(run), "skipped": len(ids) - len(run)}
+
+
 @app.post("/api/items/{item_id}/cover")
 async def set_cover(item_id: int, request: Request, mode: str = "llm",
                     main: str = "", sub: str = ""):
@@ -958,6 +1080,10 @@ def _job_log(job_name: str, msg: str):
                     and j["name"] == job_name), None)
         if cur is not None:
             cur["log"].append(msg)
+            cur.setdefault("log_t", []).append(int(time.time()))
+            if len(cur["log"]) > _LOG_CAP:
+                del cur["log"][:-_LOG_CAP], cur["log_t"][:-_LOG_CAP]
+    jobctl.checkpoint()         # 写日志处也是检查点: 轮询等待型任务(aria2 下载)靠它响应终止
 
 
 @app.post("/api/download")
@@ -1174,6 +1300,9 @@ def series_list():
         cover = next((d["cover_path_url"] for e in eps
                       if (d := _decorate(dict(e)))["cover_path_url"]), "")
         out.append({**_series_view(s), "ready": s["ready"] or 0, "published": s["published"] or 0,
+                    "processing": sum(e["status"] in ("new", "downloaded") for e in eps),
+                    "failed": sum(e["status"] == "failed" for e in eps),
+                    "held": sum(e.get("sub_hold") == 1 and e["status"] == "downloaded" for e in eps),
                     "cover_url": cover})
     return {"series": out}
 
@@ -1195,24 +1324,139 @@ def series_caps():
     # 熟肉链路体检: 这三项任一不满足, 生肉就不会变熟肉——页面上要提前说清楚
     env = {"subtitles": bool(sc.get("enabled")), "burn": sc.get("burn", True) is not False,
            "llm": _llm.is_enabled(_llm.for_task(cfg, "translate"))}
-    return {"platforms": out, "env": env}
+    from pipeline import finder as _finder
+    # 已接入的搜索源: 剧集页据此决定显示「搜索」还是「先接一个源」
+    srcs = [{"name": n, "kind": p["kind"]} for n, p in _finder.providers(cfg).items()]
+    return {"platforms": out, "env": env, "sources": srcs}
 
 
 @app.post("/api/series")
 def series_create(body: dict = Body(...)):
+    """新建一部。candidate=资料库候选(来自 /api/showmeta/search)时直接套用海报/简介/年份,
+    分类跟着资料走(电影/剧集), 不必人工选; 否则按片名静默自动匹配。"""
+    from pipeline import series as _series
+    cand = body.get("candidate") if isinstance(body.get("candidate"), dict) else None
+    if cand and body.get("kind") is None and cand.get("kind") in _series.KINDS:
+        body = {**body, "kind": cand["kind"]}
     f = _series_fields(body)
     if not f.get("title"):
         raise HTTPException(400, "title 必填")
     sid = db.insert_series(f.pop("title"), **f)
-    if body.get("auto_meta", True):         # 片名对得上就静默配上海报/简介, 对不上不动
-        def _auto():
-            try:
-                from pipeline import showmeta
-                showmeta.auto_match(cfg, db, sid)
-            except Exception as e:
-                log.info("series %s auto meta failed: %s", sid, e)
-        threading.Thread(target=_auto, daemon=True).start()
+    if cand and cand.get("source"):
+        try:
+            from pipeline import showmeta
+            showmeta.apply(cfg, db, sid, cand)
+        except Exception as e:                  # 资料套不上不影响建剧, 页面上可再手动匹配
+            log.info("series %s apply candidate failed: %s", sid, e)
+    elif body.get("auto_meta", True):         # 片名对得上就静默配上海报/简介, 对不上不动
+        _series_auto_meta(sid)
     return {"ok": True, "id": sid}
+
+
+def _series_auto_meta(sid: int):
+    def _auto():
+        try:
+            from pipeline import showmeta
+            showmeta.auto_match(cfg, db, sid)
+        except Exception as e:
+            log.info("series %s auto meta failed: %s", sid, e)
+    threading.Thread(target=_auto, daemon=True).start()
+
+
+@app.post("/api/showmeta/search")
+def showmeta_search(body: dict = Body(default={})):
+    """按片名查资料候选(不绑定已有剧集): 片库「输入片名 → 挑海报 → 建好」用。"""
+    from pipeline import showmeta
+    q = str(body.get("q") or "").strip()
+    if not q:
+        raise HTTPException(400, "片名不能为空")
+    return showmeta.search(cfg, q)
+
+
+@app.get("/api/showmeta/poster")
+def showmeta_poster(url: str):
+    """候选海报预览代理(只代白名单图床): 浏览器直连豆瓣图床会被防盗链挡掉。"""
+    from fastapi.responses import Response
+    from pipeline import showmeta
+    try:
+        got = showmeta.fetch_poster(cfg, url)
+    except Exception:
+        got = None
+    if not got:
+        raise HTTPException(404, "取不到海报")
+    return Response(got[0], media_type=got[1], headers={"Cache-Control": "max-age=86400"})
+
+
+@app.post("/api/series/from-path")
+def series_from_path(body: dict = Body(...)):
+    """丢一个本机文件夹/视频进来就建好: 片名从发布名里猜(可显式给 title), 同名的剧已存在就收进去;
+    单个没有集号的视频按电影建。之后与「导入本机文件」同一条链(字幕→烧录)。"""
+    from pipeline import series as _series
+    path = str(body.get("path") or "").strip()
+    p = Path(path).expanduser()
+    if not path or not p.exists():
+        raise HTTPException(400, "path 不存在(需要本机视频文件或文件夹的绝对路径)")
+    title = str(body.get("title") or "").strip()[:80] or _series.guess_title(p.name)
+    if not title:
+        raise HTTPException(400, "猜不出片名, 请填 title")
+    old = next((s for s in db.list_series() if s["title"].strip().lower() == title.lower()), None)
+    sid = old["id"] if old else db.insert_series(title, kind=_series.guess_kind(p))
+    pol = str(body.get("subtitle") or "").strip()
+    try:
+        if p.is_dir():
+            res = _series.scan_dir(db, cfg, sid, str(p), sub_policy=pol, review=bool(body.get("review")))
+        else:
+            res = [{"file": p.name, **_series.add_file(db, cfg, sid, str(p), sub_policy=pol,
+                                                       review=bool(body.get("review")))}]
+    except ValueError as e:
+        res = [{"file": p.name, "ok": False, "error": str(e)}]
+    ok = [r["id"] for r in res if r.get("ok")]
+    if not ok:
+        if not old:
+            db.delete_series(sid)               # 一集都没收进来: 不留空壳
+        raise HTTPException(400, "; ".join(f"{r['file']}: {r.get('error')}" for r in res)[:400]
+                            or "这个文件夹里没有视频文件(不递归子目录)")
+    if not old:
+        _series_auto_meta(sid)
+    jid = _series_process(sid, ok) if body.get("process", True) else None
+    return {"ok": True, "id": sid, "title": title, "created": not old, "imported": len(ok),
+            "results": res, "job_id": jid}
+
+
+@app.get("/api/fs/browse")
+def fs_browse(path: str = ""):
+    """本机目录浏览(只读, 只列子目录与视频文件): 导入时点选文件夹, 不用手敲绝对路径。"""
+    home = Path.home()
+    p = Path(path).expanduser() if path.strip() else home
+    try:
+        p = p.resolve()
+        if not p.is_dir():
+            raise HTTPException(400, f"不是目录: {p}")
+        dirs, files = [], []
+        for x in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+            if x.name.startswith("."):
+                continue
+            try:
+                if x.is_dir():
+                    n = 0
+                    try:
+                        for i, y in enumerate(x.iterdir()):
+                            if i >= 500:
+                                break
+                            n += y.suffix.lower() in downloader.LOCAL_EXTS
+                    except OSError:
+                        n = -1                  # 没权限进去
+                    dirs.append({"name": x.name, "path": str(x), "videos": n})
+                elif x.suffix.lower() in downloader.LOCAL_EXTS:
+                    files.append({"name": x.name, "path": str(x), "size": x.stat().st_size})
+            except OSError:
+                continue
+    except OSError as e:
+        raise HTTPException(400, f"打不开目录: {e}")
+    marks = [{"name": n, "path": str(d)} for n, d in (("主目录", home), ("下载", home / "Downloads"),
+             ("影片", home / "Movies"), ("桌面", home / "Desktop"), ("下载目录(本项目)", DL_DIR)) if d.is_dir()]
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else "",
+            "dirs": dirs[:500], "files": files[:500], "shortcuts": marks}
 
 
 @app.get("/api/series/{sid}")
@@ -1478,16 +1722,22 @@ def series_publish(sid: int, body: dict = Body(...)):
 
     def job():
         out = []
-        for i in ids:
-            if eps[i]["status"] != "published":      # 已发布的只补投, 不改它的平台勾选
-                db.update(i, pub_platforms=json.dumps(plats))
-            _job_log(name, f"上传 #{i} {(eps[i].get('title') or '')[:40]}")
+        for n, i in enumerate(ids, 1):
             try:
-                uploader.publish(i, cfg, db)
-                out.append({"id": i, "ok": True})
-            except Exception as e:
-                _job_log(name, f"#{i} 失败: {str(e)[:120]}")
-                out.append({"id": i, "ok": False, "error": str(e)[:200]})
+                jobctl.begin_item(i, n, len(ids))
+                if eps[i]["status"] != "published":      # 已发布的只补投, 不改它的平台勾选
+                    db.update(i, pub_platforms=json.dumps(plats))
+                _job_log(name, f"上传 #{i} {(eps[i].get('title') or '')[:40]}")
+                try:
+                    uploader.publish(i, cfg, db)
+                    out.append({"id": i, "ok": True})
+                except Exception as e:
+                    _job_log(name, f"#{i} 失败: {str(e)[:120]}")
+                    out.append({"id": i, "ok": False, "error": str(e)[:200]})
+            except jobctl.ItemSkipped:
+                progress.clear(i)
+                _job_log_id(jobctl.current().job_id, f"#{i} 已手动跳过本轮")
+                out.append({"id": i, "ok": False, "skipped": True, "error": "手动跳过本轮"})
         return out
     return {"job_id": _run_or_409(name, job), "count": len(ids)}
 
@@ -1516,15 +1766,21 @@ def finder_fetch(body: dict = Body(...)):
     def job():
         out, ok = [], []
         for n, c in enumerate(cands, 1):
-            _job_log(name, f"[{n}/{len(cands)}] {str(c.get('title') or c['url'])[:60]}")
             try:
-                res = finder.fetch(cfg, db, sid, c, progress=lambda m: _job_log(name, m),
-                                   review=bool(body.get("review")))
-                out += res
-                ok += [r["id"] for r in res if r.get("ok")]
-            except Exception as e:
-                _job_log(name, f"失败: {str(e)[:160]}")
-                out.append({"file": str(c.get("title") or "")[:80], "ok": False, "error": str(e)[:300]})
+                jobctl.begin_item(None, n, len(cands))
+                _job_log(name, f"[{n}/{len(cands)}] {str(c.get('title') or c['url'])[:60]}")
+                try:
+                    res = finder.fetch(cfg, db, sid, c, progress=lambda m: _job_log(name, m),
+                                       review=bool(body.get("review")))
+                    out += res
+                    ok += [r["id"] for r in res if r.get("ok")]
+                except Exception as e:
+                    _job_log(name, f"失败: {str(e)[:160]}")
+                    out.append({"file": str(c.get("title") or "")[:80], "ok": False, "error": str(e)[:300]})
+            except jobctl.ItemSkipped:
+                _job_log_id(jobctl.current().job_id, f"[{n}/{len(cands)}] 已手动跳过该资源")
+                out.append({"file": str(c.get("title") or "")[:80], "ok": False, "skipped": True,
+                            "error": "手动跳过"})
         if ok and body.get("process", True):
             _job_log(name, f"下载完成, 开始处理 {len(ok)} 集")
             downloader.process_new_items(cfg, db, item_ids=ok, ignore_cap=True,
@@ -1588,41 +1844,100 @@ def _publish_all_job(schedule: bool):
     ready = downloader._interleave_by_line(
         downloader.rank_for_download(ready, cfg),
         rotate=int(time.time() // 86400))
-    for item in ready:
+    for n, item in enumerate(ready, 1):
         if db.published_today() >= limit:
             _job_log("publish-all", f"达到每日上限 {limit}，剩余留待明天")
             break
-        if schedule and not item.get("dtime"):
-            ts = _next_slot_ts(used_slots)
-            if ts:
-                used_slots.add(ts)
-                db.update(item["id"], dtime=ts)
-                _job_log("publish-all",
-                         f"#{item['id']} 定时 {time.strftime('%m-%d %H:%M', time.localtime(ts))}")
-        _job_log("publish-all", f"发布 #{item['id']} {(item.get('title') or '')[:40]}")
         try:
-            bvid = uploader.publish(item["id"], cfg, db)
-            _job_log("publish-all", f"#{item['id']} 成功 → {bvid}")
-            results.append({"id": item["id"], "bvid": bvid})
-        except Exception as e:
-            _job_log("publish-all", f"#{item['id']} 失败: {str(e)[:120]}")
-            results.append({"id": item["id"], "error": str(e)[:200]})
+            jobctl.begin_item(item["id"], n, len(ready))
+            if schedule and not item.get("dtime"):
+                ts = _next_slot_ts(used_slots)
+                if ts:
+                    used_slots.add(ts)
+                    db.update(item["id"], dtime=ts)
+                    _job_log("publish-all",
+                             f"#{item['id']} 定时 {time.strftime('%m-%d %H:%M', time.localtime(ts))}")
+            _job_log("publish-all", f"发布 #{item['id']} {(item.get('title') or '')[:40]}")
+            try:
+                bvid = uploader.publish(item["id"], cfg, db)
+                _job_log("publish-all", f"#{item['id']} 成功 → {bvid}")
+                results.append({"id": item["id"], "bvid": bvid})
+            except Exception as e:
+                _job_log("publish-all", f"#{item['id']} 失败: {str(e)[:120]}")
+                results.append({"id": item["id"], "error": str(e)[:200]})
+        except jobctl.ItemSkipped:
+            progress.clear(item["id"])
+            _job_log_id(jobctl.current().job_id, f"#{item['id']} 已手动跳过本轮(留在待发布)")
+            results.append({"id": item["id"], "skipped": True, "error": "手动跳过本轮"})
     return results
 
 
 @app.get("/api/jobs")
 def jobs():
+    """最近任务(在跑的排前)。日志只带尾部 40 行, 全量看 /api/jobs/{id}。"""
     with JOBS_LOCK:
-        return {"jobs": sorted(JOBS.values(), key=lambda j: -j["ts"])[:20]}
+        rows = sorted(JOBS.values(), key=lambda j: (j["status"] != "running", -j["ts"]))[:50]
+        return {"jobs": [_job_view(j) for j in rows]}
 
 
 @app.get("/api/jobs/{jid}")
 def job(jid: str):
+    """任务详情: 全量日志 + 结果 + 涉及条目。出了内存表的历史任务读落盘档案。"""
     with JOBS_LOCK:
         j = JOBS.get(jid)
+        if j:
+            j = dict(j, log=list(j["log"]), log_t=list(j.get("log_t") or []))
     if not j:
-        raise HTTPException(404)
-    return j
+        if not re.fullmatch(r"[0-9a-f]{8}", jid):
+            raise HTTPException(404)
+        try:
+            j = json.loads((DATA_DIR / "job_details" / f"{jid}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise HTTPException(404)
+    return _job_view(j, detail=True)
+
+
+def _ctl_or_error(jid: str) -> jobctl.Ctl:
+    with JOBS_LOCK:
+        j, ctl = JOBS.get(jid), JOB_CTL.get(jid)
+    if not j:
+        raise HTTPException(404, "任务不存在")
+    if j["status"] != "running" or ctl is None:
+        raise HTTPException(409, "任务已结束")
+    return ctl
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def job_cancel(jid: str, body: dict = Body(default={})):
+    """终止任务。默认安全终止: 下载/转写/烧录立即停, 正在上传的那条平台腿等它出结果再停;
+    force=true 连上传进程一起杀(平台侧可能留半截稿件)。条目状态原样留队, 不记失败。"""
+    ctl = _ctl_or_error(jid)
+    force = bool((body or {}).get("force"))
+    ctl.request_cancel(force=force)
+    _job_log_id(jid, "收到强制终止请求" if force else
+                "收到终止请求" + (", 等当前上传腿出结果后停止" if ctl.shield else ""))
+    return {"ok": True, "force": force, "waiting_upload": bool(ctl.shield and not force)}
+
+
+@app.post("/api/jobs/{jid}/skip-item")
+def job_skip_item(jid: str):
+    """批处理任务里跳过当前这一条(本轮不再处理它, 状态留队), 任务继续跑下一条。"""
+    ctl = _ctl_or_error(jid)
+    if not ctl.item or (ctl.item.get("total") or 0) <= 1:
+        raise HTTPException(400, "该任务不是多条目批处理, 请直接终止")
+    ctl.request_skip()
+    _job_log_id(jid, f"收到跳过请求: #{ctl.item.get('id')}"
+                + (", 等当前上传腿出结果后跳过" if ctl.shield else ""))
+    return {"ok": True, "item": ctl.item}
+
+
+def _job_log_id(jid: str, msg: str):
+    """HTTP 线程往指定任务日志里记一行(不过检查点)。"""
+    with JOBS_LOCK:
+        j = JOBS.get(jid)
+        if j is not None:
+            j["log"].append(msg)
+            j.setdefault("log_t", []).append(int(time.time()))
 
 
 @app.get("/api/tids")

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Video Hub 控制台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f0531c'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234353e0'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23fff'/%3E%3C/svg%3E">
 <script>
   // 首帧前定主题, 防闪白: 手选优先, 否则跟随系统
   (function () {
@@ -18,33 +18,31 @@
 <body>
 
 <div id="app">
-  <!-- 侧栏: 主导航 + 队列状态 + 系统脚注 -->
   <aside id="side">
     <div class="brand">
-      <div class="brand-mark"><svg class="ic" viewBox="0 0 24 24" style="fill:#fff;stroke:none"><path d="M8 5.5v13l11-6.5z"/></svg></div>
-      <div><div class="brand-name">Video Hub</div><div class="brand-sub">视频搬运中台</div></div>
+      <div class="brand-mark"><svg class="ic" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+      <div class="brand-name">Video Hub</div>
     </div>
-    <div class="side-scroll">
-      <nav class="nav" id="nav"></nav>
-    </div>
+    <nav class="nav" id="nav"></nav>
     <div class="side-foot" id="foot"></div>
   </aside>
 
   <div id="main">
     <header id="top">
-      <h1 id="title">总览</h1>
-      <span class="crumb" id="crumb"></span>
+      <h1 id="title"></h1>
+      <span id="crumb"></span>
       <div class="grow"></div>
-      <button class="btn sm primary" onclick="openImport()" title="上传或导入自己的视频（原创线）" id="newBtn">新建稿件</button>
-      <a class="jobs-pill" id="jobsPill" onclick="go('jobs')" title="任务中心"><i class="dot"></i><span id="jobsPillText">空闲</span></a>
-      <button class="btn ghost icon" onclick="loadAll()" title="刷新数据" id="refreshBtn"></button>
+      <a class="pill" onclick="openPalette()" title="快速跳转与操作"><span id="palHint">搜索 / 跳转</span><span class="kbd">⌘K</span></a>
+      <a class="pill" id="jobsPill" onclick="go('jobs')" title="任务中心"><i class="dot"></i><span id="jobsPillText">空闲</span></a>
+      <button class="btn primary sm" onclick="openImport()" title="上传或导入自己的视频（原创线）">新建稿件</button>
+      <button class="btn ghost icon" onclick="refreshAll(this)" title="刷新数据" id="refreshBtn"></button>
       <button class="btn ghost icon" onclick="toggleTheme()" title="切换明暗主题" id="themeBtn"></button>
     </header>
     <div id="view"></div>
   </div>
 </div>
 
-<!-- 条目编辑抽屉 -->
+<!-- 条目详情抽屉 -->
 <div id="scrim" onclick="closeDrawer()"></div>
 <aside id="drawer" aria-label="条目详情"></aside>
 
@@ -52,21 +50,59 @@
 <datalist id="missionlist"></datalist>
 <datalist id="linelist"></datalist>
 
+<!-- 通用确认 / 输入框(替代浏览器原生 confirm/prompt) -->
+<dialog id="askDlg" onclick="backdropClose(event)">
+  <div class="modal-box narrow">
+    <h3 id="askTitle"></h3>
+    <p id="askBody" class="pre"></p>
+    <input id="askInput" class="input hidden" onkeydown="if(event.key==='Enter')askDone(true)">
+    <div class="modal-act">
+      <button class="btn" onclick="askDone(false)">取消</button>
+      <button class="btn primary" id="askOk" onclick="askDone(true)">确定</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- 快速跳转 -->
+<dialog id="palette" class="palette" onclick="backdropClose(event)">
+  <div class="modal-box">
+    <input id="palQ" class="input" placeholder="跳转页面、执行操作，或输入关键词搜索稿件…" autocomplete="off"
+           oninput="drawPalette()" onkeydown="paletteKey(event)">
+    <div class="pal-list" id="palList"></div>
+  </div>
+</dialog>
+
+<!-- 本机目录选择(片库导入用): 点选文件夹/视频, 不用手敲绝对路径 -->
+<dialog id="fsDlg" onclick="backdropClose(event)">
+  <div class="modal-box wide">
+    <h3 id="fsTitle">选择文件夹</h3>
+    <div class="chips" id="fsMarks"></div>
+    <div class="row"><button class="btn sm icon" id="fsUp" title="上一级" onclick="fsUp()"></button>
+      <input id="fsPath" class="input mono" placeholder="也可以直接粘贴路径后回车" onkeydown="if(event.key==='Enter')fsGo(this.value)"></div>
+    <div class="fs-list" id="fsList"></div>
+    <div class="modal-act">
+      <span class="faint small grow" id="fsHint"></span>
+      <button class="btn" onclick="closeModal('fsDlg')">取消</button>
+      <button class="btn primary" id="fsOk" onclick="fsPick()">用这个文件夹</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- 视频预览 -->
-<dialog id="lb" class="modal lightbox" onclick="if(event.target===this)this.close()">
+<dialog id="lb" class="lightbox" onclick="backdropClose(event)">
   <div class="modal-box"><video id="lbv" controls playsinline></video></div>
 </dialog>
 
 <!-- 新建本地稿件(原创线) -->
-<dialog id="impModal" class="modal" onclick="if(event.target===this)this.close()">
-  <div class="modal-box" style="width:min(620px,calc(100vw - 32px))">
+<dialog id="impModal" onclick="backdropClose(event)">
+  <div class="modal-box wide">
     <h3>新建本地稿件</h3>
-    <p>自己拍的、自己剪的视频走这里。本地稿件按<b>原创</b>处理：默认自制版权、不做撞稿预检、简介不加侵权免责声明、不自动配音盖掉你的原声。你填的标题 / 简介 / 标签原样保留，没填的才交给 LLM。</p>
-    <div class="seg" id="impTabs">
+    <p>自己拍、自己剪的视频走这里，按<b>原创</b>处理：默认自制版权、不做撞稿预检、简介不加免责声明、不自动配音。你填的标题 / 简介 / 标签原样保留，没填的才交给 LLM。</p>
+    <div class="seg" id="impTabs" style="align-self:flex-start">
       <a class="on" data-m="upload" onclick="impTab('upload')">上传文件</a>
       <a data-m="path" onclick="impTab('path')">本机路径</a>
     </div>
-    <div id="impUpload">
+    <div id="impUpload" class="col">
       <label class="drop" id="impDrop" ondragover="event.preventDefault();this.classList.add('over')"
              ondragleave="this.classList.remove('over')"
              ondrop="event.preventDefault();this.classList.remove('over');impPick(event.dataTransfer.files[0])">
@@ -74,20 +110,20 @@
         <b id="impFileName">点击选择视频，或把文件拖到这里</b>
         <span id="impFileHint">mp4 / mov / mkv / webm / flv / avi / ts / m4v</span>
       </label>
-      <label class="field" style="margin-top:10px"><span class="lab">封面图 <small>可空：按该内容线的封面策略自动出</small></span>
-        <input type="file" id="impCoverFile" class="input" accept="image/*" style="padding:5px 8px"></label>
+      <label class="field"><span class="lab">封面图 <small>可空：按该内容线的封面策略自动出</small></span>
+        <input type="file" id="impCoverFile" class="input" accept="image/*" style="padding:4px 8px"></label>
     </div>
-    <div id="impPathBox" class="hidden">
+    <div id="impPathBox" class="col hidden">
       <label class="field"><span class="lab">文件路径 <small>服务所在机器上的绝对路径；文件会复制进下载目录，源文件不动</small></span>
         <input id="impPath" class="input" placeholder="/Users/you/Videos/foo.mp4"></label>
-      <label class="field" style="margin-top:10px"><span class="lab">封面图路径 <small>可空：自动找同目录同名图片</small></span>
+      <label class="field"><span class="lab">封面图路径 <small>可空：自动找同目录同名图片</small></span>
         <input id="impCover" class="input" placeholder="/Users/you/Videos/foo.jpg"></label>
     </div>
     <label class="field"><span class="lab">标题 <small>可空：取文件名交给 LLM 起</small></span>
       <input id="impTitle" class="input" maxlength="80" placeholder="填了就原样用"></label>
     <label class="field"><span class="lab">简介 <small>可空</small></span>
-      <textarea id="impDesc" class="textarea" rows="3" placeholder="填了就原样用；只写几个要点也行，可在详情里点「重生成」让 LLM 展开"></textarea></label>
-    <div class="g2" style="grid-template-columns:1.2fr 1fr 1fr 1fr">
+      <textarea id="impDesc" class="textarea" rows="3" placeholder="填了就原样用；只写几个要点也行，之后可在详情里让 LLM 展开"></textarea></label>
+    <div class="g4">
       <label class="field"><span class="lab">标签 <small>逗号分隔</small></span>
         <input id="impTags" class="input" placeholder="可空"></label>
       <label class="field"><span class="lab">内容线</span>
@@ -104,7 +140,7 @@
     <label class="check"><input type="checkbox" id="impProc" checked>导入后立即处理（字幕 + 补全元数据 → 待发布）</label>
     <div class="bar hidden" id="impBar"><i style="width:0"></i></div>
     <div class="modal-act">
-      <span class="faint grow" id="impStat" style="font-size:12px"></span>
+      <span class="faint small grow" id="impStat"></span>
       <button class="btn" onclick="closeModal('impModal')">取消</button>
       <button class="btn primary" onclick="doImport(this)">创建稿件</button>
     </div>
@@ -112,13 +148,13 @@
 </dialog>
 
 <!-- B站扫码登录 -->
-<dialog id="biliModal" class="modal" onclick="if(event.target===this)this.close()">
-  <div class="modal-box narrow" style="text-align:center">
+<dialog id="biliModal" onclick="backdropClose(event)">
+  <div class="modal-box narrow" style="text-align:center;align-items:center">
     <h3>B站扫码登录</h3>
-    <p>用 B站 APP 扫一扫，确认后自动写入 cookies.json。不依赖终端或二进制。</p>
-    <img id="biliQr" alt="登录二维码" style="width:220px;height:220px;margin:0 auto;border-radius:10px;border:1px solid var(--line);background:#fff">
-    <div id="biliQrStatus" class="muted" style="font-size:12px">生成中…</div>
-    <div class="modal-act" style="justify-content:center">
+    <p>用 B站 APP 扫一扫，确认后自动写入 cookies.json。</p>
+    <img id="biliQr" alt="登录二维码" style="width:220px;height:220px;border-radius:10px;border:1px solid var(--line);background:#fff">
+    <div id="biliQrStatus" class="muted small">生成中…</div>
+    <div class="modal-act">
       <button class="btn" onclick="openBiliLogin()">重新生成</button>
       <button class="btn" onclick="closeModal('biliModal')">关闭</button>
     </div>
@@ -126,7 +162,7 @@
 </dialog>
 
 <!-- 验证码投喂 -->
-<dialog id="vcModal" class="modal" onclick="if(event.target===this)this.close()">
+<dialog id="vcModal" onclick="backdropClose(event)">
   <div class="modal-box narrow">
     <h3>投喂验证码</h3>
     <p>抖音等平台投递触发短信验证时，把收到的验证码送给正在等待的投递进程。</p>
@@ -141,5 +177,12 @@
 </dialog>
 
 <script src="/static/app.js"></script>
+<script src="/static/view-queue.js"></script>
+<script src="/static/view-jobs.js"></script>
+<script src="/static/view-home.js"></script>
+<script src="/static/view-library.js"></script>
+<script src="/static/view-shows.js"></script>
+<script src="/static/view-config.js"></script>
+<script>boot();</script>
 </body>
 </html>

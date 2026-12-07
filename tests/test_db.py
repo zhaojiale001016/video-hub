@@ -71,3 +71,32 @@ def test_update_arbitrary_fields(db):
     db.update(i, title="新标题", dtime=123)
     it = db.get(i)
     assert it["title"] == "新标题" and it["dtime"] == 123
+
+
+def test_concurrent_reads_share_connection_safely(db):
+    """共享连接上的并发读不能互相打断游标(曾致 /api/stats 约三成 500)。"""
+    import threading
+    for n in range(50):
+        _add(db, sid=f"c{n}", plat="local")
+    errs = []
+
+    def reader():
+        try:
+            for _ in range(400):
+                assert db.count_items(status="new", origin="local") == 50
+                assert len(db.list_items(status="new", limit=100)) == 50
+                assert db.counts()["new"] == 50
+        except Exception as e:                   # noqa: BLE001
+            errs.append(repr(e))
+
+    def writer():
+        try:
+            for n in range(200):
+                db.update(1, fail_reason=str(n))
+        except Exception as e:                   # noqa: BLE001
+            errs.append(repr(e))
+
+    ts = [threading.Thread(target=reader) for _ in range(4)] + [threading.Thread(target=writer)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errs, errs[:3]

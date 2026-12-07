@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import config as C
 from . import errfmt
+from . import jobctl
 
 log = logging.getLogger("multipub")
 
@@ -255,6 +256,9 @@ def _run_sau(cmd: list, cwd: str, env: dict, timeout: int) -> tuple:
         timed_out = True
         _kill_proc_tree(proc)
         so, se = proc.communicate()
+    except BaseException:
+        _kill_proc_tree(proc)       # 强制终止任务: 浏览器/驱动整组收掉再把终止往上抛
+        raise
     full = (so or "") + "\n" + (se or "")
     if timed_out:
         full += f"\n[video-hub] 投递超时({timeout}s), 已杀整个进程组"
@@ -356,7 +360,8 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
             env["SAU_TENCENT_DECLARE_ORIGINAL"] = "1"
     try:
         progress.set_stage(iid, f"{name}投递中", None, "浏览器自动化投稿")
-        rc, full, timed_out = _run_sau(cmd, str(sau), env, timeout)
+        with jobctl.shield():       # 投递腿不可打断: 安全终止等它出结果, 只有强制终止才杀
+            rc, full, timed_out = _run_sau(cmd, str(sau), env, timeout)
         out = full[-2000:]
         ok = rc == 0 and not timed_out
         cover, why = cover_result(full)
@@ -387,7 +392,8 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         return {"platform": platform, "name": name, "ok": False,
                 "msg": errfmt.summarize(e)}
     finally:
-        progress.set_stage(iid, "收尾中")
+        with jobctl.shield():       # 这里抛终止会吞掉上面的 return, 腿结果就丢了
+            progress.set_stage(iid, "收尾中")
 
 
 def publish_all(item: dict, cfg: dict, allow: set | None = None,
@@ -414,11 +420,14 @@ def publish_all(item: dict, cfg: dict, allow: set | None = None,
     for p in enabled_platforms(cfg):
         if allow is not None and p not in allow:
             continue
+        if jobctl.stop_requested():     # 任务被终止/跳过: 剩余平台腿不再起, 已出结果的照常记账
+            break
         if not logged_in(cfg, p):
             _emit({"platform": p, "name": PLATFORMS.get(p, p), "ok": False,
                    "msg": f"未登录, 跑 cli.py login-extra {p}"})
             continue
-        _emit(publish_to(p, item, cfg))
+        with jobctl.shield():           # 腿的结果落账前不可打断, 否则「已发出但没记账」→ 重试重复发稿
+            _emit(publish_to(p, item, cfg))
     return results
 
 

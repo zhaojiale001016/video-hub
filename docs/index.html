@@ -217,7 +217,7 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.11.0</span>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.12.0</span>
   <h1>素材进。<br><em>选题、剪辑、分发、反馈一起转。</em></h1>
   <p class="lead">video-hub 是本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件进，沉淀为可全文检索的素材资产；再由证据驱动的 AI 剪辑工坊做二创，经审核后逐平台分发，并把发布数据回流成下一轮选题建议。每一步可观察、可干预、可补投——全部跑在你自己的机器上。</p>
   <div class="cta">
@@ -239,12 +239,12 @@ footer a:hover { color: var(--text); }
     <div class="mock-bar"><i></i><i></i><i></i><span>127.0.0.1:8600 · 控制台示意（示例数据）</span></div>
     <div class="mock-body">
       <div class="mock-side">
-        <a class="on">总览</a>
-        <div class="h">内容队列</div>
-        <a><i class="d info"></i>待下载<u>128</u></a><a><i class="d ok"></i>待发布<u>6</u></a><a><i class="d vio"></i>已发布<u>342</u></a><a><i class="d err"></i>失败<u>3</u></a><a><i class="d"></i>已跳过<u>41</u></a>
-        <div class="h">运营</div>
-        <a>素材库</a><a>创作工坊</a><a>数据运营</a><a>片库</a><a>订阅源</a><a>平台</a><a>任务<u>2</u></a>
-        <div class="h">系统</div><a>设置</a>
+        <div class="h">工作台</div>
+        <a class="on">总览</a><a>任务<u>2</u></a>
+        <div class="h">内容</div>
+        <a>内容队列<u>3</u></a><a>素材库</a><a>创作工坊</a><a>片库</a>
+        <div class="h">运营</div><a>数据</a>
+        <div class="h">配置</div><a>订阅源</a><a>平台</a><a>设置</a>
       </div>
       <div class="mock-main">
         <div class="mk-kpis">
@@ -335,7 +335,7 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>STUDIO</b><span class="new">v3</span></div><h3>证据驱动的 AI 剪辑</h3>
       <p>先抽字幕 cue、场景边界、静音段、口播密度和内嵌章节（YouTube 作者标注的语义分段），再让 LLM 引用真实时间证据出剪辑计划；本地 validator 拒绝越界/重叠，ffmpeg 确定性渲染 9:16、16:9、1:1、4:3 并做完整解码 QA。</p></div>
     <div class="card"><div class="lab"><b>SERIES</b><span class="new">v3.9</span></div><h3>私人片库</h3>
-      <p>把整部剧当作一个整体管：建剧 → 导入本机文件或整季目录（文件名里的 S01E03 / 第3集 自动识别），或按片名搜你自己接入的搜索源（Torznab / yt-dlp 搜索 / 自定义接口，不内置任何站点）。</p>
+      <p>把整部剧当作一个整体管：输入片名、点一张海报就建好；或者直接选一个下载好的文件夹——片名从发布名里猜，S01E03 / 第3集 自动识别。内容可以来自本机文件、粘贴的磁力 / 种子 / 视频链接，或按片名搜你自己接入的搜索源（Torznab / yt-dlp 搜索 / 自定义接口，不内置任何站点）。</p>
       <p>生肉转熟肉：外挂字幕、内嵌字幕轨优先，都没有才转写；翻译带<b>术语表</b>和上文，人名称谓全剧一致。上传只走手动，且<b>一律仅自己可见</b>——不支持私密的平台直接拒投，B站上传后回读确认。处理好的分集可以在片库页<b>直接播放并记住进度</b>；也可以让流程停在烧录前，先<b>校对译文</b>再烧。开<b>追更</b>后定时自动搜新集、下载、配好字幕停在待上传；<b>资料匹配</b>自动配上海报、年份和简介。</p></div>
     <div class="card"><div class="lab"><b>INGEST</b><span class="new">v3</span></div><h3>RSS / 单链接 / 浏览器插件</h3>
       <p>任意 yt-dlp 链接粘贴入队；RSS/Atom 源兼容 RSSHub 并可按关键词过滤；Chrome 插件把当前页或右键链接一键发到本机队列。</p></div>
@@ -391,6 +391,7 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>QUOTA</b></div><h3>每日额度</h3><p>下载、投稿各有每日上限，用完自动停、明天继续。额度不再先到先得：播放量(log压缩)+时长甜区+观众语言成本适配打分挑最优稿，按内容线轮转均摊、起点线按天旋转。</p></div>
     <div class="card"><div class="lab"><b>SCHEDULE</b></div><h3>错峰定时</h3><p>定时档位自动分配，平台间再按 <code>offset_min</code> 错开，避免同刻多平台发布。</p></div>
     <div class="card"><div class="lab"><b>RESILIENCE</b></div><h3>断网熔断</h3><p>网络类错误留队重试不改状态，连续 3 条熔断本轮；单条累计 3 次才判失败。</p></div>
+    <div class="card"><div class="lab"><b>CONTROL</b><span class="new">v3.12</span></div><h3>任务可终止</h3><p>任何任务都能终止，条目原样留队不记失败；正在上传的平台腿会等它落账再停，避免半截稿件。批处理里可只跳过当前这一条。</p></div>
     <div class="card"><div class="lab"><b>RECONCILE</b></div><h3>启动调和</h3><p>进程死在任务中途的残留：启动时清孤儿文件、清卡死进度、报告断档条目。</p></div>
     <div class="card"><div class="lab"><b>VERIFY</b></div><h3>存活巡检</h3><p>复核已发稿件，下架 / 退回标出并通知；顺带回流 B站播放、点赞、收藏、评论。</p></div>
     <div class="card"><div class="lab"><b>BACKUP</b></div><h3>每日快照</h3><p>sqlite 队列每天一份在线备份，保留最近 7 份；任务历史落盘，重启后仍可查。</p></div>
@@ -403,16 +404,17 @@ footer a:hover { color: var(--text); }
 <!-- 05 控制台 -->
 <section id="console"><div class="wrap">
   <div class="sh"><span class="no">05</span><h2>重做的控制台</h2>
-    <p>控制台保持零前端依赖：十个视图、明暗主题、手写设计系统——没有框架，没有构建链，也不再有运行时样式编译器。</p></div>
+    <p>v3.12 从零重写：十个视图按「工作台 / 内容 / 运营 / 配置」分组，<code>⌘K</code> 快速跳转，明暗双主题。仍然零前端依赖——没有框架，没有构建链。</p></div>
   <div class="grid g3">
-    <div class="card"><h3>总览</h3><p>队列五态计数、今日配额、平台登录态、自动化开关、进行中的任务与进度，一屏看完。常用操作一键触发。</p></div>
-    <div class="card"><h3>内容队列</h3><p>按状态分页、按内容线筛选、全库搜索。卡片可勾选做批量重试 / 恢复 / 跳过；失败与已跳过页还能按筛选作用于全部命中条目。</p></div>
-    <div class="card"><h3>条目详情</h3><p>预览视频，改元数据，勾平台，选定时时间；封面面板改钩子字、AI 重写、换帧、去字、上传。可查看历次投递记录，左右键切换条目。</p></div>
+    <div class="card"><h3>总览</h3><p>流水线六段漏斗、「需要你处理」的待办（登录失效、失败稿、磁盘水位）、在跑的任务（可直接终止）、今日配额与自动化开关，一屏看完。</p></div>
+    <div class="card"><h3>任务中心</h3><p>左边是进行中与历史，右边是详情：当前条目的实时进度、涉及的每条稿件、带时间戳可筛选的完整日志、结果与失败堆栈。可终止、强制终止、跳过当前条目、重新运行。</p></div>
+    <div class="card"><h3>内容队列</h3><p>卡片 / 列表两种视图，按状态、内容线、来源筛选，全库搜索。每条稿件直接给出此刻最该做的动作；勾选后批量下载加工、发布、重试或跳过。</p></div>
+    <div class="card"><h3>条目详情</h3><p>稿件、封面、分平台文案、记录四个页签：预览视频，改元数据，勾平台，定时；改钩子字、AI 重写、换帧、上传封面；看历次投递。任何页面都能打开，左右键切换。</p></div>
     <div class="card"><h3>素材库 / 创作工坊 / 数据运营</h3><p>素材库做全文搜索与资产管理；创作工坊看证据包、生成剪辑计划、渲染并转发布；数据运营看发布日历、平台/内容线/标题风格对比和下周建议。</p></div>
-    <div class="card"><h3>片库</h3><p>带海报与简介的剧集卡片墙；剧集页里找资源、导入、开追更、看每集的处理进度与投递结果，单集或整季以仅自己可见上传；可改集号、术语表与 B站分区。</p></div>
+    <div class="card"><h3>片库</h3><p>海报墙带状态角标，可按分类与状态筛选；输入片名挑海报即建，或选文件夹一步添加。剧集页按季列分集、提示缺集，点一行就播并记住进度，看完自动接下一集；追更、找资源、粘贴链接下载、私密备份上传都在这里。</p></div>
     <div class="card"><h3>订阅源</h3><p>源的启停、增删与轮询健康在同一张表：最近轮询时间、发现 / 新增 / 跳过数、报错原文；支持 RSS/Atom 过滤规则。</p></div>
     <div class="card"><h3>平台</h3><p>12 个平台的登录态、启用开关、成功失败数、创作中心直达、扫码登录，以及分平台参数。</p></div>
-    <div class="card"><h3>任务与设置</h3><p>任务页看实时日志与跨重启的历史。设置页分组可跳转，保存即热更新；推送渠道是结构化表单，可一键发测试通知。</p></div>
+    <div class="card"><h3>设置</h3><p>分组导航，可直接搜索设置项，未保存有提示，保存即热更新；推送渠道是结构化表单，可一键发测试通知。</p></div>
   </div>
 </div></section>
 

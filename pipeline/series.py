@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config as C
 
 LINE = "series"
-KINDS = ("tv", "movie", "show")
+KINDS = ("tv", "movie", "anime", "show", "doc", "other")     # 只是分类标签; 唯一的行为差异: movie 标题不带集号
 SUB_EXTS = (".srt", ".ass", ".ssa", ".vtt")
 _ZH_HINTS = ("zh", "chs", "cht", "chi", ".sc", ".tc", "简", "繁", "中")
 
@@ -43,6 +43,39 @@ def parse_episode(name: str) -> tuple[int, int]:
             return 0, int(m.group(1))
     bare = _EP_BARE.findall(clean)
     return (0, int(bare[-1])) if bare else (0, 0)
+
+
+_REL_CUT = re.compile(
+    r"(?i)(?:\bS\d{1,2}(?:\s*E\d{1,3})?\b|\bseason\s*\d+|\bEP?\d{1,3}\b|\d{1,2}x\d{1,3}\b"
+    r"|第\s*[\d一二三四五六七八九十]+\s*[季集话話回期部]|全\s*\d+\s*[集话話]|\b(?:19|20)\d{2}\b|\b\d{3,4}[pi]\b"
+    r"|\b(?:web-?dl|webrip|blu-?ray|bdrip|hdtv|hdrip|dvdrip|remux|x26[45]|h\.?26[45]|hevc|aac|complete|uhd|4k)\b)")
+_BRACKETS = re.compile(r"[\[【(（]([^\]】)）]*)[\]】)）]")
+
+
+def guess_title(name: str) -> str:
+    """发布名/文件夹名 → 片名: 「Black.Mirror.S03.1080p.WEB-DL」→「Black Mirror」,
+    「[字幕组] 进击的巨人 第四季 [01-12]」→「进击的巨人」。猜不出就返回清理后的原名。"""
+    from .downloader import LOCAL_EXTS
+    p = Path(name or "")
+    stem = p.stem if p.suffix.lower() in LOCAL_EXTS else p.name
+    s = re.sub(r"[._]+", " ", _BRACKETS.sub(" ", stem))
+    cut = next((m.start() for m in _REL_CUT.finditer(s) if s[:m.start()].strip(" -–—")), None)
+    if cut is not None:                       # 片名本身以数字开头(2001 太空漫游)时不从 0 截
+        s = s[:cut]
+    s = re.sub(r"\s+", " ", s).strip(" -–—")
+    if not s:                                 # 整个名字都在括号里: [进击的巨人][01] → 取第一个不像标记的括号内容
+        s = next((g.strip() for g in _BRACKETS.findall(stem)
+                  if g.strip() and not _REL_CUT.fullmatch(g.strip()) and not g.strip().isdigit()), "")
+    return (s or re.sub(r"[._]+", " ", stem).strip())[:80]
+
+
+def guess_kind(path: Path) -> str:
+    """单个没有集号的视频 → movie; 其余按剧集处理(之后可在页面上改分类)。"""
+    from .downloader import LOCAL_EXTS
+    if path.is_dir():
+        vids = [f for f in path.iterdir() if f.is_file() and f.suffix.lower() in LOCAL_EXTS]
+        return "movie" if len(vids) == 1 and not any(parse_episode(vids[0].name)) else "tv"
+    return "tv" if any(parse_episode(path.name)) else "movie"
 
 
 def episode_title(series: dict, season: int = 0, episode: int = 0) -> str:

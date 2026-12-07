@@ -13,6 +13,7 @@ import httpx
 
 from . import config as C
 from . import errfmt
+from . import jobctl
 from .db import DB
 
 log = logging.getLogger("uploader")
@@ -235,7 +236,17 @@ def _leg_saver(item_id: int, db: DB, results: dict):
 def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
             force: bool = False) -> str:
     """投稿一个 ready 条目，成功返回 bvid(未投B站则返回"")。force=True 跳过撞稿预检。
-    pub_platforms 圈定发布目标: 不含 bilibili → 只投多平台, 与B站流程完全解耦。"""
+    pub_platforms 圈定发布目标: 不含 bilibili → 只投多平台, 与B站流程完全解耦。
+    任务被终止/跳过时: 开投前直接停(状态不动); 已开投的腿等它落账, 剩余腿不再起——
+    有腿成功照常记 published(其余待补投), 一条都没成则原样留在 ready。"""
+    jobctl.checkpoint(item_id)
+    with jobctl.shield_scope():
+        ret = _publish(item_id, cfg, db, dry_run, force)
+    jobctl.clear_skip()
+    return ret
+
+
+def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str:
     item = db.get(item_id)
     if not item:
         raise PublishError(f"item {item_id} not found")
@@ -358,6 +369,11 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         merged.setdefault("bilibili", {"ok": None, "name": "B站", "msg": "未勾选"})
         extra = multipub.publish_all(item, cfg, allow=multi_wanted,
                                      on_result=_leg_saver(item_id, db, merged))
+        cut = jobctl.stop_requested() and multi_wanted - {r["platform"] for r in extra}
+        if cut and not any(r["ok"] for r in extra):
+            from . import progress as _prog
+            _prog.clear(item_id)
+            jobctl.raise_stop()         # 被终止且没有腿成功: 不判失败, 原样留队
         if not extra:
             raise PublishError("未启用任何已勾选的发布平台")
         db.update(item_id, extra_pub=json.dumps(merged, ensure_ascii=False))
@@ -413,6 +429,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
         # Popen 流式读输出: biliup 进度条(\r刷新)逐段解析成上传百分比
         import time as _t
         progress.set_stage(item_id, "上传中", 0, "启动 biliup")
+        jobctl.shield_enter()       # B站腿从开传到结果落账不可打断(强制终止除外)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="ignore")
         parts, last, t0 = [], "", _t.time()
@@ -485,6 +502,7 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
                   **({"bvid": bvid} if bvid else {}))
         db.add_attempt(item_id, "bilibili", bool(bvid),
                        "" if bvid else results["bilibili"]["msg"])
+        jobctl.shield_leave()
 
     # 多平台投递: 无论B站成败, 剩余勾选平台照常执行
     extra = []
@@ -501,6 +519,9 @@ def publish(item_id: int, cfg: dict, db: DB, dry_run: bool = False,
     db.update(item_id, extra_pub=json.dumps(results, ensure_ascii=False))
     progress.clear(item_id)   # multipub 各阶段进度兜底清理
 
+    if not bvid and not any(r["ok"] for r in extra) and jobctl.stop_requested() \
+            and multi_wanted - {r["platform"] for r in extra}:
+        jobctl.raise_stop()     # 被终止时还有腿没投且没有腿成功: 不判失败, 原样留队
     if bvid or any(r["ok"] for r in extra):
         db.mark_published(item_id, bvid or item.get("bvid") or "",
                           out[-1000:] if bvid else "多平台投递成功(B站未成功)")

@@ -129,18 +129,55 @@ def poster_dir(cfg: dict) -> Path:
     return Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads")) / "_posters"
 
 
-def _save_poster(cfg: dict, series_id: int, url: str) -> str:
+def fetch_poster(cfg: dict, url: str) -> tuple[bytes, str] | None:
+    """从白名单图床取一张海报 → (字节, content-type); 非白名单/非图片/过大返回 None。
+    豆瓣图床对浏览器直连的防盗链很严(无 Referer 418), 候选海报预览与落盘都走这里。"""
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or "").lower()
     if urlsplit(url).scheme != "https" or not any(host == h or host.endswith("." + h) for h in _IMG_HOSTS):
-        return ""
+        return None
     r = _get(cfg, url, proxy="tmdb.org" in host, headers={"Referer": "https://movie.douban.com/"})
-    if not r.headers.get("content-type", "").startswith("image/") or len(r.content) > 8_000_000:
+    ct, body = r.headers.get("content-type", "").split(";")[0], r.content
+    if not ct.startswith("image/"):
+        # 豆瓣部分图床节点按 TLS 指纹拦 Python 客户端(回一段 JS 挑战页而不是图); 系统 curl 能过
+        body, ct = _curl_image(url), ""
+    kind = _image_type(body)
+    if not kind or len(body) > 8_000_000:
+        return None
+    return body, ct if ct.startswith("image/") else kind
+
+
+def _image_type(b: bytes) -> str:
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _curl_image(url: str) -> bytes:
+    import shutil
+    import subprocess
+    if not shutil.which("curl"):
+        return b""
+    try:
+        return subprocess.run(["curl", "-sL", "-m", "15", "--max-filesize", "8000000", "-A", "Mozilla/5.0",
+                               "-H", "Referer: https://movie.douban.com/", url],
+                              capture_output=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b""
+
+
+def _save_poster(cfg: dict, series_id: int, url: str) -> str:
+    got = fetch_poster(cfg, url)
+    if not got:
         return ""
     d = poster_dir(cfg)
     d.mkdir(parents=True, exist_ok=True)
     dst = d / f"{int(series_id)}.jpg"
-    dst.write_bytes(r.content)
+    dst.write_bytes(got[0])
     return str(dst)
 
 

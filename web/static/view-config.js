@@ -1,0 +1,505 @@
+/* 配置三件套: 订阅源 / 平台 / 设置。
+   设置项清单 SGROUPS 与后端 SETTINGS_SCHEMA 由 tests/test_frontend.py 双向核对, 增删配置项两处要一起改。 */
+
+/* ═══ 订阅源 ═══ */
+let srcFormOpen = false;
+const SRC_KIND_HELP = {
+  channel: ["https://www.youtube.com/@channel/videos", "频道 / 播放列表链接，yt-dlp 支持的站点都行。"],
+  search: ["ytsearch5:搜索关键词", "格式 ytsearch[数量]:关键词，数量 = 每轮拉取量。"],
+  douyin: ["https://www.douyin.com/user/MS4wLjAB…", "抖音用户主页需要 f2 + 抖音 cookie（设置 → 抖音源）；也可填单条视频 / 图集链接，免 cookie。"],
+  rss: ["https://rsshub.app/bilibili/user/video/123456", "RSS / Atom feed；可接 RSSHub、博客、频道 feed，下方关键词与时长过滤生效。"]};
+VIEWS.sources = {
+  title: "订阅源", icon: "rss", sub: "频道 / 搜索词 / 抖音主页 / RSS · 轮询把新视频入库到「待下载」",
+  render() {
+    $("view").innerHTML = `<div class="page">
+      <div class="toolbar"><span class="faint small" id="srcCount"></span><div class="grow"></div>
+        <button class="btn" onclick="srcToggleForm()">${ic("plus")}添加源</button>
+        <button class="btn primary" onclick="doPoll(this)">${ic("rss")}立即轮询全部</button></div>
+      <div class="card ${srcFormOpen ? "" : "hidden"}" id="srcForm"><div class="card-h">添加源</div><div class="card-b col">
+        <div class="g4">
+          <label class="field"><span class="lab">名称 <small>字母/数字/_</small></span><input id="newsrc-name" class="input"></label>
+          <label class="field"><span class="lab">类型</span><select id="newsrc-kind" class="select" onchange="srcKindHint()">
+            <option value="channel">频道 channel</option><option value="search">搜索 search</option><option value="douyin">抖音 douyin</option><option value="rss">RSS / Atom</option></select></label>
+          <label class="field" style="grid-column:span 2"><span class="lab">URL</span><input id="newsrc-url" class="input"></label></div>
+        <div class="hint" id="srcHint"></div>
+        <div class="g4">
+          <label class="field"><span class="lab">内容线</span><input id="newsrc-line" list="linelist" class="input" placeholder="如 relax"></label>
+          <label class="field"><span class="lab">每轮限量</span><input id="newsrc-limit" type="number" min="1" class="input" placeholder="默认"></label>
+          <label class="field"><span class="lab">B站分区</span><input id="newsrc-tid" type="number" min="0" class="input" placeholder="可空"></label>
+          <label class="field"><span class="lab">字幕策略</span><select id="newsrc-sub" class="select">
+            <option value="">跟随内容线</option><option>always</option><option>auto</option><option>subs_only</option><option>never</option></select></label>
+          <label class="field"><span class="lab">语言成本 <small>观众看懂的门槛</small></span><select id="newsrc-langcost" class="select">
+            <option value="">自动判断</option><option value="low">low 低</option><option value="medium">medium 中</option><option value="high">high 高</option></select></label>
+          <label class="field"><span class="lab">清晰度下限 <small>不达标宁可跳过</small></span><input id="newsrc-minh" type="number" min="0" step="1" class="input" placeholder="如 720"></label></div>
+        <div class="g4" id="rssFilterBox">
+          <label class="field"><span class="lab">包含关键词 <small>逗号分隔</small></span><input id="newsrc-inc" class="input" placeholder="命中任一才入库"></label>
+          <label class="field"><span class="lab">排除关键词 <small>逗号分隔</small></span><input id="newsrc-exc" class="input" placeholder="标题命中则跳过"></label>
+          <label class="field"><span class="lab">最短时长 (秒)</span><input id="newsrc-mind" type="number" min="0" class="input"></label>
+          <label class="field"><span class="lab">最长时长 (秒)</span><input id="newsrc-maxd" type="number" min="0" class="input"></label></div>
+        <div class="row end"><button class="btn" onclick="srcToggleForm()">收起</button><button class="btn primary" onclick="srcAdd(this)">${ic("plus")}添加</button></div></div></div>
+      <div class="card table-wrap"><table class="table"><thead><tr><th>启用</th><th>名称</th><th>内容线</th><th>类型</th><th>地址</th><th>最近轮询</th><th>发现 / 新增 / 跳过</th><th>状态</th><th></th></tr></thead>
+        <tbody id="srcBody"></tbody></table></div></div>`;
+    srcKindHint();
+    return loadSources();
+  },
+  refresh: () => loadSources(),
+};
+function srcToggleForm() { srcFormOpen = !srcFormOpen; $("srcForm")?.classList.toggle("hidden", !srcFormOpen); }
+async function loadSources() {
+  if (view !== "sources") return;
+  try {
+    const {sources} = await api("/api/sources");
+    sources.forEach(s => s.line && linesSeen.add(s.line));
+    drawLineList();
+    $("srcCount").textContent = `${sources.length} 个源 · ${sources.filter(s => s.enabled).length} 个启用`;
+    setHtml($("srcBody"), sources.length ? sources.map(s => {
+      const h = s.health, nm = esc(s.name);
+      const st = !s.enabled ? `<span class="tag">停用</span>` : h && h.error ? `<span class="tag err" title="${esc(h.error)}">出错</span>`
+        : h ? `<span class="tag ok">正常</span>` : `<span class="tag">未轮询</span>`;
+      return `<tr class="${s.enabled ? "" : "off"}">
+        <td><label class="switch"><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="srcToggle('${nm}',this.checked)"><i></i></label></td>
+        <td><div class="b">${nm}</div>${s.language_cost || s.min_height ? `<div class="faint tiny">${[s.language_cost ? `语言成本 ${esc(s.language_cost)}` : "", s.min_height ? `≥${s.min_height}p` : ""].filter(Boolean).join(" · ")}</div>` : ""}</td>
+        <td>${lineTag(s.line)}</td><td>${esc(s.kind || "channel")}</td>
+        <td style="max-width:320px"><div class="truncate faint" title="${esc(s.url || "")}">${esc(s.url || "")}</div>
+          ${h && h.error ? `<div class="truncate c-err small" title="${esc(h.error)}">${esc(h.error)}</div>` : ""}</td>
+        <td class="faint">${h ? fmtAgo(h.t) : "—"}</td>
+        <td class="num">${h ? `${h.found} / ${h.new} / ${h.skipped}` : "—"}</td><td>${st}</td>
+        <td><button class="btn ghost icon sm" title="删除源（已入库条目不受影响）" onclick="srcDelete('${nm}')">${ic("trash", "sm")}</button></td></tr>`;
+    }).join("") : `<tr><td colspan="9"><div class="empty">${ic("rss")}<span>还没有订阅源</span><button class="btn primary" onclick="srcToggleForm()">添加第一个源</button></div></td></tr>`);
+  } catch (e) { toast(e.message, "err"); }
+}
+function srcKindHint() {
+  const k = $("newsrc-kind")?.value || "channel", u = $("newsrc-url"), h = $("srcHint");
+  if (!u || !h) return;
+  const m = SRC_KIND_HELP[k] || SRC_KIND_HELP.channel;
+  u.placeholder = m[0]; h.textContent = m[1];
+  $("rssFilterBox")?.classList.toggle("hidden", k !== "rss");
+}
+async function srcToggle(name, on) {
+  await act(null, async () => { await api(`/api/sources/${encodeURIComponent(name)}/toggle?enabled=${on}`, "POST"); toast(`${name} 已${on ? "启用" : "停用"}`, "ok"); });
+  loadSources();
+}
+async function srcDelete(name) {
+  if (!await ask({title: `删除源「${name}」？`, body: "只删订阅配置，已入库的条目不受影响。", ok: "删除", danger: true})) return;
+  await act(null, async () => { await api(`/api/sources/${encodeURIComponent(name)}`, "DELETE"); toast("已删除", "ok"); await loadSources(); });
+}
+async function srcAdd(btn) {
+  const g = id => $(id).value.trim();
+  await act(btn, async () => {
+    await api("/api/sources", "POST", {name: g("newsrc-name"), url: g("newsrc-url"), kind: g("newsrc-kind"), line: g("newsrc-line"),
+      limit: g("newsrc-limit"), tid: g("newsrc-tid"), subtitle: g("newsrc-sub"), language_cost: g("newsrc-langcost"), min_height: g("newsrc-minh"),
+      keyword_include: g("newsrc-inc"), keyword_blacklist: g("newsrc-exc"), min_duration: g("newsrc-mind"), max_duration: g("newsrc-maxd")});
+    for (const id of ["newsrc-name", "newsrc-url", "newsrc-limit", "newsrc-tid", "newsrc-minh"]) $(id).value = "";
+    toast("已添加, 下一轮轮询生效", "ok"); await loadSources();
+  });
+}
+
+/* ═══ 平台 ═══ */
+VIEWS.platforms = {
+  title: "平台", icon: "send", sub: "投递矩阵 · 登录态 · 创作中心直达",
+  render() {
+    $("view").innerHTML = `<div class="page">
+      <div class="page-h"><p>开关打开即进入投递矩阵。「创作中心」等链接在当前浏览器新开标签；「带登录态打开」用本机的自动化浏览器（已登录的那个）。</p></div>
+      <div class="pgrid" id="platGrid"></div></div>`;
+    return loadPlats();
+  },
+  refresh: () => loadPlats(),
+};
+async function loadPlats() {
+  if (view !== "platforms") return;
+  try {
+    plats = await api("/api/platforms"); platsReady = true;
+    const LINKS = [["home", "创作中心"], ["manage", "作品管理"], ["publish", "发布页"]];
+    const sorted = Object.entries(plats).map(([id, p]) => ({id, ...p})).sort((a, b) =>
+      (b.enabled - a.enabled) || ((b.logged_in === true) - (a.logged_in === true)) || ((b.ok_count || 0) - (a.ok_count || 0)));
+    setHtml($("platGrid"), sorted.map(p => {
+      const id = esc(p.id), bili = p.id === "bilibili";
+      const st = !p.enabled ? `<span class="tag">未启用</span>` : p.logged_in ? `<span class="tag ok"><i class="dot ok"></i>已登录</span>` : `<span class="tag err"><i class="dot err"></i>未登录</span>`;
+      const links = LINKS.filter(([k]) => p.links?.[k]).map(([k, l]) => `<a class="btn ghost sm" href="${esc(p.links[k])}" target="_blank" rel="noopener">${l}${ic("ext", "sm")}</a>`).join("");
+      const cfg = bili ? "" : `<div class="cfg">
+          ${p.cover !== undefined ? `<label class="field"><span class="lab">封面来源</span>
+            <select class="select sm" title="本地 = 上传本机封面; 平台推荐 = 用平台自带推荐帧" onchange="platSet('${id}','cover',this.value)">
+              <option value="file" ${p.cover !== "auto" ? "selected" : ""}>本地封面</option><option value="auto" ${p.cover === "auto" ? "selected" : ""}>平台推荐</option></select></label>` : ""}
+          <label class="field"><span class="lab">错峰 (分钟)</span><input type="number" min="0" class="input sm" value="${p.offset_min || 0}"
+            title="该平台预约时间相对条目定时整体后移" onchange="platSet('${id}','offset_min',+this.value)"></label>
+          <label class="field"><span class="lab">账号</span><input class="input sm" value="${esc(p.account || "main")}" title="cookie 文件名后缀, 换账号需重新扫码" onchange="platSet('${id}','account',this.value.trim())"></label>
+          <label class="field"><span class="lab">声明</span><input class="input sm" value="${esc(p.declaration || "")}" placeholder="如: 内容由AI生成" onchange="platSet('${id}','declaration',this.value.trim())"></label>
+          ${p.id === "tencent" ? `<label class="field"><span class="lab">声明原创</span>
+            <select class="select sm" title="视频号创作者分成以原创声明为前提; 搬运稿勾原创会被平台处罚" onchange="platSet('${id}','declare_original',this.value)">
+              <option value="auto" ${(p.declare_original || "auto") === "auto" ? "selected" : ""}>仅原创线自动勾</option>
+              <option value="always" ${p.declare_original === "always" ? "selected" : ""}>全部勾</option><option value="never" ${p.declare_original === "never" ? "selected" : ""}>不勾</option></select></label>` : ""}
+          <label class="check span2" title="浏览器可见, 可人工过风控验证码"><input type="checkbox" ${p.headed ? "checked" : ""} onchange="platSet('${id}','headed',this.checked)">有头模式（投递时显示浏览器窗口）</label></div>`;
+      return `<div class="card pcard ${p.enabled ? "" : "off"}">
+        <div class="row"><div class="emo">${esc(p.icon || "")}</div>
+          <div class="grow"><div class="b">${esc(p.name)} ${p.custom ? '<span class="tag">自定义</span>' : ""}${p.private ? ' <span class="tag vio" title="支持仅自己可见上传">可私密</span>' : ""}</div>
+            <div class="faint small">成功 ${p.ok_count ?? 0}${p.fail_count ? ` · <span class="c-err">失败 ${p.fail_count}</span>` : ""}</div></div>
+          ${st}${bili ? "" : `<label class="switch" title="启用后进入投递矩阵"><input type="checkbox" ${p.enabled ? "checked" : ""} onchange="platToggle('${id}',this.checked)"><i></i></label>`}</div>
+        ${p.enabled && !p.logged_in ? `<div class="alert warn">已启用但未登录，投到这里的腿会失败。</div>` : ""}
+        ${links ? `<div class="row wrap gap-s">${links}</div>` : ""}${cfg}
+        <div class="row">${bili ? `<button class="btn sm" onclick="openBiliLogin()">${ic("key", "sm")}扫码登录</button>`
+          : `<button class="btn sm" onclick="platLogin('${id}',this)" title="拉起扫码登录浏览器">${ic("key", "sm")}${p.logged_in ? "重新登录" : "扫码登录"}</button>`}
+          <button class="btn sm" onclick="platOpen('${id}',this)" title="带登录态在本机浏览器打开创作中心">${ic("ext", "sm")}带登录态打开</button></div></div>`;
+    }).join(""));
+  } catch (e) { toast(e.message, "err"); }
+}
+async function platLogin(pid, btn) { await act(btn, async () => { await api(`/api/platforms/${pid}/login`, "POST"); toast("登录浏览器已弹出, 请扫码; 完成后点右上角刷新", "ok"); }); }
+async function platOpen(pid, btn) { await act(btn, async () => { const r = await api(`/api/platforms/${pid}/open`, "POST", {target: "home"}); toast(`已在本机浏览器打开 ${r.url || pid}`, "ok"); }); }
+async function platToggle(pid, on) {
+  await act(null, async () => { await api("/api/settings", "PUT", {extra_platforms: {[pid]: {enabled: on}}}); toast(`${platName(pid)} 已${on ? "启用" : "停用"}`, "ok"); });
+  await loadPlats(); loadStats();
+}
+async function platSet(pid, key, val) {
+  try { await api("/api/settings", "PUT", {extra_platforms: {[pid]: {[key]: val}}}); toast(`${platName(pid)} 已保存`, "ok"); }
+  catch (e) { toast(e.message, "err"); loadPlats(); }
+}
+let _biliAuth = "", _biliTimer = null;
+function stopBiliTimer() { if (_biliTimer) { clearInterval(_biliTimer); _biliTimer = null; } }
+async function openBiliLogin() {
+  const st = $("biliQrStatus");
+  openModal("biliModal"); $("biliModal").onclose = stopBiliTimer;
+  st.textContent = "生成中…"; $("biliQr").removeAttribute("src");
+  stopBiliTimer();
+  try {
+    const r = await api("/api/bili/qrcode");
+    _biliAuth = r.auth_code; $("biliQr").src = r.img; st.textContent = "等待扫码…";
+    _biliTimer = setInterval(async () => {
+      try {
+        const p = await api("/api/bili/qrcode/poll?auth_code=" + encodeURIComponent(_biliAuth));
+        if (p.status === "done") {
+          stopBiliTimer(); st.textContent = "登录成功"; toast("B站登录成功", "ok");
+          setTimeout(() => { closeModal("biliModal"); platsReady = false; refreshAll(); }, 800);
+        } else if (p.status === "scanned") st.textContent = "已扫码, 请在 APP 上确认";
+        else if (p.status === "expired") { stopBiliTimer(); st.textContent = "二维码已过期, 点「重新生成」"; }
+        else if (p.status === "error") { stopBiliTimer(); st.textContent = "登录失败: " + (p.msg || ""); }
+      } catch (e) {}
+    }, 2000);
+  } catch (e) { st.textContent = "生成失败: " + e.message; }
+}
+
+/* ═══ 设置 ═══
+   [key, label, type, hint]; type: ""文本 | int | float | bool | copy | sel:a|b | csv | lines | dict | policy | platforms | notify | llmprof | providers */
+const SGROUPS = [
+ ["base", "基础", [
+  ["settings.proxy", "外网代理", "", "留空读环境变量, 如 http://127.0.0.1:7890"],
+  ["settings.cookies_file", "yt-dlp cookies", "", "cookies.txt 路径, YouTube 风控时填"],
+  ["settings.cookies_browser", "浏览器登录态", "", "chrome/edge/firefox/safari, 可 chrome:Default; 直接读浏览器 cookies"],
+  ["settings.max_height", "清晰度上限 (px)", "int", "默认 1080"],
+  ["settings.poll_limit", "每源轮询量", "int", "默认 15"],
+  ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 30"],
+  ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载"],
+  ["settings.line_icons", "内容线图标", "dict", 'JSON: 线名 → ["emoji","显示名","badge样式(可选)"]'],
+ ]],
+ ["sched", "限额与调度", [
+  ["settings.auto_poll_interval_min", "轮询间隔 (分钟)", "int", "默认 360, 0 = 关闭自动轮询"],
+  ["settings.idle_window", "闲时下载窗口", "", "如 02:00-07:00(可跨零点); 自动下载只在窗内跑, 手动下载不受限; 留空 = 不限"],
+  ["settings.daily_download_limit", "每日自动下载", "int", "0 = 不限"],
+  ["settings.daily_upload_limit", "每日投稿", "int", "默认 5, 防 B站 21566 风控"],
+  ["settings.auto_download_after_poll", "轮询后自动下载", "bool", "轮询发现新条目后接着跑下载加工"],
+  ["settings.auto_workdays_only", "仅工作日自动", "bool", "周末暂停自动轮询/下载"],
+  ["settings.precheck_before_download", "下载前撞稿预检", "bool", "按目标平台搜(B站/YouTube 可搜), 撞稿不下载"],
+  ["settings.delete_after_publish", "发布后删文件", "bool", "勾选平台全部成功才删"],
+  ["settings.precheck_threshold", "撞稿阈值", "float", "默认 0.72, 命中即拦截"],
+  ["settings.precheck_autoskip", "自动跳过阈值", "float", "默认 0.85, 命中即跳过 + 清理"],
+  ["settings.select_w_popularity", "挑选·播放量权重", "float", "默认 0.45; 下载打分还叠加时长与观众适配"],
+  ["settings.select_w_audience", "挑选·观众适配权重", "float", "默认 0.3; 奖励集锦/过程/现场, 惩罚分析/访谈/纪录片等高语言成本内容"],
+  ["settings.select_w_duration", "挑选·时长权重", "float", "默认 0.25; 4-35分钟甜区, 超长软惩罚"],
+  ["settings.commentary_filter_lines", "解说向硬过滤内容线", "csv", "命中的线按标题硬过滤解说/分析/访谈/纪录片; 填 * 表示全部内容线"],
+  ["settings.commentary_keywords", "解说向关键词", "lines", "可空=内置默认; 自定义后整表替换, 英文小写或中文, re: 前缀支持正则; 每行一个(正则可含逗号)"],
+  ["settings.ready_stale_days", "待发布老化天数", "int", "加工完毕超 N 天未发布自动跳过 + 清文件, 默认 12, 0 = 关闭"],
+  ["settings.ready_stale_by_line", "待发布老化按线收紧", "dict", 'JSON: 线名→天数, 时效线收紧。例 {"sports":6,"esports":6}'],
+  ["settings.publish_slots", "定时档位", "csv", "逗号分隔, 如 12:00,18:00,21:00"],
+  ["settings.publish_slot_gap_h", "定时间隔下限 (小时)", "int", "默认 4"],
+  ["settings.stale_days", "积压老化天数", "int", "默认 14, 待下载超时自动跳过"],
+ ]],
+ ["pub", "投稿与封面", [
+  ["extra_platforms", "发布平台", "platforms", "勾选即启用; 登录/分平台参数在「平台」页"],
+  ["settings.default_copyright", "默认版权 (仅 B站)", "copy", "转载稿不能参加活动"],
+  ["settings.submit_api", "B站投稿接口", "sel:app|web", "默认 app; web 接口已被 B站废弃"],
+  ["settings.tencent_content_label", "视频号标注", "", "none = 不勾任何标注; 可填如 含AI生成内容"],
+  ["missions.enabled", "自动参加 B站活动", "bool", "仅自制稿: 关键词命中活动即候选, 语境一致加权排前"],
+  ["settings.cover_hook_text", "封面钩子字", "bool", "给源封面压中文钩子标题; 抽帧兜底封面恒压字"],
+  ["settings.cover_strict", "封面必须设上", "bool", "重试 3 次仍失败则发布前中止该平台腿(可重投)"],
+  ["settings.watermark_enabled", "去水印总开关", "bool", "按源上配置的 watermark 矩形 delogo(会重编码)"],
+  ["settings.sponsorblock", "SponsorBlock 净片", "sel:off|remove|mark", "仅 YouTube(众包段库): remove=切掉广告/求三连段, mark=只标章节不删"],
+  ["settings.sponsorblock_cats", "净片类别", "csv", "默认 sponsor,selfpromo,interaction,intro,outro"],
+  ["settings.cover_settle_s", "封面落账等待 (秒)", "float", "默认 3: 封面确认后到点「发布」之间的等待"],
+  ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组"],
+  ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],
+ ]],
+ ["sub", "字幕", [
+  ["subtitles.enabled", "启用中文字幕", "bool", "官方字幕翻译, 或 whisper 转写后翻译"],
+  ["subtitles.burn", "烧录进画面", "bool", "关则只存 .srt 文件"],
+  ["subtitles.whisper_model", "whisper 模型", "sel:tiny|base|small|medium", "small 平衡速度/质量"],
+  ["subtitles.whisper_device", "转写设备", "sel:cpu|mps", "mps = Apple 芯片加速, 失败自动回退 cpu"],
+  ["subtitles.whisper_profile", "资源策略", "sel:eco|balanced|performance", "eco = 30% CPU + 最低优先级; balanced = 50%; performance = 80%"],
+  ["subtitles.font_size", "字号", "int", "0 = 自适应"],
+  ["subtitles.margin_v", "下边距", "int", "0 = 自适应"],
+  ["subtitles.policy", "各内容线策略", "policy", "always 强制转写 | auto 有语音才配 | subs_only 只译官方字幕 | never 不配"],
+ ]],
+ ["dub", "配音", [
+  ["dub.enabled", "启用 TTS 配音", "bool", "烧录后给发布文件换中文音轨, 不重编码画面; 任一环节失败自动跳过"],
+  ["dub.mute_orig", "解说模式静原声", "bool", "仅 commentary: 原声全静, 只留解说"],
+  ["dub.mode", "配音模式", "sel:subtitle|commentary", "subtitle = 逐条中字配音(需译出的中文字幕); commentary = LLM 写解说稿再配音"],
+  ["dub.backend", "TTS 后端", "sel:edge|minimax|doubao|kokoro", "edge 免费默认; minimax/doubao 需 key; kokoro 本地模型"],
+  ["dub.voice", "音色", "", "留空 = 后端默认 (edge: zh-CN-YunxiNeural)"],
+  ["dub.speed", "语速", "float", "默认 1.0"],
+  ["dub.pitch", "音调微调", "int", "单位Hz, 0=音色本色; 男声解说 +8~+15 更有精气神, 负值压低沉"],
+  ["dub.bg_volume", "原声垫底音量", "float", "0~1, 默认 0.10; 0 = 全静"],
+  ["dub.max_speed", "单条压缩上限", "float", "默认 1.6: 配音超出字幕间隙时最多加速到此倍率, 再超则截断"],
+  ["dub.lines", "按内容线开关", "dict", 'JSON: 线名 → true/false, 缺省全开。例 {"music":false}'],
+  ["dub.minimax_key_env", "MiniMax key 环境变量名", "", "默认 MINIMAX_API_KEY(存变量名, 不存密钥)"],
+  ["dub.minimax_model", "MiniMax 模型", "", "默认 speech-2.8-turbo"],
+  ["dub.minimax_url", "MiniMax 接口地址", "", "留空用官方地址"],
+  ["dub.doubao_appid_env", "豆包 AppID 环境变量名", "", "默认 DOUBAO_TTS_APP_ID"],
+  ["dub.doubao_token_env", "豆包 Token 环境变量名", "", "默认 DOUBAO_TTS_ACCESS_TOKEN"],
+  ["dub.doubao_cluster", "豆包 cluster", "", "默认 volcano_tts"],
+  ["dub.doubao_url", "豆包接口地址", "", "留空用官方地址"],
+ ]],
+ ["llm", "LLM", [
+  ["llm.enabled", "启用 LLM", "bool", "生成标题/简介/标签/封面钩子字/解说稿; 关则走模板"],
+  ["llm.backend", "后端", "sel:kscc|api", "kscc = 本地 CLI; api = OpenAI 兼容接口"],
+  ["llm.model", "模型 / 别名", "", ""],
+  ["llm.timeout", "超时 (秒)", "int", "默认 120"],
+  ["llm.base_url", "API base_url", "", "backend = api 时必填"],
+  ["llm.api_key_env", "API key 环境变量名", "", "存变量名, 不存密钥本体"],
+  ["llm.line_styles", "内容线风格", "dict", "JSON: 线名 → 风格描述, 未知线走通用风格"],
+  ["llm.profiles", "按任务接模型", "llmprof", "给某个任务单独接一个模型; 留空的项跟随上面的全局配置。API key 可直接填(存本机 overrides.json), 也可继续用环境变量"],
+ ]],
+ ["finder", "片库搜索", [
+  ["finder.providers", "搜索源", "providers", "片库按片名找资源时查询这些源, 只搜你自己接入的。Torznab 填 Prowlarr/Jackett 的 API 地址; yt-dlp 填搜索前缀(如 ytsearch); 自定义接口填含 {q} 的 URL(字段映射在 sources.yaml 里配)"],
+  ["finder.llm_expand", "LLM 扩展片名", "bool", "搜索前把中文译名扩成原名/英文名一起搜, 命中率更高"],
+  ["finder.aria_rpc", "aria2 RPC 地址", "", "磁力/种子下载用; 默认 http://127.0.0.1:6800/jsonrpc (brew install aria2 && aria2c --enable-rpc -D)"],
+  ["finder.aria_secret", "aria2 RPC 密钥", "", "aria2c 启动时带了 --rpc-secret 才需要填"],
+  ["finder.fetch_timeout_h", "下载超时 (小时)", "int", "默认 24; 超时自动取消该资源"],
+  ["finder.follow_interval_h", "追更检查间隔 (小时)", "int", "默认 6; 0 = 关闭自动追更(剧集页仍可手动检查)。自动追更只在闲时下载窗口内跑"],
+  ["finder.follow_max", "追更每次最多几集", "int", "默认 3; 每部剧每轮最多下载的新集数, 防一开追就把整季全拉下来"],
+  ["finder.tmdb_key", "TMDB API key", "", "可空。填了资料匹配会先查 TMDB(中文简介最全, 需代理); 不填用豆瓣+TVmaze"],
+  ["settings.series_keep_files", "片库上传后保留文件", "bool", "默认开: 片库分集上传后不删本地文件(不受「发布后删文件」影响)"],
+ ]],
+ ["notify", "通知", [
+  ["settings.notify", "推送渠道", "notify", "任务完成/失败、稿件下架时推送。配了哪个渠道就推哪个, 与桌面通知并行。"],
+ ]],
+ ["douyin", "抖音源", [
+  ["settings.douyin_cookie", "抖音 cookie", "", "用户主页订阅源必填(也可用环境变量 DOUYIN_COOKIE, 另需 pip install f2); 单条视频/图集链接不需要"],
+ ]],
+ ["path", "路径", [
+  ["settings.biliup_bin", "biliup 二进制", "", "默认 bin/biliup"],
+  ["settings.biliup_cookie", "B站 cookie", "", "默认 data/cookies.json"],
+  ["settings.download_dir", "下载目录", "", "默认 data/downloads"],
+  ["settings.archive_file", "去重存档", "", "默认 data/archive.txt"],
+ ]],
+ ["block", "屏蔽名单", [
+  ["blacklist.uploaders", "UP主屏蔽", "lines", "每行一个, 命中即跳过"],
+  ["blacklist.keywords", "关键词屏蔽", "lines", "每行一个, 命中即跳过"],
+ ]],
+];
+const NOTIFY_KEYS = [
+  ["bark", "Bark (iOS)", "https://api.day.app/你的KEY/  多个用逗号分隔"],
+  ["ntfy", "ntfy", "https://ntfy.sh/你的topic"],
+  ["telegram_token", "Telegram Bot Token", "BotFather 申请"],
+  ["telegram_chat", "Telegram Chat ID", "与 Token 同时填才生效"],
+  ["dingtalk", "钉钉机器人 Webhook", "https://oapi.dingtalk.com/robot/send?access_token=…"],
+  ["xizhi", "息知 (微信)", "https://xizhi.qqoq.net/xxx.send"],
+  ["pushplus", "PushPlus Token", "微信推送 token"],
+];
+const EMAIL_KEYS = [["host", "SMTP 主机", "smtp.qq.com"], ["port", "端口", "465"], ["user", "账号", ""], ["pass", "授权码", ""], ["from", "发件人", ""], ["to", "收件人", "多个用逗号分隔"]];
+const PROF_TASKS = [["translate", "字幕翻译"], ["search", "片名搜索归一"]];
+const PROV_KINDS = [["torznab", "Torznab (Prowlarr / Jackett)"], ["ytdlp", "yt-dlp 站内搜索"], ["http", "自定义 JSON 接口"]];
+const POL_OPTS = ["always", "auto", "subs_only", "never"];
+let _cfg = null, setSec = "base", setDirty = false;
+
+function provRow(n, p, isNew) {
+  return `<div class="r prov" data-pl="${esc(n)}">
+    <input class="input sm prov-name" value="${esc(n)}" ${isNew ? "" : "readonly"} placeholder="名字 (小写字母/数字)">
+    <select class="select sm prov-kind">${PROV_KINDS.map(([k, l]) => `<option value="${k}" ${k === p.kind ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <input class="input sm prov-url" value="${esc(p.url || p.prefix || "")}" placeholder="API 地址 / 含 {q} 的接口 / ytsearch">
+    <input class="input sm prov-key" type="password" autocomplete="off" value="${esc(p.api_key || "")}" placeholder="API key (可空)">
+    <label class="check"><input type="checkbox" class="prov-on" ${p.enabled === false ? "" : "checked"}>启用</label>
+    <button type="button" class="btn sm ghost icon" title="删除该搜索源" onclick="provDel(this)">${ic("trash", "sm")}</button></div>`;
+}
+function provAdd(id) {
+  const row = document.createElement("div");
+  row.innerHTML = provRow("", {kind: "torznab"}, true);
+  $(id).appendChild(row.firstElementChild || row);
+}
+function provDel(btn) { const r = btn.closest(".prov"); r.dataset.del = "1"; r.style.display = "none"; setMarkDirty(); }
+function polRow(ln, p) {
+  return `<div class="r pol" data-pl="${esc(ln)}"><span class="truncate">${esc(lineLabel(ln))} <span class="faint mono">${esc(ln)}</span></span>
+    <select class="select sm pol-sel">${POL_OPTS.map(o => `<option ${o === p ? "selected" : ""}>${o}</option>`).join("")}</select></div>`;
+}
+function polAdd(id) {
+  const inp = $(id + "-new"), ln = (inp.value || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,19}$/.test(ln)) { toast("线名需小写字母/数字/_/-, ≤20 字符", "err"); return; }
+  const box = $(id);
+  if (box.querySelector(`[data-pl="${ln}"]`)) { toast("该线已存在", "err"); return; }
+  const row = document.createElement("div");
+  row.innerHTML = polRow(ln, "auto");
+  box.appendChild(row.firstElementChild || row); inp.value = ""; setMarkDirty();
+}
+function cfgVal(key) { const [sec, ...rest] = key.split("."); let v = _cfg?.[sec]; for (const k of rest) v = v?.[k]; return v; }
+function listVal(key, v, sep) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string") return v.split(sep || /[\n,，]/).map(x => x.trim()).filter(Boolean);
+  // 运行时缺省即全局过滤; 设置页必须显式回显, 否则保存无关设置会把缺省静默写成 []
+  if (v == null && key === "settings.commentary_filter_lines") return ["*"];
+  return [];
+}
+function fieldId(key) { return "cfg-" + key; }
+function settingField(key, label, type, hint) {
+  const id = fieldId(key), v = cfgVal(key), H = hint ? `<span class="hint">${esc(hint)}</span>` : "";
+  const S_ = `data-s="${esc((label + " " + key + " " + (hint || "")).toLowerCase())}"`;       // 设置搜索用
+  const wrap = (inner, span) => `<div class="field ${span ? "span2" : ""}" ${S_}><span class="lab">${label}</span>${inner}${H}</div>`;
+  if (type === "bool")
+    return `<div class="field inline" ${S_}><div class="tx"><b>${label}</b>${hint ? `<span>${esc(hint)}</span>` : ""}</div>
+      <label class="switch"><input type="checkbox" id="${id}" ${v ? "checked" : ""}><i></i></label></div>`;
+  if (type === "copy")
+    return wrap(`<select id="${id}" class="select"><option value="1" ${v === 1 ? "selected" : ""}>自制（可参加活动）</option>
+      <option value="2" ${v === 2 ? "selected" : ""}>转载（需来源, 不能参加活动）</option></select>`);
+  if (type?.startsWith("sel:")) {
+    const opts = type.slice(4).split("|");
+    if (v && !opts.includes(v)) opts.push(v);      // 配置文件里手写的非预置值不丢
+    return wrap(`<select id="${id}" class="select">${opts.map(o => `<option value="${esc(o)}" ${v === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`);
+  }
+  if (type === "platforms")
+    return wrap(`<div class="plat-pick" id="${id}">${Object.entries(plats).filter(([p]) => p !== "bilibili").map(([p, c]) =>
+      `<label class="check" data-pl="${esc(p)}" title="${c.logged_in === true ? "已登录" : c.logged_in === false ? "未登录" : ""}">
+        <input type="checkbox" class="plat-sel" ${c.enabled ? "checked" : ""}><i class="dot ${c.logged_in === true ? "ok" : c.logged_in === false ? "err" : ""}"></i>${esc(c.name)}</label>`).join("")}</div>`, true);
+  if (type === "llmprof")
+    return `<div class="field span2" ${S_}><span class="lab">${label}</span><div class="rows">${PROF_TASKS.map(([t, tl]) => { const p = (v || {})[t] || {};
+      return `<div class="r prof"><b>${tl}</b>
+        <select id="prof-${t}-backend" class="select sm">${[["", "跟随全局"], ["api", "api (OpenAI 兼容)"], ["kscc", "kscc"]].map(([o, l]) => `<option value="${o}" ${(p.backend || "") === o ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <input id="prof-${t}-model" class="input sm" value="${esc(p.model || "")}" placeholder="模型名">
+        <input id="prof-${t}-base_url" class="input sm" value="${esc(p.base_url || "")}" placeholder="base_url, 如 https://api.deepseek.com/v1">
+        <input id="prof-${t}-api_key" class="input sm" type="password" autocomplete="off" value="${esc(p.api_key || "")}" placeholder="API key"></div>`; }).join("")}</div>${H}</div>`;
+  if (type === "providers")
+    return wrap(`<div class="rows" id="${id}">${Object.entries(v || {}).map(([n, p]) => provRow(n, p || {})).join("")}</div>
+      <div class="row"><button type="button" class="btn sm" onclick="provAdd('${id}')">${ic("plus", "sm")}添加搜索源</button></div>`, true);
+  if (type === "dict")
+    return wrap(`<textarea id="${id}" rows="4" class="textarea mono" spellcheck="false">${esc(JSON.stringify(v || {}, null, 1))}</textarea>`, true);
+  if (type === "policy")
+    return wrap(`<div class="rows" id="${id}">${Object.entries(v || {}).map(([ln, p]) => polRow(ln, p)).join("")}</div>
+      <div class="row"><input id="${id}-new" class="input sm" style="width:180px" placeholder="新线名 (如 cooking)">
+        <button type="button" class="btn sm" onclick="polAdd('${id}')">${ic("plus", "sm")}加线策略</button></div>`, true);
+  if (type === "notify") {
+    const n = v || {}, em = (n.email && typeof n.email === "object") ? n.email : {};
+    return `<div class="field span2" ${S_}>${H}</div>` + NOTIFY_KEYS.map(([k, l, ph]) =>
+      `<label class="field"><span class="lab">${l}</span><input id="ntf-${k}" class="input" autocomplete="off" value="${esc(n[k] || "")}" placeholder="${esc(ph)}"></label>`).join("") +
+      `<div class="field span2"><span class="lab">邮件 (SMTP)</span><div class="g3">${EMAIL_KEYS.map(([k, l, ph]) =>
+        `<input id="ntf-email-${k}" class="input" autocomplete="off" ${k === "pass" ? 'type="password"' : ""} value="${esc(em[k] ?? "")}" placeholder="${esc(l + (ph ? " · " + ph : ""))}" title="${esc(l)}">`).join("")}</div>
+        <label class="check"><input type="checkbox" id="ntf-email-ssl" ${em.ssl === false ? "" : "checked"}>SSL 连接（端口 465）</label></div>
+      <div class="field span2"><div class="row"><button type="button" class="btn" onclick="notifyTest(this)">${ic("bell")}发送测试通知</button>
+        <span class="faint small">先保存再测试; 测的是已保存的配置</span></div></div>`;
+  }
+  if (type === "lines")
+    return wrap(`<textarea id="${id}" rows="5" class="textarea" placeholder="每行一个">${esc(listVal(key, v, /[\n]/).join("\n"))}</textarea>`);
+  if (type === "int" || type === "float")
+    return wrap(`<input type="number" id="${id}" min="0" step="${type === "float" ? "any" : "1"}" class="input" value="${esc(v ?? "")}">`);
+  return wrap(`<input type="text" id="${id}" class="input" autocomplete="off" value="${esc(String(type === "csv" ? listVal(key, v).join(",") : (v ?? "")))}">`);
+}
+VIEWS.settings = {
+  title: "设置", icon: "sliders", sub: "保存即热更新 · 写入 config/overrides.json",
+  async render() {
+    $("view").innerHTML = `<div class="page"><div class="faint">加载中…</div></div>`;
+    try { await ensurePlats(); _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now(); }
+    catch (e) { toast(e.message, "err"); return; }
+    if (view !== "settings") return;
+    setDirty = false;
+    $("view").innerHTML = `<div class="page"><div class="set">
+      <div class="set-nav"><div class="search" style="margin-bottom:8px">${ic("search")}<input id="setQ" class="input" placeholder="搜索设置项" oninput="setFilter()"></div>
+        ${SGROUPS.map(([id, t, items]) => `<a id="setn-${id}" class="${id === setSec ? "on" : ""}" onclick="setJump('${id}')">${t}<span class="tiny faint">${items.length}</span></a>`).join("")}</div>
+      <div class="col gap-l" id="setBody">
+        ${SGROUPS.map(([id, t, items]) => `<section class="card set-sec ${id === setSec ? "" : "hidden"}" id="sec-${id}"><div class="card-h">${t}</div>
+          <div class="card-b">${items.map(f => settingField(...f)).join("")}</div></section>`).join("")}
+        <div class="savebar"><span class="tag warn hidden" id="setDirty">有未保存的修改</span>
+          <span class="muted small">保存后新任务立即生效，无需重启</span><div class="grow"></div>
+          <button class="btn" onclick="setDiscard()">放弃修改</button>
+          <button class="btn primary" onclick="saveSettings(this)">${ic("save")}保存设置</button></div>
+      </div></div></div>`;
+    const body = $("setBody"); if (body) body.oninput = body.onchange = () => setMarkDirty();
+  },
+  refresh(soft) { if (!soft && !setDirty) return this.render(); },
+};
+function setMarkDirty() { setDirty = true; $("setDirty")?.classList.remove("hidden"); }
+async function setDiscard() {
+  if (setDirty && !await ask({title: "放弃未保存的修改？", ok: "放弃", danger: true})) return;
+  VIEWS.settings.render();
+}
+function setJump(id) {
+  setSec = id;
+  if ($("setQ")) $("setQ").value = "";
+  $$("[data-s]").forEach(el => el.classList.remove("hidden"));
+  for (const [k] of SGROUPS) { $("sec-" + k)?.classList.toggle("hidden", k !== id); $("setn-" + k)?.classList.toggle("on", k === id); }
+  const vw = $("view"); if (vw) vw.scrollTop = 0;
+}
+// 搜索设置项: 有关键词时展开所有分组, 只留命中的字段
+function setFilter() {
+  const q = ($("setQ").value || "").trim().toLowerCase();
+  if (!q) return setJump(setSec);
+  for (const [k] of SGROUPS) {
+    const sec = $("sec-" + k); if (!sec) continue;
+    let hit = 0;
+    $$("[data-s]", sec).forEach(el => { const ok = el.dataset.s.includes(q); el.classList.toggle("hidden", !ok); if (ok) hit++; });
+    sec.classList.toggle("hidden", !hit); $("setn-" + k)?.classList.remove("on");
+  }
+}
+async function saveSettings(btn) {
+  const body = {};
+  let bad = "";
+  for (const [, , items] of SGROUPS) for (const [key, label, type] of items) {
+    const [sec, ...rest] = key.split("."), last = rest[rest.length - 1];
+    let v;
+    if (type === "notify") {
+      v = {}; for (const [k] of NOTIFY_KEYS) v[k] = $("ntf-" + k).value.trim();
+      const em = {}; for (const [k] of EMAIL_KEYS) em[k] = $("ntf-email-" + k).value.trim();
+      v.email = em.host ? {...em, port: +em.port || 465, ssl: $("ntf-email-ssl").checked} : {};
+    } else if (type === "llmprof") {
+      v = {}; for (const [t] of PROF_TASKS) { v[t] = {}; for (const f of ["backend", "model", "base_url", "api_key"]) v[t][f] = $(`prof-${t}-${f}`).value.trim(); }
+    } else if (type === "providers") {
+      const el = $(fieldId(key)); if (!el) continue;
+      v = {}; let badName = "";
+      el.querySelectorAll(".prov").forEach(r => {
+        const n = r.querySelector(".prov-name").value.trim().toLowerCase(), kind = r.querySelector(".prov-kind").value, u = r.querySelector(".prov-url").value.trim();
+        if (!n) return;
+        if (r.dataset.del) { if (r.dataset.pl) v[n] = null; return; }
+        if (!/^[a-z0-9][a-z0-9_-]{0,29}$/.test(n)) { badName = n; return; }
+        v[n] = {kind, enabled: r.querySelector(".prov-on").checked, api_key: r.querySelector(".prov-key").value.trim(),
+                ...(kind === "ytdlp" ? {prefix: u || "ytsearch"} : {url: u})};
+      });
+      if (badName) { toast(`搜索源名字「${badName}」需为小写字母/数字/_/-`, "err"); return; }
+    } else {
+      const el = $(fieldId(key));
+      if (!el) continue;
+      if (type === "bool") v = el.checked;
+      else if (type === "int" || type === "float") { if (el.value.trim() === "") continue; v = +el.value; }
+      else if (type === "copy") v = +el.value;
+      else if (type === "csv") v = splitList(el.value);
+      else if (type === "lines") v = el.value.split("\n").map(s => s.trim()).filter(Boolean);
+      else if (type === "dict") { try { v = JSON.parse(el.value || "{}"); } catch (e) { bad = label; continue; } }
+      else if (type === "policy") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => v[r.dataset.pl] = r.querySelector(".pol-sel").value); }
+      else if (type === "platforms") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => {
+        const p = r.dataset.pl, on = r.querySelector(".plat-sel")?.checked ?? false, old = _cfg?.extra_platforms?.[p];
+        if (on || old) v[p] = {enabled: on, account: old?.account || "main"}; }); }
+      else v = el.value.trim();
+      if (key === "settings.idle_window" && v && !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(v)) { toast("闲时下载窗口格式应为 HH:MM-HH:MM", "err"); return; }
+    }
+    body[sec] = body[sec] || {};
+    if (!rest.length) { body[sec] = v; continue; }   // 顶层字段(extra_platforms)
+    body[sec][last] = v;
+  }
+  if (bad) { toast(`「${bad}」不是合法 JSON, 未保存`, "err"); return; }
+  await act(btn, async () => {
+    const r = await api("/api/settings", "PUT", body);
+    await ensurePlats(true);
+    _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now();
+    setDirty = false; $("setDirty")?.classList.add("hidden");
+    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 即时生效`, "ok");
+    loadStats();
+  });
+}
+async function notifyTest(btn) {
+  await act(btn, async () => {
+    const {sent} = await api("/api/notify/test", "POST"), ks = Object.entries(sent || {});
+    if (!ks.length) toast("还没有已保存的推送渠道", "err");
+    else toast("测试结果: " + ks.map(([k, n]) => `${k} ${n ? "成功" : "失败"}`).join(" · "), ks.some(([, n]) => !n) ? "err" : "ok");
+  });
+}

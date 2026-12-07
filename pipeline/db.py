@@ -121,12 +121,65 @@ def _now() -> int:
     return int(time.time())
 
 
+class _Rows:
+    """已取尽的查询结果, 接口同游标的读取子集。"""
+    __slots__ = ("_rows", "_i")
+
+    def __init__(self, rows: list):
+        self._rows, self._i = rows, 0
+
+    def fetchone(self):
+        if self._i >= len(self._rows):
+            return None
+        self._i += 1
+        return self._rows[self._i - 1]
+
+    def fetchall(self) -> list:
+        rest, self._i = self._rows[self._i:], len(self._rows)
+        return rest
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class _Conn:
+    """串行化的共享连接: 所有语句持锁执行, 查询在锁内取尽再返回。
+
+    多线程共用一条 sqlite 连接时, 相同 SQL 命中语句缓存会互相重置游标——
+    读到 None/空集/API misuse。锁必须罩住 execute+fetch 整段, 只锁写不够。"""
+
+    def __init__(self, raw: sqlite3.Connection, lock):
+        self._raw, self._lock = raw, lock
+
+    def execute(self, sql: str, args=()):
+        with self._lock:
+            cur = self._raw.execute(sql, args)
+            return _Rows(cur.fetchall()) if cur.description else cur
+
+    def executescript(self, script: str):
+        with self._lock:
+            return self._raw.executescript(script)
+
+    def commit(self):
+        with self._lock:
+            self._raw.commit()
+
+    def backup(self, target: sqlite3.Connection):
+        with self._lock:
+            self._raw.backup(target)
+
+    def close(self):
+        with self._lock:
+            self._raw.close()
+
+
 class DB:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
-        self.conn.row_factory = sqlite3.Row
+        raw = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        raw.row_factory = sqlite3.Row
+        self.conn = _Conn(raw, self._lock)
         with self._lock:
             self.conn.executescript(SCHEMA)
             # 老库缺列时补列
