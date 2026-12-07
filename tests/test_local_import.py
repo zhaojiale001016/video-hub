@@ -382,7 +382,10 @@ def test_chinese_transcript_used_directly(tmp_path, monkeypatch):
     raw.write_text("1\n00:00:01,000 --> 00:00:02,000\n大家好\n", encoding="utf-8")
     monkeypatch.setattr(subtitle, "_translate_srt",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该翻译")))
-    assert subtitle._zh_from_transcript(str(raw), str(tmp_path / "video.zh.srt"), {}) == str(raw)
+    # 归一语义: 中文转写稿也过 _adopt_zh 标准化(简繁归一+格式清洗), 产出 video.zh.srt
+    zh = str(tmp_path / "video.zh.srt")
+    assert subtitle._zh_from_transcript(str(raw), zh, {}) == zh
+    assert "大家好" in open(zh, encoding="utf-8").read()
     en = tmp_path / "en.srt"
     en.write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
     monkeypatch.setattr(subtitle, "_translate_srt", lambda *a, **k: True)
