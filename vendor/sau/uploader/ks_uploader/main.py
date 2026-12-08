@@ -31,7 +31,9 @@ KUAISHOU_MANAGE_URL_PATTERN = "**/article/manage/video?status=2&from=publish**"
 KUAISHOU_COOKIE_INVALID_SELECTOR = "div.names div.container div.name:text('机构服务')"
 KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 KUAISHOU_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
-KUAISHOU_UPLOAD_TIMEOUT_SECONDS = 3600  # 原480对大文件不够;1500对~350MB+慢上行仍不够(#10 25min未传完),提到60分钟
+KUAISHOU_UPLOAD_TIMEOUT_SECONDS = int(os.getenv("SAU_KS_UPLOAD_TIMEOUT_S", "3600"))  # 原480对大文件不够; multipub 按文件大小注入
+# 大文件点「发布」后服务端受理/转码慢, 5s 等跳转会把已提交稿件误成败并诱发重复点击。
+KUAISHOU_PUBLISH_WAIT_TIMEOUT_S = int(os.getenv("SAU_KS_PUBLISH_WAIT_TIMEOUT_S", "60"))
 KUAISHOU_PUBLISH_ATTEMPTS = 3
 # [video-hub patch] 上传限额配置竞态防护: 等真实配置生效的预算 & 拒收后重选次数
 KUAISHOU_CONFIG_WAIT_S = int(os.getenv("SAU_KS_CONFIG_WAIT_S", "20"))
@@ -1027,23 +1029,35 @@ class KSVideo(KSBaseUploader):
                 await self.set_schedule_time(page, self.publish_date)
 
             last_publish_error = None
+            publish_clicked = False
+            confirm_clicked = False
             for attempt in range(1, KUAISHOU_PUBLISH_ATTEMPTS + 1):
                 try:
-                    confirmed = await _click_visible_publish_confirm(page)
-                    if not confirmed:
-                        publish_button = page.get_by_text("发布", exact=True)
-                        if await publish_button.count() == 0:
-                            raise RuntimeError("未找到快手发布按钮")
-                        await publish_button.click()
+                    if not publish_clicked:
+                        confirmed = await _click_visible_publish_confirm(page)
+                        confirm_clicked = confirm_clicked or confirmed
+                        if not confirmed:
+                            publish_button = page.get_by_text("发布", exact=True)
+                            if await publish_button.count() == 0:
+                                raise RuntimeError("未找到快手发布按钮")
+                            await publish_button.click()
+                        # 初始「发布」/确认只要点出去过, 后续超时等待就不再重复点——
+                        # 服务端可能已受理但导航慢, 重复点击有重复发帖风险。
+                        publish_clicked = True
 
                     await asyncio.sleep(1)
-                    await _click_visible_publish_confirm(page)
+                    if not confirm_clicked:
+                        confirm_clicked = await _click_visible_publish_confirm(page)
 
-                    await page.wait_for_url(KUAISHOU_MANAGE_URL_PATTERN, timeout=5000)
+                    await page.wait_for_url(KUAISHOU_MANAGE_URL_PATTERN, timeout=KUAISHOU_PUBLISH_WAIT_TIMEOUT_S * 1000)
                     kuaishou_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
                     break
                 except Exception as exc:
                     last_publish_error = exc
+                    # 上一轮点击可能已提交成功但导航漏检——先认已跳转, 不再重复点发布
+                    if "/article/manage/video" in (page.url or ""):
+                        kuaishou_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
+                        break
                     kuaishou_logger.info(_msg(
                         "🏃", f"小人正在冲刺发布视频（{attempt}/{KUAISHOU_PUBLISH_ATTEMPTS}）: {exc}"
                     ))
@@ -1186,7 +1200,7 @@ class KSNote(KSBaseUploader):
                 if await confirm_button.count() > 0:
                     await confirm_button.click()
 
-                await page.wait_for_url(KUAISHOU_MANAGE_URL_PATTERN, timeout=5000)
+                await page.wait_for_url(KUAISHOU_MANAGE_URL_PATTERN, timeout=KUAISHOU_PUBLISH_WAIT_TIMEOUT_S * 1000)
                 kuaishou_logger.success(_msg("🥳", "图文发布成功，小人开心收工"))
                 break
             except Exception as exc:

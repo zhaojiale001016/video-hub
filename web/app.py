@@ -1220,7 +1220,7 @@ async def import_upload(request: Request, filename: str, line: str = "local",
     import shutil
     size = int(request.headers.get("content-length") or 0)
     free = shutil.disk_usage(str(DATA_DIR)).free
-    min_free = float(C.get_setting(cfg, "min_free_gb", 10) or 10) * (1 << 30)
+    min_free = downloader.min_free_gb(cfg) * (1 << 30)
     if size and free - size < min_free:
         raise HTTPException(507, f"磁盘空间不足: 剩余 {free / (1 << 30):.0f}GB, "
                                  f"传完会低于水位 {min_free / (1 << 30):.0f}GB")
@@ -2224,6 +2224,8 @@ SETTINGS_SCHEMA = {
         "commentary_keywords": list,        # 可覆盖默认解说向关键词(分析/复盘/访谈/纪录片等)
         "submit_api": str, "tencent_content_label": str,
         "cover_hook_text": bool, "cover_strict": bool, "cover_settle_s": float,
+        "sau_upload_min_mb_s": float,       # sau 大文件上传预算的保守速率(MB/s)
+        "sau_upload_timeout_cap_s": int,    # sau 单平台腿超时上限(秒)
         "cover_line_policy": dict,          # {线slug: auto|plain|manual}
         "watermark_enabled": bool,          # 总开关: 关掉时源上配 watermark 也不执行
         "sponsorblock": str,                # off(默认)|remove(切掉)|mark(只标章节) SponsorBlock 净片, 仅 YouTube
@@ -2280,6 +2282,7 @@ _INT_RANGES = {
     ("settings", "stale_days"): (0, 60),
     ("settings", "ready_stale_days"): (0, 60),
     ("settings", "publish_slot_gap_h"): (0, 12),
+    ("settings", "sau_upload_timeout_cap_s"): (1800, 21600),
     ("subtitles", "font_size"): (0, 120),
     ("subtitles", "margin_v"): (0, 200),
     ("llm", "timeout"): (10, 600),
@@ -2295,6 +2298,7 @@ _FLOAT_RANGES = {
     ("settings", "select_w_duration"): (0.0, 1.0),
     ("settings", "select_w_audience"): (0.0, 1.0),
     ("settings", "cover_settle_s"): (0.0, 30.0),
+    ("settings", "sau_upload_min_mb_s"): (0.3, 50.0),
     ("dub", "speed"): (0.5, 2.0),
     ("dub", "max_speed"): (1.0, 3.0),
 }
@@ -2433,7 +2437,7 @@ def put_settings(body: dict = Body(...)):
                 elif typ is float:
                     v = float(v)
                     # 允许 >1 的键按名放行(语速/压缩比/等待秒数); 其余仍是比例语义
-                    if k in ("speed", "max_speed", "cover_settle_s"):
+                    if k in ("speed", "max_speed", "cover_settle_s", "sau_upload_min_mb_s"):
                         if v < 0 or v > 100:
                             raise ValueError("须在 0~100 之间")
                     elif v < 0 or v > 1:

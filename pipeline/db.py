@@ -13,6 +13,11 @@ import threading
 import time
 from pathlib import Path
 
+
+def _today_start() -> int:
+    return int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -522,10 +527,16 @@ class DB:
 
     def published_today(self) -> int:
         """今日已发布数(每日投稿限额用)。片库条目是手动私密上传, 不占公开投稿额度。"""
-        start = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
         return self.conn.execute(
             "SELECT COUNT(*) c FROM items WHERE published_at >= ? AND COALESCE(series_id,0)=0",
-            (start,)).fetchone()["c"]
+            (_today_start(),)).fetchone()["c"]
+
+    def is_published_today(self, item_id: int) -> bool:
+        """该条目是否已计入今日发布数; 补投同一条目不应重复占每日额度。"""
+        row = self.conn.execute(
+            "SELECT 1 x FROM items WHERE id=? AND published_at >= ? AND COALESCE(series_id,0)=0",
+            (item_id, _today_start())).fetchone()
+        return bool(row)
 
     # ── v8 私人片库 ──
     _SERIES_COLS = ("title", "orig_title", "kind", "year", "glossary", "collection", "note", "tid",

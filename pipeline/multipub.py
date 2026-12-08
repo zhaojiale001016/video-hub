@@ -8,6 +8,7 @@ extra_platforms 里 enabled 的平台都会被投递; 支持 sau 全平台
 """
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -227,6 +228,54 @@ def cover_result(output: str) -> tuple[bool | None, str]:
     return state, why
 
 
+# 大文件上传预算: 4K/长片在浏览器自动化平台可远超 30min(#7655: 4.85GB 抖音
+# 传了 30min 仍未完, 被外层硬超时误杀)。按文件大小 + 保守上行速率给预算,
+# 下限仍保持原 30min; cap 防异常配置把一条腿挂到天荒地老。
+SAU_TIMEOUT_FLOOR_S = 1800
+SAU_UPLOAD_OVERHEAD_S = 900          # 进发布页/填文案/封面/发布跳转等固定开销
+SAU_UPLOAD_MARGIN = 1.25             # 网络波动 + 平台服务端受理余量
+SAU_DEFAULT_MIN_MB_S = 1.5
+SAU_DEFAULT_TIMEOUT_CAP_S = 10800    # 3h
+
+
+def _positive_float(v, default: float) -> float:
+    try:
+        out = float(v)
+    except (TypeError, ValueError):
+        return default
+    return out if out > 0 else default
+
+
+def _positive_int(v, default: int) -> int:
+    try:
+        out = int(v)
+    except (TypeError, ValueError):
+        return default
+    return out if out > 0 else default
+
+
+def sau_timeout(item: dict, cfg: dict) -> int:
+    """该条稿件单平台 sau 腿的外层超时预算(秒)。
+
+    小文件保持 1800s 原语义; 大文件按 `settings.sau_upload_min_mb_s`
+    (保守上传速率, 默认 1.5 MB/s)估算传输耗时并加固定开销/余量,
+    最高受 `settings.sau_upload_timeout_cap_s` 限制。文件不可读时退回下限。
+    """
+    try:
+        size = Path(item.get("file_path") or "").stat().st_size
+    except (OSError, TypeError, ValueError):
+        return SAU_TIMEOUT_FLOOR_S
+    rate = _positive_float(C.get_setting(cfg, "sau_upload_min_mb_s",
+                                         SAU_DEFAULT_MIN_MB_S),
+                           SAU_DEFAULT_MIN_MB_S)
+    cap = _positive_int(C.get_setting(cfg, "sau_upload_timeout_cap_s",
+                                      SAU_DEFAULT_TIMEOUT_CAP_S),
+                        SAU_DEFAULT_TIMEOUT_CAP_S)
+    transfer = size / (rate * 1_000_000)
+    need = math.ceil(SAU_UPLOAD_OVERHEAD_S + transfer * SAU_UPLOAD_MARGIN)
+    return max(SAU_TIMEOUT_FLOOR_S, min(cap, need))
+
+
 def _kill_proc_tree(proc: subprocess.Popen) -> None:
     """杀整个进程组(python+node驱动+chromium)。Unix 用 killpg 连锅端;
     Windows 无 killpg 只能杀直接子进程(浏览器靠 playwright 自身退出清理, 同原行为)。"""
@@ -265,7 +314,7 @@ def _run_sau(cmd: list, cwd: str, env: dict, timeout: int) -> tuple:
     return proc.returncode, full, timed_out
 
 
-def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dict:
+def publish_to(platform: str, item: dict, cfg: dict, timeout: int | None = None) -> dict:
     """发布一条到指定平台，返回 {platform,name,ok,msg}。失败不抛异常。"""
     import time as _t
     from . import progress
@@ -358,10 +407,16 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int = 1800) -> dic
         dgo = str(p_cfg.get("declare_original") or "auto")
         if dgo == "always" or (dgo == "auto" and item.get("platform") == "local"):
             env["SAU_TENCENT_DECLARE_ORIGINAL"] = "1"
+    # 上传阶段超时预算与外层 subprocess 共用同一套文件大小感知 budget。
+    # 抖音/快手/小红书上传器读这些 env; 其余平台暂不读但注入无副作用。
+    budget = sau_timeout(item, cfg) if timeout is None else int(timeout)
+    env["SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S"] = str(budget)
+    env["SAU_KS_UPLOAD_TIMEOUT_S"] = str(budget)
+    env["SAU_XHS_UPLOAD_WAIT_TIMEOUT_S"] = str(budget)
     try:
         progress.set_stage(iid, f"{name}投递中", None, "浏览器自动化投稿")
         with jobctl.shield():       # 投递腿不可打断: 安全终止等它出结果, 只有强制终止才杀
-            rc, full, timed_out = _run_sau(cmd, str(sau), env, timeout)
+            rc, full, timed_out = _run_sau(cmd, str(sau), env, budget)
         out = full[-2000:]
         ok = rc == 0 and not timed_out
         cover, why = cover_result(full)

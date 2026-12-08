@@ -23,9 +23,10 @@
 - **多平台独立**: `extra_pub` 记每平台成败; 已成功平台重试时跳过; 全平台成功才自动删文件
 - **保留平台id**: `bilibili`(内置 biliup 通道)/`article`; extra_platforms 键必须 slug
 - **sau 能力矩阵**: `_NO_THUMB/_NO_TAGS/_NO_SCHEDULE/_LAND_THUMB` —— 加平台先查 sau_commands/*.py 的 argparse; `extra_platforms.<pid>.cover="auto"`=平台推荐封面接管
+- **sau 大文件上传预算**: `multipub.sau_timeout` 按文件大小 + `settings.sau_upload_min_mb_s`(默认1.5MB/s)估算单平台腿超时, 下限1800s、上限 `sau_upload_timeout_cap_s`(默认10800s), 并注入抖音/快手/小红书上传器 env; 不要再回到固定1800s——4K长片仍在传时会被误杀。快手发布跳转等待走 `SAU_KS_PUBLISH_WAIT_TIMEOUT_S`(默认60s), 重试前必须先认 manage URL, 防重复点发布
 - **封面策略按线**: `downloader.cover_policy(cfg, line)` 读 `settings.cover_line_policy`(auto/plain/manual); `build_covers(as_is=True)` = 用户自带封面原样用。manual 线 publish 不自愈抽帧, 无封面直接 PublishError
 - **封面守卫**: sau 四平台(快手/视频号/抖音/小红书) `set_thumbnail` 走 `vendor/sau/utils/cover_guard.py`——重试后打 `[SAU_COVER] ok|failed|partial` 标记, `multipub.cover_result` 解析进 `extra_pub.<pid>.cover`; `cover_strict`(默认开)时失败在发布前中止该腿。新接平台的上传器要么接守卫, 要么 cover 记账为未知(缺键)
-- **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`
+- **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`。`DiskLowError`(磁盘水位不足)是环境级闸门不是稿件失败: 首轮到立即中止本轮, 条目状态不动且不加 `retries`
 - **代理语义**: yt-dlp 不显式传 `proxy` 时会隐式拾取 macOS 系统代理; `_base_opts` 恒传 `settings.proxy`/`https_proxy`, 两者都空时传 `""` 强制直连——坏系统代理会把轮询/下载拖成 `SSL: UNEXPECTED_EOF_WHILE_READING`
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护
@@ -55,7 +56,7 @@
 - **schema 变更**: 只往 `db.MIGRATIONS` 末尾追加(下标+1=版本号), 不改旧条目
 - **内容线自由**: `line` 任意小写 slug, 字幕策略/missions.match/llm.line_styles 同名 key 联动
 - **B站域失败不阻断**: B站环节失败只记 extra_pub.bilibili, 其余平台照常; 同名/限额是条目级, 撞稿是**逐腿级**——撞车检测只比对该平台自家语料(B站有≠抖音有), 命中只摘出命中平台腿(记 `extra_pub.<pid>.collision`), 其余腿照常投递; 全部目标腿都撞才拦整个发布; 只搜实际勾选的平台(不勾B站不搜B站); 下载前预检只在可检索目标全覆盖(=单平台投放)时整跳, 多平台稿留待发布逐腿拦
-- **published 不可 PATCH**(与线上稿件脱节), publish() 对 published 放行是为补投(去重保护)
+- **published 不可 PATCH**(与线上稿件脱节), publish() 对 published 放行是为补投(去重保护); 已计入今日 `published_at` 的条目补投不重复占 `daily_upload_limit`, 全新条目仍受限额
 - **闲时窗**: `settings.idle_window="HH:MM-HH:MM"`(可跨零点)只 gate **自动**下载(process_new_items); 手动下载/发布/轮询不受限。`downloader.idle_window_open` 是判定入口
 - **配音腿**: `dub.enabled` 时 process_new_items 烧录后跑 `dubbing.maybe_dub` → 出 `video_dub.mp4` 并换 `file_path`(只换音轨不重编码); `video_dub` 文件名是防重跑守卫。三级开关: `dub.lines` 线级 → `items.dub_policy` 条目级(on盖过线关/off否决) → `dubbing.suitability` 自动适配性(口播过少/太短自动跳过, policy=on 时让位); 后端 edge/minimax/doubao/kokoro 可拔插
 - **抖音源**: `sources[].kind: douyin` 或 url 为 douyin.com 域名 → `poll`/`download` 走 `douyin_src` 而非 yt-dlp; 用户主页订阅需 `douyin_cookie`(或环境变量), 单条视频/图集链接免 cookie

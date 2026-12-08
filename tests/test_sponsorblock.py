@@ -138,7 +138,7 @@ def test_quality_floor_marks_item_skipped_not_failed(tmp_path, monkeypatch):
                           "source_id": "x", "source_url": "https://youtube.com/watch?v=x",
                           "orig_title": "t"})
     cfg = {"settings": {"download_dir": str(tmp_path / "dl"), "precheck_before_download": False,
-                        "daily_download_limit": 0}}
+                        "daily_download_limit": 0, "min_free_gb": 0}}
     monkeypatch.setattr(downloader, "download_item",
                         lambda item, cfg: (_ for _ in ()).throw(downloader.QualityFloorError("清晰度低于源下限 720p")))
     out = downloader.process_new_items(cfg, db, item_ids=[iid], ignore_cap=True)

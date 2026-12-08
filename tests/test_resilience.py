@@ -57,7 +57,8 @@ def test_youtube_botwall_detection_covers_wording_variants(msg):
 
 # ---------- 下载熔断 ----------
 
-CFG = {"settings": {"precheck_before_download": False, "daily_download_limit": 0}}
+CFG = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                    "min_free_gb": 0}}      # 单测关闭水位, 结果不依赖宿主机剩余磁盘
 
 
 def test_network_outage_breaks_batch_and_keeps_items_queued(db, monkeypatch):
@@ -169,6 +170,44 @@ def test_cookie_load_failure_aborts_without_mass_failing_queue(db, monkeypatch):
     assert db.counts() == {"new": len(ids)}
 
 
+def test_zero_min_free_gb_disables_waterline():
+    """显式 0 是关闭水位, 不能被 `or 10` 吃成默认值。"""
+    assert downloader.min_free_gb({"settings": {}}) == 10
+    assert downloader.min_free_gb({"settings": {"min_free_gb": 0}}) == 0
+    assert downloader._disk_low_message({"settings": {"min_free_gb": 0}}) == ""
+
+
+def test_disk_waterline_aborts_before_download_and_keeps_queue(db, tmp_path):
+    """磁盘水位不足是环境级闸门: 不进入逐条下载, 更不能把整队刷成 failed。"""
+    ids = _add(db, 6)
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "download_dir": str(tmp_path / "dl"), "min_free_gb": 10 ** 9}}
+    res = downloader.process_new_items(cfg, db, item_ids=ids)
+    assert not (tmp_path / "dl").exists()       # 水位闸门必须在建目录/联网下载前生效
+    assert len(res) == 1 and res[0]["id"] is None
+    assert "磁盘剩余" in res[0]["error"] and "本轮中止" in res[0]["error"]
+    assert db.counts() == {"new": len(ids)}
+    first = db.get(ids[0])
+    assert first["retries"] == 0 and "条目留队" in first["fail_reason"]
+    assert all(not db.get(i)["fail_reason"] for i in ids[1:])
+
+
+def test_disk_low_midbatch_aborts_without_mass_failing_queue(db, monkeypatch):
+    """批处理途中磁盘跌破水位(或有并发写入)同样首条中止, 后续条目原样留队。"""
+    ids = _add(db, 6)
+    calls = []
+
+    def boom(item, cfg):
+        calls.append(item["id"])
+        raise downloader.DiskLowError("磁盘剩余 8GB < 10GB，先清理再下")
+    monkeypatch.setattr(downloader, "download_item", boom)
+    res = downloader.process_new_items(CFG, db)
+    assert len(calls) == 1
+    assert "本轮中止" in res[-1]["error"] and res[-1]["id"] is None
+    assert db.counts() == {"new": len(ids)}
+    assert all(db.get(i)["retries"] == 0 for i in ids)
+
+
 def test_poll_source_invalid_cookies_browser_is_source_error_not_crash(db):
     src = {"name": "s", "url": "https://www.youtube.com/@x", "kind": "youtube"}
     out = downloader.poll_source(src, {"settings": {"cookies_browser": "netscape"}}, db)
@@ -253,6 +292,38 @@ def test_publish_survives_crash_between_legs(db, monkeypatch, tmp_path):
     uploader.publish(iid, cfg, db)
     assert legs == ["kuaishou", "tencent", "tencent"]        # 快手没被重投
     assert db.get(iid)["status"] == "published"
+
+
+def test_same_day_republish_does_not_consume_daily_quota(db, monkeypatch, tmp_path):
+    """#7655 回归: 已计入今日额度的 published 条目补投未完成平台,
+    不会再让「今日发布条目数」+1, 不应被 4/4 这类已满水位误拦。
+    全新条目仍照常受限额。"""
+    cfg = {"settings": {"precheck_before_download": False, "daily_upload_limit": 1},
+           "extra_platforms": {"kuaishou": {"enabled": True}, "tencent": {"enabled": True}}}
+    (iid,) = _add(db, 1)
+    v = tmp_path / "v.mp4"; v.write_bytes(b"x")
+    c = tmp_path / "c.jpg"
+    from PIL import Image
+    Image.new("RGB", (640, 360), (200, 200, 200)).save(c)
+    db.update(iid, status="ready", title="标题", file_path=str(v), cover_path=str(c),
+              pub_platforms=json.dumps(["kuaishou", "tencent"]),
+              extra_pub=json.dumps({"kuaishou": {"ok": True, "name": "快手"}}))
+    db.mark_published(iid, "", "首轮B站外补投")     # 今天已占 1/1
+    monkeypatch.setattr(multipub, "logged_in", lambda c, p: True)
+    legs = []
+
+    def ok_leg(p, item, cfg, timeout=1800):
+        legs.append(p)
+        return {"platform": p, "name": p, "ok": True, "msg": "ok"}
+    monkeypatch.setattr(multipub, "publish_to", ok_leg)
+    uploader.publish(iid, cfg, db)
+    assert legs == ["tencent"]                      # 只补投缺的平台, 未被 1/1 拦下
+
+    (fresh,) = _add(db, 1, source_id="fresh-id", source_url="fresh-url")
+    db.update(fresh, status="ready", title="新稿", file_path=str(v), cover_path=str(c),
+              pub_platforms=json.dumps(["tencent"]))
+    with pytest.raises(uploader.PublishError, match="每日投稿上限"):
+        uploader.publish(fresh, cfg, db)            # 新稿仍占额度, 不能借道放行
 
 
 def test_failed_sau_retry_keeps_published(db, monkeypatch, tmp_path):
@@ -493,5 +564,6 @@ def test_interrupted_downloaded_items_resume_before_new_queue(db, monkeypatch):
                                            (_ for _ in ()).throw(RuntimeError("Private video")))[1])
     downloader.process_new_items({"settings": {"precheck_before_download": False,
                                                 "daily_download_limit": 0,
+                                                "min_free_gb": 0,
                                                 "download_mix_lines": True}}, db)
     assert calls[0] == half and fresh in calls

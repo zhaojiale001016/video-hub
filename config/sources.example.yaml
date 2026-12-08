@@ -54,7 +54,7 @@ settings:
   per_source_poll_cap: 15        # 每源每轮发现上限(防单一搜索源刷爆队列)
   poll_line_queue_cap: 4         # 单线待下载水位: 待下载达此数该线休渔, 防高产线挤占多样性; 0=关
   # poll_queue_cap: 0            # 总待下载水位(兜底总闸), 默认 0=关; 多内容线建议设为每日下载量×3~4
-  min_free_gb: 10                # 磁盘剩余低于此值暂停下载
+  min_free_gb: 10                # 磁盘剩余低于此值暂停下载; 0=关闭
   precheck_before_download: true # 下载前先按目标平台搜撞稿(B站/YouTube可搜), ≥85%相似直接跳过
   # idle_window: "02:00-07:00"   # 闲时窗: 自动下载(含转写/烧录等重活)只在窗内跑,
                                 # 支持跨零点; 轮询/发布/手动下载不受限
@@ -63,6 +63,8 @@ settings:
                                 # mark = 只标章节不删(无损不增耗时); 不配/off = 不动
   # sponsorblock_cats: [sponsor, selfpromo, interaction, intro, outro]  # 切掉类别(默认值即此)
   # sau_headed_platforms: []     # 高级兜底: 整服务级有头浏览器平台名单; 优先用 extra_platforms.<平台>.headed
+  # sau_upload_min_mb_s: 1.5   # sau 大文件上传预算的保守速率; 调小=给慢上行更久
+  # sau_upload_timeout_cap_s: 10800  # sau 单平台腿超时上限(秒), 默认 3h
   # douyin_cookie: ""            # 抖音用户主页订阅源必填(或环境变量 DOUYIN_COOKIE);
                                 # 单条视频/图集链接源不需要
   # notify:                      # 多渠道推送: 配哪个渠道推哪个, 全可选

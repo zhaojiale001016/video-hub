@@ -307,6 +307,75 @@ def test_extra_results_keeps_cover_flags():
     assert "cover" not in out["weibo"]
 
 
+# ---------- sau 大文件上传预算 ----------
+
+def _timeout_env_for(platform, item, cfg=None):
+    captured = {}
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
+        captured["env"] = env or {}
+        captured["timeout"] = timeout
+        return (0, "ok\n", False)
+    with patch.object(multipub, "_run_sau", fake_run):
+        multipub.publish_to(platform, item, cfg or {"settings": {}})
+    return captured
+
+
+def test_sau_timeout_small_file_keeps_floor(tmp_path):
+    v = tmp_path / "small.mp4"
+    v.write_bytes(b"x" * 1024)
+    got = _timeout_env_for("douyin", _item(file_path=str(v)))
+    assert got["timeout"] == 1800
+    assert int(got["env"]["SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S"]) == 1800
+
+
+def test_sau_timeout_scales_for_large_file(tmp_path):
+    """#7655 回归: 4.85GB 大文件上传超 30min 仍在传, 外层固定 1800s 会误杀。"""
+    v = tmp_path / "large.mp4"
+    with v.open("wb") as f:
+        f.truncate(4_851_572_883)      # sparse file, 不真占 4.8GB
+    got = _timeout_env_for("douyin", _item(file_path=str(v)))
+    assert got["timeout"] > 3600
+    assert int(got["env"]["SAU_DY_UPLOAD_PROGRESS_TIMEOUT_S"]) == got["timeout"]
+
+
+def test_sau_timeout_passed_to_kuaishou_and_xhs(tmp_path):
+    v = tmp_path / "large.mp4"
+    with v.open("wb") as f:
+        f.truncate(4_851_572_883)
+    ks = _timeout_env_for("kuaishou", _item(file_path=str(v)))
+    xhs = _timeout_env_for("xiaohongshu", _item(file_path=str(v)))
+    assert int(ks["env"]["SAU_KS_UPLOAD_TIMEOUT_S"]) == ks["timeout"] > 3600
+    assert int(xhs["env"]["SAU_XHS_UPLOAD_WAIT_TIMEOUT_S"]) == xhs["timeout"] > 3600
+
+
+def test_sau_timeout_respects_cap_and_explicit_override(tmp_path):
+    v = tmp_path / "large.mp4"
+    with v.open("wb") as f:
+        f.truncate(4_851_572_883)
+    cfg = {"settings": {"sau_upload_min_mb_s": 0.3,
+                        "sau_upload_timeout_cap_s": 7200}}
+    got = _timeout_env_for("douyin", _item(file_path=str(v)), cfg)
+    assert got["timeout"] == 7200
+
+    captured = {}
+    def fake_run(cmd, cwd=None, env=None, timeout=None):
+        captured["timeout"] = timeout
+        return (0, "ok\n", False)
+    with patch.object(multipub, "_run_sau", fake_run):
+        multipub.publish_to("douyin", _item(file_path=str(v)), {"settings": {}}, timeout=123)
+    assert captured["timeout"] == 123
+
+
+def test_kuaishou_publish_wait_is_configurable_and_not_five_seconds():
+    """大文件点发布后后台受理慢, 5s 跳转等待会误败且诱发重复点击。"""
+    src = (Path(__file__).resolve().parent.parent /
+           "vendor/sau/uploader/ks_uploader/main.py").read_text(encoding="utf-8")
+    assert "SAU_KS_PUBLISH_WAIT_TIMEOUT_S" in src
+    assert "timeout=KUAISHOU_PUBLISH_WAIT_TIMEOUT_S * 1000" in src
+    assert "publish_clicked" in src       # 超时重试不再重复点「发布」
+    assert "/article/manage/video" in src
+
+
 # ---------- 超时杀进程组(防 chromium 僵尸) ----------
 
 def _pid_alive(pid: int) -> bool:

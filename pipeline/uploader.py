@@ -82,9 +82,11 @@ def _to_bytes(v: str, unit: str) -> float:
                        "TiB": 2**40, "KB": 1e3, "MB": 1e6, "GB": 1e9}.get(unit, 1)
 
 
-def check_daily_limit(db: DB, cfg: dict):
+def check_daily_limit(db: DB, cfg: dict, item_id: int = 0):
     limit = int(C.get_setting(cfg, "daily_upload_limit", 3))
     done = db.published_today()
+    if item_id and done and db.is_published_today(item_id):
+        done -= 1          # 补投已计入今日额度的同一条目, 不重复占名额
     if done >= limit:
         raise PublishError(f"已达每日投稿上限 {done}/{limit}")
 
@@ -320,7 +322,7 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
                 raise PublishError(
                     f"标题与已发布 #{dup['id']} 高度相似(全平台拦截), 请改标题或跳过")
     if not in_series:               # 片库分集手动私密上传, 不占也不受公开投稿日限额
-        check_daily_limit(db, cfg)      # 全局限额: sau-only 稿件同样受控
+        check_daily_limit(db, cfg, item_id)  # 全局限额: sau-only 稿件同样受控
     # 本地原创稿不做撞稿预检: 它防的是"搬别人搬过的稿", 拿自己的原创标题去搜
     # 只会被别人的相似标题误拦(≥autoskip 还会自动删文件)。同名自查上面照常生效
     if not force and not done and item.get("platform") != "local":      # 撞稿预检: 各目标平台逐平台搜

@@ -188,7 +188,7 @@ const SGROUPS = [
   ["settings.per_source_poll_cap", "单源发现封顶", "int", "默认 15"],
   ["settings.poll_line_queue_cap", "单线待下载水位", "int", "默认 4: 待下载达此数该线休渔, 防高产线挤占多样性"],
   ["settings.poll_queue_cap", "总待下载水位", "int", "默认 0=关, 兜底总闸"],
-  ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载"],
+  ["settings.min_free_gb", "磁盘水位 (GB)", "int", "默认 10, 低于则暂停下载; 0 = 关闭"],
   ["settings.line_icons", "内容线图标", "dict", 'JSON: 线名 → ["emoji","显示名","badge样式(可选)"]'],
  ]],
  ["sched", "限额与调度", [
@@ -227,6 +227,8 @@ const SGROUPS = [
   ["settings.sponsorblock", "SponsorBlock 净片", "sel:off|remove|mark", "仅 YouTube(众包段库): remove=切掉广告/求三连段, mark=只标章节不删"],
   ["settings.sponsorblock_cats", "净片类别", "csv", "默认 sponsor,selfpromo,interaction,intro,outro"],
   ["settings.cover_settle_s", "封面落账等待 (秒)", "float", "默认 3: 封面确认后到点「发布」之间的等待"],
+  ["settings.sau_upload_min_mb_s", "上传保底速率 (MB/s)", "float", "默认 1.5: sau 平台按文件大小延长上传预算, 防大文件慢上行被误杀"],
+  ["settings.sau_upload_timeout_cap_s", "单平台超时上限 (秒)", "int", "默认 10800(3小时); 仅快手/抖音/小红书等浏览器自动化平台"],
   ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组"],
   ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],
   ["settings.sau_headed_platforms", "有头浏览器平台", "csv", "高级兜底: 这些 sau 平台弹真实浏览器便于人工过验证码; 优先用「平台」页分平台 headed"],
@@ -434,7 +436,7 @@ VIEWS.settings = {
         ${SGROUPS.map(([id, t, items]) => `<section class="card set-sec ${id === setSec ? "" : "hidden"}" id="sec-${id}"><div class="card-h">${t}</div>
           <div class="card-b">${items.map(f => settingField(...f)).join("")}</div></section>`).join("")}
         <div class="savebar"><span class="tag warn hidden" id="setDirty">有未保存的修改</span>
-          <span class="muted small">保存后新任务立即生效，无需重启</span><div class="grow"></div>
+          <span class="muted small">保存后新任务立即生效，无需重启；运行中的任务按启动时配置跑完</span><div class="grow"></div>
           <button class="btn" onclick="setDiscard()">放弃修改</button>
           <button class="btn primary" onclick="saveSettings(this)">${ic("save")}保存设置</button></div>
       </div></div></div>`;
@@ -515,7 +517,7 @@ async function saveSettings(btn) {
     await ensurePlats(true);
     _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now();
     setDirty = false; $("setDirty")?.classList.add("hidden");
-    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 即时生效`, "ok");
+    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 新任务即时生效`, "ok");
     loadStats();
   });
 }

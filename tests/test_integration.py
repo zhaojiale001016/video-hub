@@ -430,6 +430,7 @@ def test_settings_dub_and_notify_roundtrip(app_client, monkeypatch, tmp_path):
         "dub": {"enabled": True, "speed": 1.2, "max_speed": 1.8, "bg_volume": 0,
                 "backend": "edge", "lines": {"music": False}},
         "settings": {"idle_window": "22:00-06:00", "cover_settle_s": 5,
+                     "sau_upload_min_mb_s": 1.5, "sau_upload_timeout_cap_s": 7200,
                      "notify": {"bark": "https://api.day.app/k/"}}})
     assert r.status_code == 200, r.text
     got = c.get("/api/settings").json()
@@ -437,6 +438,8 @@ def test_settings_dub_and_notify_roundtrip(app_client, monkeypatch, tmp_path):
     assert got["dub"]["bg_volume"] == 0 and got["dub"]["lines"] == {"music": False}
     assert got["settings"]["idle_window"] == "22:00-06:00"
     assert got["settings"]["cover_settle_s"] == 5
+    assert got["settings"]["sau_upload_min_mb_s"] == 1.5       # >1 的速率键不能被比例校验误拦
+    assert got["settings"]["sau_upload_timeout_cap_s"] == 7200
     assert got["settings"]["notify"]["bark"] == "https://api.day.app/k/"
     # 比例语义的键仍卡 0~1
     assert c.put("/api/settings", json={"dub": {"bg_volume": 3}}).status_code == 400
@@ -969,6 +972,8 @@ def test_settings_domain_validation_ranges(app_client, monkeypatch):
     assert c.put("/api/settings", json={"settings": {"auto_poll_interval_min": 5}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"precheck_threshold": 0.2}}).status_code == 400
     assert c.put("/api/settings", json={"dub": {"speed": 3}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"sau_upload_min_mb_s": 0.1}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"sau_upload_timeout_cap_s": 60}}).status_code == 400
     # dub.pitch 允许负值(低沉音调), 不能被通用"整数不能为负"误拦
     old_pitch = (webapp.cfg.get("dub") or {}).get("pitch")
     try:

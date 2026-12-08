@@ -29,6 +29,10 @@ class QualityFloorError(RuntimeError):
 class CookieConfigError(ValueError):
     """cookies_browser 配置非法——环境级故障, 不该逐条刷死队列。"""
 
+
+class DiskLowError(RuntimeError):
+    """磁盘水位不足——环境级闸门, 不是单条稿件失败。"""
+
 # SponsorBlock 默认切掉类别: 赞助广告/自我推广/求三连互动/片头/片尾(众包库仅覆盖 YouTube)
 SB_DEFAULT_CATS = ["sponsor", "selfpromo", "interaction", "intro", "outro"]
 
@@ -255,18 +259,37 @@ def _format_selector(max_h: int, min_h: int = 0) -> str:
             f"bv*{ceil}+ba/b{ceil}/b")
 
 
+def _download_root(cfg: dict) -> Path:
+    return Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
+
+
+def min_free_gb(cfg: dict) -> float:
+    """磁盘水位。缺省 10GB; 显式 0 = 关闭(不能用 or 把 0 吃成默认值)。"""
+    v = C.get_setting(cfg, "min_free_gb", 10)
+    return 10.0 if v in (None, "") else float(v)
+
+
+def _disk_low_message(cfg: dict) -> str:
+    """磁盘水位不足时返回可读原因; 够用时返回空串。"""
+    min_free = min_free_gb(cfg)
+    if min_free <= 0:
+        return ""
+    root = _download_root(cfg)
+    free_gb = shutil.disk_usage(str(root if root.exists() else ".")).free / (1 << 30)
+    if free_gb >= min_free:
+        return ""
+    return f"磁盘剩余 {free_gb:.0f}GB < {min_free}GB，先清理再下"
+
+
 def download_item(item: dict, cfg: dict) -> dict:
     """下载视频+封面+字幕到 data/downloads/<id>/，返回文件路径。"""
     if item.get("platform") == "local":
         # local 条目(本地导入/clip 转条目)的内容只存在于本机——source_url 可能是
         # clip 继承的母片链接, 放行重下会把母片全片拉下来覆盖剪辑语义
         raise RuntimeError("本地稿件的视频文件已清理, 无处可重下——请重新导入原文件(同内容会复活本条目)")
-    item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(item["id"])
-    import shutil
-    free_gb = shutil.disk_usage(str(item_dir.parent if item_dir.parent.exists() else ".")).free / (1 << 30)
-    min_free = float(C.get_setting(cfg, "min_free_gb", 10) or 10)
-    if free_gb < min_free:
-        raise RuntimeError(f"磁盘剩余 {free_gb:.0f}GB < {min_free}GB，先清理再下")
+    item_dir = _download_root(cfg) / str(item["id"])
+    if msg := _disk_low_message(cfg):
+        raise DiskLowError(msg)
     item_dir.mkdir(parents=True, exist_ok=True)
     src = C.get_source(cfg, item.get("source_name") or "") or {}
     min_h = int(src.get("min_height") or 0)
@@ -812,9 +835,10 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             jobctl.begin_item(item["id"], idx, len(items))
             if progress:
                 progress(f"[{idx}/{len(items)}] 下载 #{item['id']} {item['orig_title'][:40]}")
+            has_file = bool(item.get("file_path") and Path(item["file_path"]).exists())
             # 撞稿预检前移: 下载前先按目标平台搜相似稿, 高相似直接跳过省下载+转写+烧录
             if (C.get_setting(cfg, "precheck_before_download", True)
-                    and not (item.get("file_path") and Path(item["file_path"]).exists())):
+                    and not has_file):
                 from . import precheck, progress as prog, uploader as _up
                 prog.set_stage(item["id"], "撞稿预检中")
                 req = _up.required_platforms(item, cfg)
@@ -836,7 +860,7 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                         continue
                     log.info("#%s 撞稿[%s](%.0f%%)但其他平台可投, 留待发布逐腿拦截",
                              item["id"], hit.get("platform", ""), hit["sim"] * 100)
-            if not (item.get("file_path") and Path(item["file_path"]).exists()):
+            if not has_file:
                 yt_attempt = is_yt
                 files = download_item(item, cfg)
                 db.update(item["id"], status="downloaded",
@@ -893,6 +917,16 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         except Exception as e:
             reason = errfmt.summarize(e, 300)
             tries = int(item.get("retries") or 0) + 1
+            if isinstance(e, DiskLowError):
+                # 水位不足是整批的环境闸门: 继续往下只会把每条都刷成同一个失败。
+                # 当前条不增加 retries——它不是稿件级失败, 清磁盘/调水位后下轮直接重跑。
+                msg = f"{str(e)}；本轮中止，条目留队(清理磁盘或调低磁盘水位后重跑)"
+                db.update(item["id"], fail_reason=msg[:300])
+                log.warning("download: %s", msg)
+                results.append({"id": None, "ok": False, "error": msg})
+                if progress:
+                    progress(msg)
+                break
             if _cookie_env_error(e):
                 # 浏览器配置名写错/钥匙串拒绝/浏览器不存在会让每条都以同一方式失败;
                 # 这是环境级故障, 首条即中止并留队, 不把整队刷成 failed。
