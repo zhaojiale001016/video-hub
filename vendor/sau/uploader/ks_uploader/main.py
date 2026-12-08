@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,10 @@ KUAISHOU_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 KUAISHOU_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
 KUAISHOU_UPLOAD_TIMEOUT_SECONDS = 3600  # 原480对大文件不够;1500对~350MB+慢上行仍不够(#10 25min未传完),提到60分钟
 KUAISHOU_PUBLISH_ATTEMPTS = 3
+# [video-hub patch] 上传限额配置竞态防护: 等真实配置生效的预算 & 拒收后重选次数
+KUAISHOU_CONFIG_WAIT_S = int(os.getenv("SAU_KS_CONFIG_WAIT_S", "20"))
+KUAISHOU_RESELECT_RETRIES = int(os.getenv("SAU_KS_RESELECT_RETRIES", "2"))
+_KS_REJECT_KEYS = ("超过最大限制", "重新选择视频文件")
 
 
 def _msg(emoji: str, text: str) -> str:
@@ -55,17 +60,63 @@ async def _dump_page_debug(page, tag: str) -> str:
     return str(base.resolve())
 
 
-async def _wait_desc_form(page: Page, timeout_s: float = 600) -> None:
+async def _wait_upload_config_ready(page: Page, timeout_s: float = KUAISHOU_CONFIG_WAIT_S) -> None:
+    """[video-hub patch] 等快手上传限额配置生效再选文件。
+
+    实测(2026-12-08, #7622 事故): 发布页内置兜底限额 15分钟/4GB, 账号真实限额
+    (该号 1小时/12GB) 靠 /video/pc/upload/config 异步返回后覆盖。配置没到就选文件,
+    页面按兜底校验——15分钟以上的片直接弹「选择视频时长超过最大限制, 请重新选择
+    视频文件」被拒收, 编辑表单永不渲染, 外层空转十分钟还报错原因(上传通道可能未就绪)。
+    规则区「支持时长X以内」文案是配置落地的可见信号: 出现非兜底时长才算就绪。
+    超时放行不阻断(真实限额恰为15分钟的账号兜底即真值), 漏网竞态由
+    _wait_desc_form 的拒收重选兜底。
+    """
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while asyncio.get_running_loop().time() < deadline:
+        try:
+            txt = await page.evaluate("() => (document.body.innerText || '')")
+            m = re.search(r"支持时长\s*([^，,]{1,12}?)\s*以内", txt or "")
+            if m and m.group(1) != "15分钟":
+                kuaishou_logger.info(_msg("🧭", f"快手上传限额已生效: {m.group(1)}"))
+                return
+        except Exception:
+            pass
+        await asyncio.sleep(1)
+    kuaishou_logger.warning(_msg(
+        "😵", "快手上传限额配置迟迟未生效, 按现状继续(超长稿件可能被按兜底15分钟误拒)"))
+
+
+async def _ks_visible_reject_text(page) -> str:
+    """[video-hub patch] 抓快手客户端拒收 toast 原文(只活~3s), 抓不到返回空串。"""
+    try:
+        txt = await page.evaluate("() => (document.body.innerText || '')")
+    except Exception:
+        return ""
+    for line in (txt or "").splitlines():
+        t = line.strip()
+        if t and len(t) < 130 and any(k in t for k in _KS_REJECT_KEYS):
+            return t
+    return ""
+
+
+async def _wait_desc_form(page: Page, timeout_s: float = 600, reselect=None) -> None:
     """等快手编辑表单渲染出来再动手。
 
     实测(2026-12): 文件选择后表单渲染是异步的, 大文件/慢网络/风控叠加时可拖到
     几十秒甚至更久; 纯 dropzone 状态没有任何 contenteditable。旧流程设完文件
     ~4s 就开始找描述区, 4策略x8s≈36s 窗口内表单没出来就直接判死——偶发翻车。
     这里按上传同级预算等表单出现, 命中风控弹窗照旧等扫码。
+
+    [video-hub patch] 客户端拒收快速失败+自愈: 文件被按兜底限额误拒时
+    (「选择视频时长超过最大限制」toast 只活~3s), 不再空转十分钟等死——
+    命中先等几秒让限额配置落地, 经 reselect 回调重新选文件(此刻校验按真实
+    限额走, 大概率放行); 重选次数用尽仍被拒则带 toast 原文抛出真实原因。
     """
     deadline = asyncio.get_running_loop().time() + timeout_s
     editor = page.locator("div[contenteditable='true']").first
     warned = False
+    reject_seen = ""
+    reselect_left = KUAISHOU_RESELECT_RETRIES if reselect else 0
     while asyncio.get_running_loop().time() < deadline:
         try:
             if await editor.count() and await editor.is_visible():
@@ -78,11 +129,26 @@ async def _wait_desc_form(page: Page, timeout_s: float = 600) -> None:
                 continue
         except Exception:
             pass
+        rejected = await _ks_visible_reject_text(page)
+        if rejected:
+            reject_seen = rejected
+            if reselect_left > 0:
+                reselect_left -= 1
+                kuaishou_logger.warning(_msg(
+                    "😵", f"快手拒收文件({rejected}), 等限额配置生效后重选文件(剩{reselect_left}次)"))
+                await asyncio.sleep(4)
+                try:
+                    await reselect()
+                except Exception as exc:  # noqa: BLE001
+                    kuaishou_logger.warning(_msg("😵", f"重新选择文件失败: {str(exc)[:100]}"))
+                continue
+            raise RuntimeError(f"快手客户端拒收视频文件: {rejected}")
         if not warned:
             kuaishou_logger.info(_msg("⏳", "编辑表单还没渲染出来, 小人等着"))
             warned = True
-        await asyncio.sleep(3)
-    raise TimeoutError("等待快手编辑表单渲染超时(上传通道可能未就绪)")
+        await asyncio.sleep(2)
+    hint = f"——页面曾提示: {reject_seen}" if reject_seen else ""
+    raise TimeoutError(f"等待快手编辑表单渲染超时(文件可能未被平台受理){hint}")
 
 
 async def _focus_desc_editor(page) -> None:
@@ -845,8 +911,21 @@ class KSVideo(KSBaseUploader):
             kuaishou_logger.info(_msg("🧭", "小人正在赶往快手上传主页"))
             await page.wait_for_url(KUAISHOU_UPLOAD_URL_PATTERN)
 
+            # [video-hub patch] 选文件前先等真实限额配置落地, 避免按兜底15分钟误拒
+            await _wait_upload_config_ready(page)
+
             upload_button = page.locator("button[class^='_upload-btn']")
             await upload_button.wait_for(state="visible", timeout=10000)
+
+            async def _reselect_file() -> None:
+                # [video-hub patch] 拒收后页面回到初始 dropzone, 重新走一遍选择流程
+                btn = page.locator("button[class^='_upload-btn']")
+                await btn.wait_for(state="visible", timeout=8000)
+                async with page.expect_file_chooser() as fc_info:
+                    await btn.click()
+                fc = await fc_info.value
+                await fc.set_files(self.file_path)
+                kuaishou_logger.info(_msg("🔄", "已重新选择文件, 再看平台受不受理"))
 
             async with page.expect_file_chooser() as fc_info:
                 await upload_button.click()
@@ -869,7 +948,8 @@ class KSVideo(KSBaseUploader):
             # 风控「扫码验证」弹窗会挡住整个发布页: 上传停在 0%, 键盘输入全落空。
             # 打字前等弹窗消失(有头模式由用户扫码), 打完回读编辑器校验真打上了
             # 大文件/慢网络下表单渲染滞后: 先等表单出来再进重试循环
-            await _wait_desc_form(page)
+            # [video-hub patch] 传入重选回调: 文件被兜底限额误拒时自动重选自愈
+            await _wait_desc_form(page, reselect=_reselect_file)
             typed = ""
             for attempt in range(1, 4):
                 await _wait_verify_modal_gone(page)

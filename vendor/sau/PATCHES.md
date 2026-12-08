@@ -23,6 +23,7 @@
 | `utils/cover_guard.py` | 新增共享 `file_luminance`/`remote_luminance`(带会话远程图下载算亮度) | 结果级封面核验的共用件, 其他平台上传器接入 `[SAU_COVER_LIVE]` 协议时直接复用(douyin/tencent/xhs 发布后落点非作品列表, 待对照真实页面再接) |
 
 | `uploader/ks_uploader/main.py` | 新增 `_wait_desc_form`: 填描述前等编辑表单渲染出来(上限10min, 命中扫码验证照常等); 描述区定位失败纳入3次重试循环不再直接中止 | 实测大文件/慢加载下表单渲染滞后: 文件选择后~4s即找描述区, 4策略×8s≈36s窗口内表单没出就判死——两次失败后重试又成功, 纯偶发竞速; 定位异常原会直接抛出绕过外层重试 |
+| `uploader/ks_uploader/main.py` | 新增 `_wait_upload_config_ready`: 选文件前等上传限额配置生效(上限`SAU_KS_CONFIG_WAIT_S`默认20s, 规则区「支持时长X以内」文案非兜底15分钟即就绪, 超时放行); `_wait_desc_form` 加拒收快速失败+自愈: 命中「超过最大限制/重新选择视频文件」toast(只活~3s)先等4s让配置落地再经 reselect 回调重选文件(`SAU_KS_RESELECT_RETRIES`默认2次), 用尽仍拒带原文抛 `RuntimeError`; 轮询间隔 3s→2s; 超时错误带上曾出现的拒收文案 | #7622 事故: 发布页内置兜底限额15分钟/4GB, 账号真实限额(1小时/12GB)靠 `/video/pc/upload/config` 异步覆盖; 配置没到就选文件按兜底校验, 921s 片(超兜底21s)被弹「选择视频时长超过最大限制」拒收→表单永不渲染→外层空转10分钟还报「上传通道可能未就绪」假原因; 竞态复现证据: 阻断 config 接口后规则文案退化为15分钟/4GB 且选文件即弹拒收 toast |
 
 ## 本地集成约定（非补丁，是依赖关系）
 
