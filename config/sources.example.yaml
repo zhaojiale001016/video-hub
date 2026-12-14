@@ -17,15 +17,20 @@ settings:
   # 与 cookies_file 可同时配置, yt-dlp 会合并; 浏览器 cookie 不落盘但可能触发系统钥匙串授权
   cookies_browser: ""
   max_height: 1080               # 清晰度上限
+  prefer_high_fps: false         # true=同清晰度窗口内优先 50/60fps(体育/电竞建议开), 无高帧率自动回退
   poll_limit: 15                 # 每源每轮最多发现的新视频数
   daily_upload_limit: 3          # 每日投稿上限: 条目级全局+每平台限额同值; 养号期 2-3, 成熟后可至 5
   default_copyright: 1           # 1=自制(可参加活动) 2=转载(需source,禁活动)
   daily_download_limit: 5         # 每日自动下载+生成上限；建议≈每日投稿上限×1.5, 手动单条下载不受限
   download_mix_lines: true       # 按内容线轮转下载: 每日额度跨线均摊, 不被单一线吃满
+  focus_lines: []                # 经营聚焦线(如 ["sports","esports"]): 轮询/下载/发布优先吃水位与额度; 空=关闭
+  focus_mode: "priority"        # priority=聚焦线优先其他线补位 | exclusive=批量轮询/下载/发布只跑聚焦线(手动点名不受限)
   # ---- 下载挑选打分(每日额度花在刀刃上) ----
   select_w_popularity: 0.45  # 播放量权重(log10压缩: 1M=满分,10k=0.67); 新片无数据取中性不歧视
   select_w_duration: 0.25    # 时长适配权重(4-35分钟甜区, 过长软惩罚=处理成本高)
   select_w_audience: 0.30    # 观众适配权重: 奖励集锦/过程/现场/动作画面, 惩罚解说/访谈/纪录片/分析等高语言成本内容
+  select_w_recency: 0.0      # 新鲜度权重, 默认 0=关闭; 体育/电竞建议 0.2-0.3, 新赛事高光优先
+  recency_half_life_h: 72    # 新鲜度半衰期(小时); 源级 freshness_half_life_h 可覆盖, evergreen: true 源不吃时效奖惩
   commentary_filter_lines: ["*"]  # 标题级解说向硬过滤生效内容线; ["*"] 表示全部线, 也可只列 sports/esports
   # commentary_keywords: []  # 可选: 覆盖内置解说向关键词(分析/复盘/访谈/纪录片/breakdown/explained 等)
   stale_days: 14              # 待下载积压老化: new状态超N天未下载自动跳过(0=关闭)
@@ -135,6 +140,8 @@ llm:
   # line_styles:
   #   gaming: "B站游戏区风格：突出高光操作/版本热点，可用【游戏名】前缀"
   #   cooking: "B站美食区风格：突出食欲感和过程治愈，口语化"
+  # line_glossaries:              # 字幕翻译按内容线注入术语表(运动员/战队/英雄/项目名)
+  #   esports: "Faker=李相赫(Faker); Baron=纳什男爵; clutch=残局"
   base_url: "https://api.deepseek.com/v1"
   # 按任务单独接模型(可选): 留空的字段跟随上面的全局配置。任务: translate=字幕翻译 / search=片库片名归一
   # api_key 可直接填(建议走设置页, 写入本机私有的 overrides.json), 或用 api_key_env 指环境变量
@@ -219,6 +226,8 @@ sources:
   #   min_height: 720 / max_height: 2160   # 可选, 清晰度窗口; min_height 是硬下限, 不满足就不下载
   #   language_cost: low                   # 可选, low/medium/high 人工语言成本先验;
   #                                        # low=集锦/过程/现场等看画面即懂, 剪辑与排序优先
+  #   evergreen: true                      # 可选, 常青盘点/技巧源: 新鲜度打分取中性, 不吃时效惩罚
+  #   freshness_half_life_h: 48            # 可选, 覆盖全局新鲜度半衰期; 赛事源可收紧, 盘点源配合 evergreen
   #   watermark: auto                       # 可选, 四角水印自动检测(搜索源适用)
   #   watermark:                            # 或显式矩形(ffmpeg delogo), 多段配多条
   #     - {corner: tl, w: 240, h: 70, margin: 16}   # 左上角 240x70, 距边16px

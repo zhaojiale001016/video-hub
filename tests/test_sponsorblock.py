@@ -145,3 +145,14 @@ def test_quality_floor_marks_item_skipped_not_failed(tmp_path, monkeypatch):
     assert db.get(iid)["status"] == "skipped"
     assert "清晰度" in (db.get(iid)["fail_reason"] or "")
     assert out and not out[0]["ok"]
+
+
+def test_prefer_high_fps_selector_falls_back_without_breaking_height_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader.C, "get_source",
+                        lambda cfg, name: {"name": "s", "min_height": 720})
+    cap = _run(tmp_path, monkeypatch, {"prefer_high_fps": True})
+    fmt = cap.get("format") or ""
+    high, normal = fmt.split("/bv*[height<=1080][height>=720][ext=mp4]", 1)
+    assert "[fps>=50]" in high and "[fps>=50]" not in normal          # 高帧率档在普通档前
+    assert "[height>=720]" in fmt
+    assert fmt.count("[height>=720]") >= 3                              # 每条回退都守住下限

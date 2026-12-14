@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from yt_dlp import YoutubeDL
@@ -65,6 +66,64 @@ def _base_opts(cfg: dict) -> dict:
     if spec := _cookies_browser_spec(C.get_setting(cfg, "cookies_browser", "")):
         opts["cookiesfrombrowser"] = spec
     return opts
+
+
+def focus_lines(cfg: dict) -> list[str]:
+    """经营聚焦线。空列表=不启用聚焦调度；列表顺序只作配置表达，线内仍按质量/水位公平轮转。"""
+    raw = C.get_setting(cfg, "focus_lines", []) or []
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    out = []
+    for x in raw if isinstance(raw, list) else []:
+        ln = str(x).strip()
+        if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", ln) and ln not in out:
+            out.append(ln)
+    return out
+
+
+def focus_mode(cfg: dict) -> str:
+    """priority=聚焦线优先、其他线补位; exclusive=批量轮询/下载/发布只跑聚焦线。
+
+    exclusive 只影响批量调度；手动点名下载/发布仍是用户显式操作，不被拦截。
+    源本身不删不停，留在线路资产里，随时可把模式调回 priority。"""
+    mode = str(C.get_setting(cfg, "focus_mode", "priority") or "priority").strip()
+    return mode if mode in ("priority", "exclusive") else "priority"
+
+
+def partition_focus(items: list[dict], cfg: dict) -> tuple[list[dict], list[dict]]:
+    """稳定二分聚焦/非聚焦；调用方通常先按质量排好，分区内保持原顺序。"""
+    focus = set(focus_lines(cfg))
+    if not focus:
+        return list(items), []
+    return ([it for it in items if (it.get("line") or "") in focus],
+            [it for it in items if (it.get("line") or "") not in focus])
+
+
+def prioritize_focus(items: list[dict], cfg: dict) -> list[dict]:
+    """聚焦线整体靠前，非聚焦线保留在原队列尾部补位。"""
+    focus, rest = partition_focus(items, cfg)
+    return focus + rest
+
+
+def interleave_focus_first(items: list[dict], cfg: dict, rotate: int = 0) -> list[dict]:
+    """先跨线轮转聚焦线，再跨线轮转非聚焦补位线。
+
+    不能先合并再统一轮转——否则「优先」会被线间公平立即抹平；
+    分两段轮转则焦点方向内部仍保多样性，非焦点只在焦点清空后轮到。"""
+    focus, rest = partition_focus(items, cfg)
+    return _interleave_by_line(focus, rotate=rotate) + _interleave_by_line(rest, rotate=rotate)
+
+
+def _entry_upload_date(e: dict) -> str:
+    """flat entry 里没有统一日期字段: YouTube 常缺 upload_date, 但部分提取器给
+    timestamp/release_timestamp/release_date。统一保留原始值( epoch 或 YYYYMMDD/ISO ),
+    后续 _upload_ts 解析。"""
+    for k in ("upload_date", "release_date", "timestamp", "release_timestamp"):
+        v = e.get(k)
+        if v:
+            # epoch 偶发是 float; 存成整数字符串, 否则 TEXT 亲和性下的 "xxx.0" 解析不回时间戳
+            return str(int(v)) if isinstance(v, (int, float)) else str(v)
+    return ""
 
 
 def _entry_url(e: dict) -> str:
@@ -149,7 +208,7 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
             "orig_desc": (e.get("description") or "")[:2000],
             "uploader": e.get("uploader") or e.get("channel") or info.get("uploader") or "",
             "duration": e.get("duration") or 0,
-            "upload_date": e.get("upload_date") or "",
+            "upload_date": _entry_upload_date(e),
             "view_count": e.get("view_count"),
             "tid": src.get("tid") or 0,
         }
@@ -170,20 +229,26 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
     等下载消耗腾出空间再进新货——队列因此收敛在 数日下载量 量级。"""
     line_cap = int(C.get_setting(cfg, "poll_line_queue_cap", 4) or 0)
     total_cap = int(C.get_setting(cfg, "poll_queue_cap", 0) or 0)
+    focus_order = focus_lines(cfg)
+    focus_set = set(focus_order)
+    exclusive = bool(focus_set) and focus_mode(cfg) == "exclusive"
     line_depth: dict[str, int] = {}
     total_new = 0
+    focus_new = 0
     if line_cap or total_cap:
         for row in db.conn.execute(
                 "SELECT COALESCE(line,''), COUNT(*) FROM items WHERE status='new' GROUP BY line"):
             line_depth[row[0]] = row[1]
             total_new += row[1]
+            if row[0] in focus_set:
+                focus_new += row[1]
     out = []
     sources = list(C.enabled_sources(cfg))
-    if total_cap and len(sources) > 1:
+    if len(sources) > 1 and (total_cap or focus_set):
         # 总闸开启时先补浅水区: 按各线当前待下载深度升序排，平局按天轮庄；
         # 否则 yaml 靠前的线每轮都先吃总水位，靠后的线长期饿死。
-        import time as _time
-        day = int(_time.time() // 86400)
+        # 聚焦线只改「优先组别」，组内仍按浅水优先/天级轮庄，防焦点内部再制造新的头部垄断。
+        day = int(time.time() // 86400)
         grouped = {}
         line_order = []
         for src in sources:
@@ -195,7 +260,8 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
         nlines = len(line_order)
         def _line_key(ln):
             pos = line_order.index(ln)
-            return line_depth.get(ln, 0), (pos - day) % nlines
+            nonfocus = 1 if focus_set and ln not in focus_set else 0
+            return nonfocus, line_depth.get(ln, 0), (pos - day) % nlines
         ordered = []
         for ln in sorted(line_order, key=_line_key):
             group = grouped[ln]
@@ -205,10 +271,20 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
     for src in sources:
         jobctl.checkpoint()
         ln = src.get("line") or ""
-        if total_cap and total_new >= total_cap:
+        if exclusive and ln not in focus_set:
             out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
-                        "error": f"总水位满({total_new}/{total_cap}), 本轮休渔"})
+                        "error": "非聚焦线，本轮休渔"})
             continue
+        if total_cap:
+            if focus_set and ln in focus_set:
+                if focus_new >= total_cap:
+                    out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
+                                "error": f"聚焦线总水位满({focus_new}/{total_cap}), 本轮休渔"})
+                    continue
+            elif total_new >= total_cap:
+                out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
+                            "error": f"总水位满({total_new}/{total_cap}), 本轮休渔"})
+                continue
         if line_cap and line_depth.get(ln, 0) >= line_cap:
             out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
                         "error": f"线水位满({line_depth[ln]}/{line_cap}), 本轮休渔"})
@@ -222,6 +298,8 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
         if line_cap or total_cap:
             line_depth[ln] = line_depth.get(ln, 0) + st.get("new", 0)
             total_new += st.get("new", 0)
+            if ln in focus_set:
+                focus_new += st.get("new", 0)
         out.append(st)
     return out
 
@@ -248,15 +326,23 @@ def idle_window_open(cfg: dict, now: float | None = None) -> bool:
     return cur >= start or cur < end       # 跨零点
 
 
-def _format_selector(max_h: int, min_h: int = 0) -> str:
-    """清晰度窗口。min_h 是硬下限: 源要求 720p 时不悄悄下载 480p 低清版。"""
+def _format_selector(max_h: int, min_h: int = 0, prefer_fps: bool = False) -> str:
+    """清晰度窗口。min_h 是硬下限: 源要求 720p 时不悄悄下载 480p 低清版。
+    prefer_fps 时先尝试 50/60fps 档，再逐级回退普通帧率——体育/电竞的快速运动
+    对帧率敏感，但不能为了高帧率突破清晰度窗口或放弃可下载格式。"""
     ceil = f"[height<={max_h}]"
-    if min_h > 0:
-        floor = f"[height>={min_h}]"
-        return (f"bv*{ceil}{floor}[ext=mp4]+ba[ext=m4a]/"
-                f"bv*{ceil}{floor}+ba/b{ceil}{floor}")
-    return (f"bv*{ceil}[ext=mp4]+ba[ext=m4a]/"
-            f"bv*{ceil}+ba/b{ceil}/b")
+    floor = f"[height>={min_h}]" if min_h > 0 else ""
+    win = ceil + floor
+    normal = (f"bv*{win}[ext=mp4]+ba[ext=m4a]/"
+              f"bv*{win}+ba/b{win}")
+    if min_h <= 0:
+        normal += "/b"                         # 无下限场景保留旧兜底行为
+    if not prefer_fps:
+        return normal
+    fps = "[fps>=50]"
+    return (f"bv*{win}{fps}[ext=mp4]+ba[ext=m4a]/"
+            f"bv*{win}{fps}+ba/b{win}{fps}/"
+            + normal)
 
 
 def _download_root(cfg: dict) -> Path:
@@ -310,7 +396,8 @@ def download_item(item: dict, cfg: dict) -> dict:
             prog.set_stage(item["id"], "下载中", None, f"{dl/2**20:.0f}MB")
     opts = _base_opts(cfg) | {
         "ignoreerrors": False,   # 下载报错要抛出来，不能吞成"no video file"
-        "format": _format_selector(h, min_h),
+        "format": _format_selector(h, min_h,
+                                   prefer_fps=bool(C.get_setting(cfg, "prefer_high_fps", False))),
         "outtmpl": outtmpl,
         "merge_output_format": "mp4",
         "writethumbnail": True,
@@ -807,17 +894,22 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
         rows = [it for s in ("new", "downloaded")
                 for it in db.list_items(status=s, limit=limit or 10 ** 6)
                 if it.get("sub_hold") != 1]          # 等人工校对字幕的不进自动批处理
+        focus_set = set(focus_lines(cfg))
+        if focus_set and focus_mode(cfg) == "exclusive":
+            rows = [it for it in rows if (it.get("line") or "") in focus_set]
         # downloaded=上次中断时已下载/已转写了一半的半成品: 先续跑清账,
         # 再排 new——已投入的下载和算力不能被新队列挤到后面。
-        half_done = rank_for_download([it for it in rows if it.get("status") == "downloaded"], cfg)
-        fresh_items = rank_for_download([it for it in rows if it.get("status") == "new"], cfg)
+        half_done = prioritize_focus(
+            rank_for_download([it for it in rows if it.get("status") == "downloaded"], cfg), cfg)
+        fresh_items = prioritize_focus(
+            rank_for_download([it for it in rows if it.get("status") == "new"], cfg), cfg)
         items = half_done + fresh_items
         # 按内容线轮转混排: 每日额度跨线均摊, 不被刚轮询完的单一线吃满。
-        # 按天旋转起点线——奖励槽位(额度>线数时)逐日在各线间轮转, 类型多样性拉满
+        # 聚焦模式先把聚焦线整组排到前面，再在组内跨线轮转——否则「优先」会被公平轮转抹平。
         if C.get_setting(cfg, "download_mix_lines", True) is not False:
             rot = int(time.time() // 86400)
-            items = (_interleave_by_line(half_done, rotate=rot)
-                     + _interleave_by_line(fresh_items, rotate=rot))
+            items = (interleave_focus_first(half_done, cfg, rotate=rot)
+                     + interleave_focus_first(fresh_items, cfg, rotate=rot))
     cap = int(C.get_setting(cfg, "daily_download_limit", 5) or 0)
     results = []
     net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
@@ -1049,24 +1141,74 @@ def _dur_score(dur) -> float:
     return 0.4
 
 
+def _upload_ts(v) -> float | None:
+    """yt-dlp upload_date 常见是 YYYYMMDD；兼容 ISO/epoch，失败返回 None。"""
+    if not v:
+        return None
+    if isinstance(v, (int, float)) and v > 10 ** 8:
+        return float(v)
+    import datetime as _dt
+    s = str(v).strip()
+    try:
+        if re.fullmatch(r"\d{8}", s):
+            return _dt.datetime.strptime(s, "%Y%m%d").replace(
+                tzinfo=_dt.timezone.utc).timestamp()
+        if re.fullmatch(r"\d{10,}(?:\.\d+)?", s):
+            return float(s)
+        return _dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _recency_score(item: dict, cfg: dict | None = None, now: float | None = None) -> float:
+    """新鲜度 0-1: 指数衰减，默认半衰期 72h；无日期/常青源取中性 .55。
+
+    体育/电竞的赛事高光强时效——昨天集锦和上月集锦不该同权竞争；
+    但年度盘点/历史名场面是常青库存，源级 `evergreen: true` 或
+    `freshness: evergreen` 可显式关闭时效奖惩。源级 `freshness_half_life_h`
+    可覆盖 settings.recency_half_life_h。"""
+    src = C.get_source(cfg or {}, item.get("source_name") or "") or {}
+    if src.get("evergreen") or str(src.get("freshness") or "").lower() == "evergreen":
+        return 0.55
+    ts = _upload_ts(item.get("upload_date"))
+    if ts is None:
+        # YouTube flat playlist 常不带给 upload_date。此时用首次发现时间作时效代理:
+        # 对官方频道/每日高光源, 新发现通常就是新发布; 对常青源已在上面的 evergreen
+        # 分支中和掉, 不会把历史盘点错当新货。
+        ts = _upload_ts(item.get("created_at"))
+    if ts is None:
+        return 0.55
+    st = (cfg or {}).get("settings") or {}
+    try:
+        half = float(src.get("freshness_half_life_h")
+                   or st.get("recency_half_life_h") or 72)
+    except (TypeError, ValueError):
+        half = 72.0
+    half = min(max(half, 1.0), 24.0 * 180)
+    age_h = max(0.0, ((now if now is not None else time.time()) - ts) / 3600.0)
+    return max(0.05, min(1.0, 0.5 ** (age_h / half)))
+
+
 def select_score(item: dict, cfg: dict | None = None) -> float:
-    """下载挑选综合分 = 流行度×w_p + 时长适配×w_d + 观众适配×w_a。
+    """下载挑选综合分 = 流行度×w_p + 时长适配×w_d + 观众适配×w_a + 新鲜度×w_r。
     观众适配分惩罚解说/访谈/分析这类高语言成本内容，奖励集锦/过程/现场等视觉驱动内容。
-    权重 settings.select_w_popularity/select_w_duration/select_w_audience 可调(默认 .45/.25/.30)。"""
+    权重 settings.select_w_popularity/select_w_duration/select_w_audience/select_w_recency
+    可调(默认 .45/.25/.30/0——新鲜度默认关闭，显式配置后生效)。"""
     st = (cfg or {}).get("settings") or {}
     try:
         wp = max(0.0, float(st["select_w_popularity"])) if st.get("select_w_popularity") is not None else 0.45
         wd = max(0.0, float(st["select_w_duration"])) if st.get("select_w_duration") is not None else 0.25
         wa = max(0.0, float(st["select_w_audience"])) if st.get("select_w_audience") is not None else 0.30
+        wr = max(0.0, float(st["select_w_recency"])) if st.get("select_w_recency") is not None else 0.0
     except (TypeError, ValueError):
-        wp, wd, wa = 0.45, 0.25, 0.30
-    if wp + wd + wa <= 0:
-        wp, wd, wa = 0.45, 0.25, 0.30
+        wp, wd, wa, wr = 0.45, 0.25, 0.30, 0.0
+    if wp + wd + wa + wr <= 0:
+        wp, wd, wa, wr = 0.45, 0.25, 0.30, 0.0
     # 本地原创不存在"外语观看成本": 观众适配项取中性 .55,
     # 防止原创解说/教程被面向搬运内容的低语言成本策略误伤。
     afit = 0.55 if item.get("platform") == "local" else audience.fit_score(item, cfg)
     return (wp * _pop_score(item.get("view_count")) + wd * _dur_score(item.get("duration"))
-            + wa * afit)
+            + wa * afit + wr * _recency_score(item, cfg))
 
 
 def rank_for_download(items: list[dict], cfg: dict | None = None) -> list[dict]:

@@ -263,7 +263,7 @@ def _trans_system(ctx: dict | None) -> str:
     if ctx.get("title"):
         out += f"\n这是影视剧《{ctx['title']}》的对白, 按人物口吻翻译。"
     if ctx.get("glossary"):
-        out += f"\n术语表(人名/地名/称谓必须按此译, 不得另起译名):\n{ctx['glossary'][:2000]}"
+        out += f"\n术语表(人名/队名/地名/项目专有名词必须按此译, 不得另起译名):\n{ctx['glossary'][:2000]}"
     if ctx.get("prev"):
         out += "\n上文译文(仅供衔接语气与指代, 不要输出):\n" + "\n".join(ctx["prev"])
     return out
@@ -795,11 +795,18 @@ def _policy(item: dict, cfg: dict) -> str:
     return line_pol or "auto"
 
 
-def _trans_ctx(item: dict) -> dict | None:
-    """片库分集的翻译上下文(series.with_context 挂的 _glossary/_series_title); 其余条目 None。"""
-    if not item.get("series_id"):
-        return None
-    return {"title": item.get("_series_title") or "", "glossary": item.get("_glossary") or ""}
+def _trans_ctx(item: dict, cfg: dict | None = None) -> dict | None:
+    """翻译上下文: 片库分集用剧集术语表(series.with_context)；普通条目可按内容线
+    配 llm.line_glossaries，保证运动员/战队/英雄/项目术语译名一致。"""
+    ctx = {}
+    if item.get("series_id"):
+        ctx = {"title": item.get("_series_title") or "",
+               "glossary": item.get("_glossary") or ""}
+    line_gloss = (((cfg or {}).get("llm") or {}).get("line_glossaries") or {}).get(item.get("line") or "")
+    if line_gloss:
+        base = ctx.get("glossary") or ""
+        ctx["glossary"] = (base + "\n" + str(line_gloss)).strip()
+    return ctx or None
 
 
 def _zh_from_transcript(raw: str | None, zh_path: str, cfg: dict, iid: int = 0,
@@ -833,7 +840,7 @@ def ensure_zh_subtitle(item: dict, cfg: dict) -> dict:
     out = {}
     existing = item.get("subtitle_path") or ""
     zh_path = str(Path(video).with_name("video.zh.srt"))
-    ctx = _trans_ctx(item)
+    ctx = _trans_ctx(item, cfg)
     ckw = {"ctx": ctx} if ctx is not None else {}
     # 本地导入的片子(mkv 等)常自带字幕轨: 没有外挂字幕时先抽内嵌轨, 抽不到才转写
     if not existing and item.get("platform") == "local" and Path(video).stem == "video":

@@ -1840,10 +1840,14 @@ def _publish_all_job(schedule: bool):
     results = []
     # 片库分集只手动上传(仅自己可见), 不进批量自动发布
     ready = [it for it in db.list_items(status="ready", limit=10 ** 6) if not it.get("series_id")]
+    focus_set = set(downloader.focus_lines(cfg))
+    if focus_set and downloader.focus_mode(cfg) == "exclusive":
+        ready = [it for it in ready if (it.get("line") or "") in focus_set]
     # 复用下载打分+跨线轮转: 发布名额给质量最高的稿而非仅最新的,
-    # ready积压深时每天3个名额始终投当前最优, 时效线也不会被单线吃满
-    ready = downloader._interleave_by_line(
-        downloader.rank_for_download(ready, cfg),
+    # ready积压深时每天3个名额始终投当前最优, 时效线也不会被单线吃满。
+    # 聚焦模式先排聚焦线, 非聚焦稿只在聚焦库存清空后补位。
+    ready = downloader.interleave_focus_first(
+        downloader.rank_for_download(ready, cfg), cfg,
         rotate=int(time.time() // 86400))
     for n, item in enumerate(ready, 1):
         if db.published_today() >= limit:
@@ -2211,6 +2215,8 @@ SETTINGS_SCHEMA = {
         "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
         "per_source_poll_cap": int, "poll_line_queue_cap": int, "poll_queue_cap": int, "daily_upload_limit": int,
         "daily_download_limit": int, "default_copyright": int,
+        "focus_lines": list, "focus_mode": str,
+        "prefer_high_fps": bool,
         "download_mix_lines": bool, "trim_black_intro": bool,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
         "auto_download_after_poll": bool, "delete_after_publish": bool,
@@ -2219,7 +2225,8 @@ SETTINGS_SCHEMA = {
         "biliup_cookie": str, "download_dir": str, "archive_file": str,
         "stale_days": int, "publish_slot_gap_h": int,
         "precheck_threshold": float, "precheck_autoskip": float, "select_w_popularity": float,
-           "select_w_duration": float, "select_w_audience": float,
+           "select_w_duration": float, "select_w_audience": float, "select_w_recency": float,
+           "recency_half_life_h": int,
         "commentary_filter_lines": list,    # 标题级解说向硬过滤生效线; ["*"] 表示全部内容线
         "commentary_keywords": list,        # 可覆盖默认解说向关键词(分析/复盘/访谈/纪录片等)
         "submit_api": str, "tencent_content_label": str,
@@ -2253,6 +2260,7 @@ SETTINGS_SCHEMA = {
     "llm": {
         "enabled": bool, "backend": str, "model": str, "timeout": int,
         "base_url": str, "api_key_env": str, "line_styles": dict,
+        "line_glossaries": dict,
         "profiles": dict},                  # 按任务接模型 {translate|search: {backend,model,base_url,api_key,api_key_env}}
     "finder": {                             # 片库搜索中台
         "providers": dict,                  # {名字: {kind: torznab|ytdlp|http, url, api_key, enabled, ...}}
@@ -2283,6 +2291,7 @@ _INT_RANGES = {
     ("settings", "ready_stale_days"): (0, 60),
     ("settings", "publish_slot_gap_h"): (0, 12),
     ("settings", "sau_upload_timeout_cap_s"): (1800, 21600),
+    ("settings", "recency_half_life_h"): (1, 4320),
     ("subtitles", "font_size"): (0, 120),
     ("subtitles", "margin_v"): (0, 200),
     ("llm", "timeout"): (10, 600),
@@ -2297,6 +2306,7 @@ _FLOAT_RANGES = {
     ("settings", "select_w_popularity"): (0.0, 1.0),
     ("settings", "select_w_duration"): (0.0, 1.0),
     ("settings", "select_w_audience"): (0.0, 1.0),
+    ("settings", "select_w_recency"): (0.0, 1.0),
     ("settings", "cover_settle_s"): (0.0, 30.0),
     ("settings", "sau_upload_min_mb_s"): (0.3, 50.0),
     ("dub", "speed"): (0.5, 2.0),
@@ -2304,6 +2314,7 @@ _FLOAT_RANGES = {
 }
 _ENUM_VALUES = {
     ("settings", "submit_api"): {"app", "web"},
+    ("settings", "focus_mode"): {"priority", "exclusive"},
     ("settings", "sponsorblock"): {"off", "remove", "mark", ""},
     ("subtitles", "whisper_device"): {"cpu", "mps", "cuda", "auto"},
     ("subtitles", "whisper_profile"): {"eco", "balanced", "performance"},
@@ -2347,6 +2358,12 @@ def _validate_config_value(sec: str, k: str, v):
         for ln in v:
             if ln != "*" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", ln):
                 raise ValueError(f"内容线名非法: {ln!r}")
+    if key == ("settings", "focus_lines") and isinstance(v, list):
+        if len(v) > 40:
+            raise ValueError("聚焦线最多 40 条")
+        for ln in v:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", str(ln)):
+                raise ValueError(f"聚焦线名非法: {ln!r}")
     if key == ("settings", "sponsorblock_cats") and isinstance(v, list):
         allowed = {"sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "filler", "music_offtopic"}
         bad = [x for x in v if x not in allowed]

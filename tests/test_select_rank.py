@@ -118,3 +118,70 @@ def test_select_score_zero_or_negative_weights_fall_back():
     negative = {"settings": {"select_w_popularity": -1, "select_w_duration": -1, "select_w_audience": -1}}
     assert abs(select_score(it, zero) - 0.865) < 0.01
     assert abs(select_score(it, negative) - 0.865) < 0.01
+
+
+def test_recency_score_fresh_beats_old_and_evergreen_neutral():
+    import time
+    from pipeline.downloader import _recency_score
+    now = time.time()
+    fresh = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 6 * 3600))
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 30 * 86400))
+    cfg = {"settings": {"recency_half_life_h": 72}, "sources": [
+        {"name": "s", "line": "sports"},
+        {"name": "ever", "line": "sports", "evergreen": True},
+    ]}
+    a = {"source_name": "s", "upload_date": fresh}
+    b = {"source_name": "s", "upload_date": old}
+    assert _recency_score(a, cfg, now=now) > 0.8
+    assert _recency_score(b, cfg, now=now) < 0.1
+    assert _recency_score({**a, "source_name": "ever"}, cfg, now=now) == 0.55
+    assert _recency_score({"source_name": "s", "upload_date": ""}, cfg, now=now) == 0.55
+
+
+def test_select_score_recency_weight_is_opt_in():
+    import time
+    today = time.strftime("%Y%m%d", time.gmtime())
+    old = time.strftime("%Y%m%d", time.gmtime(time.time() - 20 * 86400))
+    base = {"view_count": 1000, "duration": 600, "orig_title": "NBA highlights"}
+    fresh = {**base, "id": 1, "upload_date": today}
+    stale = {**base, "id": 2, "upload_date": old}
+    off = {"settings": {"select_w_popularity": 0, "select_w_duration": 0,
+                        "select_w_audience": 0, "select_w_recency": 0}}
+    on = {"settings": {"select_w_popularity": 0, "select_w_duration": 0,
+                       "select_w_audience": 0, "select_w_recency": 1,
+                       "recency_half_life_h": 72}}
+    assert abs(select_score(fresh, off) - select_score(stale, off)) < 0.001
+    assert select_score(fresh, on) > select_score(stale, on)
+
+
+def test_interleave_focus_first_keeps_focus_before_fallback_lines():
+    from pipeline.downloader import interleave_focus_first
+    cfg = {"settings": {"focus_lines": ["sports", "esports"]}}
+    items = [
+        {"id": 1, "line": "relax"}, {"id": 2, "line": "sports"},
+        {"id": 3, "line": "food"}, {"id": 4, "line": "esports"},
+    ]
+    assert [x["id"] for x in interleave_focus_first(items, cfg)] == [2, 4, 1, 3]
+    assert [x["id"] for x in interleave_focus_first(items, {"settings": {}})] == [1, 2, 3, 4]
+
+
+def test_recency_falls_back_to_first_seen_when_flat_entry_has_no_upload_date():
+    import time
+    from pipeline.downloader import _recency_score
+    now = time.time()
+    cfg = {"settings": {"recency_half_life_h": 72}}
+    fresh = {"source_name": "unknown", "upload_date": "", "created_at": int(now - 6 * 3600)}
+    old = {"source_name": "unknown", "upload_date": "", "created_at": int(now - 30 * 86400)}
+    assert _recency_score(fresh, cfg, now=now) > _recency_score(old, cfg, now=now)
+    assert _recency_score({"source_name": "unknown", "upload_date": "", "created_at": 0}, cfg, now=now) == 0.55
+
+
+def test_entry_upload_date_accepts_ytdlp_timestamp_variants():
+    from pipeline.downloader import _entry_upload_date
+    assert _entry_upload_date({"upload_date": "20261201"}) == "20261201"
+    assert _entry_upload_date({"timestamp": 1767225600}) == "1767225600"
+    assert _entry_upload_date({"timestamp": 1767225600.0}) == "1767225600"
+    from pipeline.downloader import _upload_ts
+    assert _upload_ts("1767225600.0") == 1767225600.0
+    assert _entry_upload_date({"release_timestamp": 1767225600}) == "1767225600"
+    assert _entry_upload_date({}) == ""

@@ -567,3 +567,63 @@ def test_interrupted_downloaded_items_resume_before_new_queue(db, monkeypatch):
                                                 "min_free_gb": 0,
                                                 "download_mix_lines": True}}, db)
     assert calls[0] == half and fresh in calls
+
+
+def test_focus_total_cap_ignores_nonfocus_backlog_for_focus_lines(db, monkeypatch):
+    """非聚焦库存顶住总水位时，聚焦线仍可补水；非聚焦线仍受总闸控制。"""
+    _add(db, 5, line="relax")
+    _fake_poll(monkeypatch)
+    cfg = _poll_cfg([("sport_src", "sports"), ("relax_src", "relax")],
+                    poll_line_queue_cap=0, poll_queue_cap=5,
+                    focus_lines=["sports"], focus_mode="priority")
+    out = downloader.poll_all(cfg, db)
+    by_src = {o["source"]: o for o in out}
+    assert by_src["sport_src"]["new"] == 1
+    assert "总水位满" in by_src["relax_src"]["error"]
+
+
+def test_focus_exclusive_skips_nonfocus_sources_even_without_caps(db, monkeypatch):
+    _fake_poll(monkeypatch)
+    cfg = _poll_cfg([("sport_src", "sports"), ("relax_src", "relax")],
+                    poll_line_queue_cap=0, poll_queue_cap=0,
+                    focus_lines=["sports"], focus_mode="exclusive")
+    out = downloader.poll_all(cfg, db)
+    by_src = {o["source"]: o for o in out}
+    assert by_src["sport_src"]["new"] == 1
+    assert "非聚焦线" in by_src["relax_src"]["error"]
+
+
+def test_process_priority_puts_focus_before_high_score_nonfocus(db, monkeypatch):
+    (other,) = _add(db, 1, source_id="other", line="relax", view_count=1_000_000, duration=600)
+    (focus,) = _add(db, 1, source_id="focus", line="sports", view_count=10, duration=600)
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "focus_lines": ["sports"], "focus_mode": "priority"}}
+    downloader.process_new_items(cfg, db)
+    assert calls and calls[0] == focus and other in calls
+
+
+def test_process_exclusive_automatic_batch_filters_nonfocus(db, monkeypatch):
+    (other,) = _add(db, 1, source_id="other2", line="relax", view_count=1_000_000, duration=600)
+    (focus,) = _add(db, 1, source_id="focus2", line="sports", view_count=10, duration=600)
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "focus_lines": ["sports"], "focus_mode": "exclusive"}}
+    downloader.process_new_items(cfg, db)
+    assert calls == [focus]
+    assert db.get(other)["status"] == "new"          # 留在库里，不被自动批处理吃掉
+
+
+def test_poll_sources_are_requested_focus_first_in_priority_mode(db, monkeypatch):
+    _fake_poll(monkeypatch)
+    cfg = _poll_cfg([("relax_src", "relax"), ("sport_src", "sports")],
+                    poll_line_queue_cap=0, poll_queue_cap=0,
+                    focus_lines=["sports"], focus_mode="priority")
+    out = downloader.poll_all(cfg, db)
+    assert [o["source"] for o in out] == ["sport_src", "relax_src"]

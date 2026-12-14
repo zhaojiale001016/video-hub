@@ -252,6 +252,8 @@ def test_translate_context_glossary_and_prev(tmp_path, monkeypatch):
     assert systems[0] == subtitle._TRANS_SYSTEM          # 非片库条目提示词不变
     assert subtitle._trans_ctx({"series_id": 0}) is None
     assert subtitle._trans_ctx({"series_id": 2, "_glossary": "g", "_series_title": "T"}) == {"title": "T", "glossary": "g"}
+    gloss_cfg = {"llm": {"line_glossaries": {"cs2": "clutch=残局; AWP=狙击枪"}}}
+    assert subtitle._trans_ctx({"series_id": 0, "line": "cs2"}, gloss_cfg) == {"glossary": "clutch=残局; AWP=狙击枪"}
 
 
 def test_embedded_subtitle_preferred_over_transcribe(tmp_path, monkeypatch):

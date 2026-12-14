@@ -400,6 +400,22 @@ def test_settings_cover_line_policy_validated(app_client, monkeypatch):
         "settings": {"cover_line_policy": {"local": "whatever"}}}).status_code == 400
 
 
+def test_settings_focus_and_recency_validated(app_client, monkeypatch):
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda fn: {})
+    monkeypatch.setitem(webapp.cfg, "settings", dict(webapp.cfg.get("settings") or {}))
+    c, _ = app_client
+    ok = {"focus_lines": ["basketball", "cs2"], "focus_mode": "exclusive",
+          "select_w_recency": 0.25, "recency_half_life_h": 48}
+    r = c.put("/api/settings", json={"settings": ok})
+    assert r.status_code == 200, r.text
+    assert webapp.cfg["settings"]["focus_lines"] == ["basketball", "cs2"]
+    assert c.put("/api/settings", json={"settings": {"focus_mode": "only"}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"focus_lines": ["Bad Line"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"select_w_recency": 1.5}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"recency_half_life_h": 0}}).status_code == 400
+
+
 # ---------- 新增: 抖音源 / 配音与通知设置 / 测试推送 ----------
 
 def test_add_douyin_source_validation(app_client, monkeypatch, tmp_path):
@@ -832,6 +848,27 @@ def test_publish_all_quality_order(app_client, monkeypatch):
     webapp._publish_all_job(schedule=False)
     assert order[0] == hi, f"爆款应第一个发, 实际顺序 {order}"
     assert order[-1] == lo, "低质超长应最后"
+
+
+def test_publish_all_exclusive_filters_nonfocus_ready(app_client, monkeypatch):
+    """聚焦 exclusive 的批量发布只跑聚焦线; 非聚焦 ready 留在库里等用户手动决策。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import uploader
+    other = _ins(db, line="relax", view_count=900000, duration=600)
+    focus = _ins(db, line="sports", view_count=100, duration=600)
+    for i in (other, focus):
+        db.update(i, status="ready")
+    calls = []
+    monkeypatch.setattr(uploader, "publish",
+                        lambda iid, cfg, db, **kw: calls.append(iid) or "")
+    monkeypatch.setattr(webapp.db, "published_today", lambda: 0)
+    st = dict(webapp.cfg.get("settings") or {})
+    st.update({"daily_upload_limit": 99, "focus_lines": ["sports"], "focus_mode": "exclusive"})
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    webapp._publish_all_job(schedule=False)
+    assert calls == [focus]
+    assert db.get(other)["status"] == "ready"
 
 
 def test_source_language_cost_roundtrip(app_client, monkeypatch, tmp_path):
