@@ -68,9 +68,8 @@ def _base_opts(cfg: dict) -> dict:
     return opts
 
 
-def focus_lines(cfg: dict) -> list[str]:
-    """经营聚焦线。空列表=不启用聚焦调度；列表顺序只作配置表达，线内仍按质量/水位公平轮转。"""
-    raw = C.get_setting(cfg, "focus_lines", []) or []
+def _line_list_setting(cfg: dict, key: str) -> list[str]:
+    raw = C.get_setting(cfg, key, []) or []
     if isinstance(raw, str):
         raw = raw.split(",")
     out = []
@@ -79,6 +78,25 @@ def focus_lines(cfg: dict) -> list[str]:
         if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", ln) and ln not in out:
             out.append(ln)
     return out
+
+
+def focus_lines(cfg: dict) -> list[str]:
+    """经营聚焦线。空列表=不启用聚焦调度；列表顺序只作配置表达，线内仍按质量/水位公平轮转。"""
+    return _line_list_setting(cfg, "focus_lines")
+
+
+def focus_core_lines(cfg: dict) -> list[str]:
+    """聚焦线里的核心经营线。用于加权轮转，通常应是 focus_lines 子集。"""
+    return _line_list_setting(cfg, "focus_core_lines")
+
+
+def focus_core_weight(cfg: dict) -> int:
+    """核心线每轮加权倍数，限制在 1~4，防手写配置把长线彻底饿死。"""
+    try:
+        w = int(C.get_setting(cfg, "focus_core_weight", 2) or 2)
+    except (TypeError, ValueError):
+        w = 2
+    return min(max(w, 1), 4)
 
 
 def focus_mode(cfg: dict) -> str:
@@ -109,21 +127,67 @@ def interleave_focus_first(items: list[dict], cfg: dict, rotate: int = 0) -> lis
     """先跨线轮转聚焦线，再跨线轮转非聚焦补位线。
 
     不能先合并再统一轮转——否则「优先」会被线间公平立即抹平；
-    分两段轮转则焦点方向内部仍保多样性，非焦点只在焦点清空后轮到。"""
+    分两段轮转则焦点方向内部仍保多样性，非焦点只在焦点清空后轮到。
+    focus_core_lines 在聚焦组内加权(如篮球/足球/LOL)，权重槽位穿插在轮转里，
+    不是简单复制到队头连发。"""
     focus, rest = partition_focus(items, cfg)
-    return _interleave_by_line(focus, rotate=rotate) + _interleave_by_line(rest, rotate=rotate)
+    weights = ({ln: focus_core_weight(cfg) for ln in focus_core_lines(cfg)}
+               if focus_lines(cfg) else {})
+    return (_interleave_by_line(focus, rotate=rotate, weights=weights)
+            + _interleave_by_line(rest, rotate=rotate))
+
+
+def _title_date(title: str) -> str:
+    """从标题里提取明确的比赛/集锦日期，返回 YYYYMMDD。
+
+    YouTube flat playlist 经常完全没有日期字段；体育/电竞标题却常写
+    "December 13, 2026" / "2026-12-13" / "2026年12月13日"。只接受完整年月日，
+    不解析单独的赛季年份(2024)或赛季区间(2026/2027)，避免把年度盘点误判成新货。"""
+    import datetime as _dt
+    t = re.sub(r"\s+", " ", title or "").strip()
+    if not t:
+        return ""
+    mon = ("jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+           "jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+    pats = (
+        rf"\b(?P<m1>{mon})\.?\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?(?:,\s*|\s+)(?P<y1>20\d{{2}})\b",
+        rf"\b(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<m2>{mon})\.?(?:,\s*|\s+)(?P<y2>20\d{{2}})\b",
+        r"\b(?P<y3>20\d{2})[-/](?P<m3>\d{1,2})[-/](?P<d3>\d{1,2})\b",
+        r"(?<!\d)(?P<y4>20\d{2})\s*年\s*(?P<m4>\d{1,2})\s*月\s*(?P<d4>\d{1,2})\s*日?(?!\d)",
+    )
+    month_names = ("january", "february", "march", "april", "may", "june",
+                   "july", "august", "september", "october", "november", "december")
+    for pat in pats:
+        m = re.search(pat, t, re.IGNORECASE)
+        if not m:
+            continue
+        gd = m.groupdict()
+        try:
+            if gd.get("m3") or gd.get("m4"):
+                y = int(gd.get("y3") or gd.get("y4"))
+                mo = int(gd.get("m3") or gd.get("m4"))
+                d = int(gd.get("d3") or gd.get("d4"))
+            else:
+                y = int(gd.get("y1") or gd.get("y2"))
+                d = int(gd.get("d1") or gd.get("d2"))
+                token = (gd.get("m1") or gd.get("m2") or "").lower().rstrip(".")
+                mo = next(i + 1 for i, name in enumerate(month_names) if name.startswith(token[:3]))
+            return _dt.date(y, mo, d).strftime("%Y%m%d")
+        except (ValueError, TypeError, StopIteration):
+            continue
+    return ""
 
 
 def _entry_upload_date(e: dict) -> str:
     """flat entry 里没有统一日期字段: YouTube 常缺 upload_date, 但部分提取器给
     timestamp/release_timestamp/release_date。统一保留原始值( epoch 或 YYYYMMDD/ISO ),
-    后续 _upload_ts 解析。"""
+    后续 _upload_ts 解析；仍无字段时兜底读标题里的完整比赛日期。"""
     for k in ("upload_date", "release_date", "timestamp", "release_timestamp"):
         v = e.get(k)
         if v:
             # epoch 偶发是 float; 存成整数字符串, 否则 TEXT 亲和性下的 "xxx.0" 解析不回时间戳
             return str(int(v)) if isinstance(v, (int, float)) else str(v)
-    return ""
+    return _title_date(e.get("title") or "")
 
 
 def _entry_url(e: dict) -> str:
@@ -910,6 +974,33 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             rot = int(time.time() // 86400)
             items = (interleave_focus_first(half_done, cfg, rotate=rot)
                      + interleave_focus_first(fresh_items, cfg, rotate=rot))
+    if not items:
+        return []
+    ready_cap = int(C.get_setting(cfg, "download_ready_cap", 0) or 0)
+    if ready_cap and not ignore_cap and not item_ids:
+        # ready 是发布前库存。体育/电竞强时效, 发布出水口(daily_upload_limit)有限时,
+        # 继续下载只会让库存放到过期; 达上限后自动批处理暂停新稿, 但仍续跑 downloaded
+        # 半成品——那些下载/转写成本已经投入, 不应该反复卡在半路。手动点名不受限。
+        sql = "SELECT COUNT(*) FROM items WHERE status='ready' AND COALESCE(series_id,0)=0"
+        args: list = []
+        ready_focus = set(focus_lines(cfg))
+        if ready_focus and focus_mode(cfg) == "exclusive":
+            # exclusive 下非聚焦 ready 本来就不会进自动发布出水口, 不应反向堵住聚焦线下载。
+            sql += " AND line IN (" + ",".join("?" for _ in ready_focus) + ")"
+            args = sorted(ready_focus)
+        ready_count = db.conn.execute(sql, args).fetchone()[0]
+        if ready_count >= ready_cap:
+            half_items = [it for it in items if it.get("status") == "downloaded"]
+            if not half_items:
+                msg = f"ready库存满({ready_count}/{ready_cap})，暂停自动下载新稿"
+                if progress:
+                    progress(msg)
+                return [{"id": None, "ok": False, "error": msg}]
+            if len(half_items) != len(items):
+                msg = f"ready库存满({ready_count}/{ready_cap})，本轮仅续跑半成品"
+                if progress:
+                    progress(msg)
+            items = half_items
     cap = int(C.get_setting(cfg, "daily_download_limit", 5) or 0)
     results = []
     net_streak = 0      # 连续临时性(网络类)失败数: 到 _NET_BREAK 即判定"是网断了不是稿子坏了"
@@ -1088,11 +1179,14 @@ _BOT_BREAK = 3          # 连续 N 条 YouTube 人机验证 → 熔断本轮, �
 _MAX_NET_RETRIES = 3    # 单条累计 N 次网络类失败 → 才判 failed(防"看着像网络"的坏稿永久堵队头)
 _MAX_PREMIERE_RETRIES = 5  # 首映留队窗口放宽: 首播常在数小时~1天后, 3 次可能等不到播出
 
-def _interleave_by_line(items: list[dict], rotate: int = 0) -> list[dict]:
+def _interleave_by_line(items: list[dict], rotate: int = 0,
+                        weights: dict[str, int] | None = None) -> list[dict]:
     """内容线轮转混排: 每线轮流取一条(a,b,c,a,b,c…), 任一线耗尽自然让位。
     线内保持传入顺序。日额度因此跨线均摊。
     rotate>0 时轮转起点线偏移——额度>线数时多余的奖励槽位不再永远喂给固定前几线,
-    按天旋转后一周内各线均沾(类型多样性在时间维度上也摊平)。"""
+    按天旋转后一周内各线均沾(类型多样性在时间维度上也摊平)。
+    weights 可给核心线 >1 的份额；加权槽按平滑轮转穿插(a,b,c,a)，
+    不把同一线连续弹出，尽可能保留观看/发布侧的品类间隔。"""
     lanes: dict[str, list[dict]] = {}
     order: list[str] = []
     for it in items:
@@ -1104,15 +1198,34 @@ def _interleave_by_line(items: list[dict], rotate: int = 0) -> list[dict]:
     if rotate and len(order) > 1:
         k = rotate % len(order)
         order = order[k:] + order[:k]
+    weights = weights or {}
+    weight_of = {}
+    for ln in order:
+        try:
+            weight_of[ln] = min(max(int((weights or {}).get(ln, 1) or 1), 1), 4)
+        except (TypeError, ValueError):
+            weight_of[ln] = 1
+    # 平滑加权轮转: 每条线按权重累计信用，信用最高者出队；若会与前一条同线
+    # 且还有其他线可选，则让位给信用最高的其他线。这样 2x 核心线拿到的是
+    # 穿插的奖励槽，而不是 a,b,c,c 这种相邻连发；无线可让时才允许同线相连。
+    credits = {ln: 0 for ln in order}
+    pos = {ln: i for i, ln in enumerate(order)}
+    last = None
     out: list[dict] = []
     while True:
-        progressed = False
-        for ln in order:
-            if lanes[ln]:
-                out.append(lanes[ln].pop(0))
-                progressed = True
-        if not progressed:
+        active = [ln for ln in order if lanes[ln]]
+        if not active:
             return out
+        active_weight = sum(weight_of[ln] for ln in active)
+        for ln in active:
+            credits[ln] += weight_of[ln]
+        choices = active
+        if last in active and len(active) > 1:
+            choices = [ln for ln in active if ln != last]
+        chosen = max(choices, key=lambda ln: (credits[ln], -pos[ln]))
+        out.append(lanes[chosen].pop(0))
+        credits[chosen] -= active_weight
+        last = chosen
 
 
 def _pop_score(vc) -> float:
@@ -1145,14 +1258,16 @@ def _upload_ts(v) -> float | None:
     """yt-dlp upload_date 常见是 YYYYMMDD；兼容 ISO/epoch，失败返回 None。"""
     if not v:
         return None
-    if isinstance(v, (int, float)) and v > 10 ** 8:
-        return float(v)
     import datetime as _dt
     s = str(v).strip()
     try:
+        # 8 位整数优先按 YYYYMMDD 日期解析；若先走 epoch 分支，
+        # 20261213 会被当成 1970-08 的时间戳，新稿直接被 freshness 打死。
         if re.fullmatch(r"\d{8}", s):
             return _dt.datetime.strptime(s, "%Y%m%d").replace(
                 tzinfo=_dt.timezone.utc).timestamp()
+        if isinstance(v, (int, float)) and v > 10 ** 8:
+            return float(v)
         if re.fullmatch(r"\d{10,}(?:\.\d+)?", s):
             return float(s)
         return _dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
@@ -1171,6 +1286,10 @@ def _recency_score(item: dict, cfg: dict | None = None, now: float | None = None
     if src.get("evergreen") or str(src.get("freshness") or "").lower() == "evergreen":
         return 0.55
     ts = _upload_ts(item.get("upload_date"))
+    if ts is None:
+        # 已入库 backlog 也可能是 flat playlist 无日期；标题里的完整比赛日期比
+        # 首次发现时间更诚实——否则昨天才被抓到的「三天前每日集锦」会被错当新货。
+        ts = _upload_ts(_title_date(item.get("orig_title") or ""))
     if ts is None:
         # YouTube flat playlist 常不带给 upload_date。此时用首次发现时间作时效代理:
         # 对官方频道/每日高光源, 新发现通常就是新发布; 对常青源已在上面的 evergreen

@@ -2214,8 +2214,9 @@ SETTINGS_SCHEMA = {
     "settings": {
         "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
         "per_source_poll_cap": int, "poll_line_queue_cap": int, "poll_queue_cap": int, "daily_upload_limit": int,
-        "daily_download_limit": int, "default_copyright": int,
+        "daily_download_limit": int, "download_ready_cap": int, "default_copyright": int,
         "focus_lines": list, "focus_mode": str,
+        "focus_core_lines": list, "focus_core_weight": int,
         "prefer_high_fps": bool,
         "download_mix_lines": bool, "trim_black_intro": bool,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
@@ -2286,12 +2287,14 @@ _INT_RANGES = {
     ("settings", "poll_queue_cap"): (0, 200),
     ("settings", "daily_upload_limit"): (0, 10),
     ("settings", "daily_download_limit"): (0, 30),
+    ("settings", "download_ready_cap"): (0, 200),
     ("settings", "min_free_gb"): (0, 200),
     ("settings", "stale_days"): (0, 60),
     ("settings", "ready_stale_days"): (0, 60),
     ("settings", "publish_slot_gap_h"): (0, 12),
     ("settings", "sau_upload_timeout_cap_s"): (1800, 21600),
     ("settings", "recency_half_life_h"): (1, 4320),
+    ("settings", "focus_core_weight"): (1, 4),
     ("subtitles", "font_size"): (0, 120),
     ("subtitles", "margin_v"): (0, 200),
     ("llm", "timeout"): (10, 600),
@@ -2358,12 +2361,12 @@ def _validate_config_value(sec: str, k: str, v):
         for ln in v:
             if ln != "*" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", ln):
                 raise ValueError(f"内容线名非法: {ln!r}")
-    if key == ("settings", "focus_lines") and isinstance(v, list):
+    if key in (("settings", "focus_lines"), ("settings", "focus_core_lines")) and isinstance(v, list):
         if len(v) > 40:
-            raise ValueError("聚焦线最多 40 条")
+            raise ValueError("内容线最多 40 条")
         for ln in v:
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,19}", str(ln)):
-                raise ValueError(f"聚焦线名非法: {ln!r}")
+                raise ValueError(f"内容线名非法: {ln!r}")
     if key == ("settings", "sponsorblock_cats") and isinstance(v, list):
         allowed = {"sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "filler", "music_offtopic"}
         bad = [x for x in v if x not in allowed]

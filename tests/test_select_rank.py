@@ -165,6 +165,50 @@ def test_interleave_focus_first_keeps_focus_before_fallback_lines():
     assert [x["id"] for x in interleave_focus_first(items, {"settings": {}})] == [1, 2, 3, 4]
 
 
+def test_focus_core_lines_get_spread_weighted_slots():
+    from pipeline.downloader import interleave_focus_first
+    cfg = {"settings": {"focus_lines": ["a", "b", "c"],
+                        "focus_core_lines": ["a"], "focus_core_weight": 2}}
+    items = ([{"id": i, "line": "a"} for i in (1, 2, 3)]
+             + [{"id": i, "line": "b"} for i in (4, 5)]
+             + [{"id": 6, "line": "c"}])
+    out = interleave_focus_first(items, cfg)
+    assert [x["line"] for x in out[:4]] == ["a", "b", "c", "a"]  # 加权槽穿插, 不把 a 连发
+    assert [x["line"] for x in out].count("a") == 3
+    assert len(out) == len(items)
+
+
+def test_focus_core_lines_do_not_boost_fallback_nonfocus():
+    from pipeline.downloader import interleave_focus_first
+    cfg = {"settings": {"focus_lines": ["b"],
+                        "focus_core_lines": ["a"], "focus_core_weight": 2}}
+    items = [{"id": 1, "line": "a"}, {"id": 2, "line": "b"},
+             {"id": 3, "line": "a"}]
+    assert [x["id"] for x in interleave_focus_first(items, cfg)] == [2, 1, 3]
+
+
+def test_focus_core_weight_requires_focus_lines_enabled():
+    from pipeline.downloader import interleave_focus_first
+    items = ([{"id": f"a{i}", "line": "a"} for i in range(3)]
+             + [{"id": f"b{i}", "line": "b"} for i in range(3)])
+    plain = [x["id"] for x in interleave_focus_first(items, {"settings": {}})]
+    stale_core_only = [x["id"] for x in interleave_focus_first(
+        items, {"settings": {"focus_core_lines": ["a"], "focus_core_weight": 2}})]
+    assert stale_core_only == plain
+
+
+def test_focus_core_weighted_slots_do_not_repeat_line_while_peers_remain():
+    from pipeline.downloader import interleave_focus_first
+    cfg = {"settings": {"focus_lines": ["a", "b", "c"],
+                        "focus_core_lines": ["c"], "focus_core_weight": 2}}
+    items = ([{"id": f"a{i}", "line": "a"} for i in range(3)]
+             + [{"id": f"b{i}", "line": "b"} for i in range(3)]
+             + [{"id": f"c{i}", "line": "c"} for i in range(6)])
+    lines = [x["line"] for x in interleave_focus_first(items, cfg)]
+    assert lines == ["c", "a", "b", "c", "a", "c", "b", "c", "a", "c", "b", "c"]
+    assert all(a != b for a, b in zip(lines, lines[1:]))
+
+
 def test_recency_falls_back_to_first_seen_when_flat_entry_has_no_upload_date():
     import time
     from pipeline.downloader import _recency_score
@@ -183,5 +227,35 @@ def test_entry_upload_date_accepts_ytdlp_timestamp_variants():
     assert _entry_upload_date({"timestamp": 1767225600.0}) == "1767225600"
     from pipeline.downloader import _upload_ts
     assert _upload_ts("1767225600.0") == 1767225600.0
+    assert _upload_ts(20261213) == _upload_ts("20261213")
     assert _entry_upload_date({"release_timestamp": 1767225600}) == "1767225600"
     assert _entry_upload_date({}) == ""
+
+
+def test_title_date_fallback_parses_full_match_dates_only():
+    from pipeline.downloader import _entry_upload_date, _title_date
+    assert _title_date("NBA's Top 10 Plays of the Night | December 13, 2026") == "20261213"
+    assert _title_date("Sabres vs. Senators | NHL Highlights | Dec 14, 2026") == "20261214"
+    assert _title_date("NBA Highlights | Dec 14,2026") == "20261214"
+    assert _title_date("13 December 2026 best goals") == "20261213"
+    assert _title_date("2026-12-13 finals highlights") == "20261213"
+    assert _title_date("2026年12月13日 总决赛高光") == "20261213"
+    assert _title_date("Best AWP Flicks & Insane Kills 2024") == ""
+    assert _title_date("Funniest NBA Moments and Bloopers of 2026/2027") == ""
+    assert _entry_upload_date({"title": "NBA Top Plays | December 13, 2026"}) == "20261213"
+
+
+def test_recency_title_date_beats_first_seen_for_dated_sports_backlog():
+    import datetime as dt
+    import time
+    from pipeline.downloader import _recency_score
+    now = time.time()
+    cfg = {"settings": {"recency_half_life_h": 24}}
+    old_dt = dt.datetime.now(dt.UTC) - dt.timedelta(days=14)
+    old_title_date = f"{old_dt:%B} {old_dt.day}, {old_dt.year}"
+    stale_title = {"source_name": "unknown", "upload_date": "",
+                   "created_at": int(now - 3600),
+                   "orig_title": f"NBA's Top 10 Plays of the Night | {old_title_date}"}
+    undated = dict(stale_title, orig_title="NBA Top Plays of the Night")
+    assert _recency_score(stale_title, cfg, now=now) <= 0.05
+    assert _recency_score(undated, cfg, now=now) > 0.9

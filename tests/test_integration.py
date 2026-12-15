@@ -406,12 +406,16 @@ def test_settings_focus_and_recency_validated(app_client, monkeypatch):
     monkeypatch.setitem(webapp.cfg, "settings", dict(webapp.cfg.get("settings") or {}))
     c, _ = app_client
     ok = {"focus_lines": ["basketball", "cs2"], "focus_mode": "exclusive",
+          "focus_core_lines": ["basketball"], "focus_core_weight": 2,
           "select_w_recency": 0.25, "recency_half_life_h": 48}
     r = c.put("/api/settings", json={"settings": ok})
     assert r.status_code == 200, r.text
     assert webapp.cfg["settings"]["focus_lines"] == ["basketball", "cs2"]
+    assert webapp.cfg["settings"]["focus_core_lines"] == ["basketball"]
     assert c.put("/api/settings", json={"settings": {"focus_mode": "only"}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"focus_lines": ["Bad Line"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"focus_core_lines": ["Bad Line"]}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"focus_core_weight": 5}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"select_w_recency": 1.5}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"recency_half_life_h": 0}}).status_code == 400
 

@@ -100,6 +100,39 @@ def test_permanent_error_fails_immediately_and_does_not_trip_breaker(db, monkeyp
     assert db.counts() == {"failed": 5} and len(res) == 5     # 全试完, 没熔断
 
 
+def test_ready_inventory_cap_pauses_auto_download_but_manual_ignores(db, monkeypatch):
+    (new_id,) = _add(db, 1, source_id="cap-new")
+    (ready_id,) = _add(db, 1, source_id="cap-ready")
+    db.update(ready_id, status="ready")
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "download_ready_cap": 1}}
+    res = downloader.process_new_items(cfg, db)
+    assert calls == []
+    assert db.get(new_id)["status"] == "new"
+    assert "ready库存满" in res[0]["error"]
+    downloader.process_new_items(cfg, db, item_ids=[new_id])
+    assert calls == [new_id]
+
+
+def test_ready_cap_ignores_nonpublishable_nonfocus_stock_in_exclusive_mode(db, monkeypatch):
+    (new_id,) = _add(db, 1, source_id="cap-focus-new", line="sports")
+    (ready_id,) = _add(db, 1, source_id="cap-nonfocus-ready", line="relax")
+    db.update(ready_id, status="ready")
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "download_ready_cap": 1,
+                        "focus_lines": ["sports"], "focus_mode": "exclusive"}}
+    downloader.process_new_items(cfg, db)
+    assert calls == [new_id]
+
+
 def test_youtube_botwall_breaks_batch_after_repeated_failures(db, monkeypatch):
     """YouTube 人机验证是出口/登录态级故障: 单条仍按确定性失败记账,
     但连续命中要中止本轮, 避免整队几百条都被同一环境问题刷成 failed。"""
