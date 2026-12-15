@@ -186,3 +186,16 @@ def test_specific_match_umbrella_sport_does_not_cross_leagues():
            "line": "basketball", "tid": 0, "source_name": ""}
     assert missions.keyword_match(cfg, "basketball", nba, ms, specific=True)[0] is None
     assert missions.keyword_match(cfg, "basketball", cba, ms, specific=True)[0]["mission_id"] == 12
+
+
+def test_specific_match_action_terms_do_not_cross_leagues():
+    """扣篮/进球等动作词跨联赛通用, 不能单独充当高置信证据。"""
+    cfg = _cfg({"basketball": ["NBA", "CBA", "扣篮"], "football": ["英超", "欧冠", "进球"]})
+    cba = [{"mission_id": 13, "name": "CBA扣篮大赛", "desc": "扣篮奖金活动", "activity_text": "有奖"}]
+    nba = {"title": "【NBA】暴力扣篮集锦", "tags": '["NBA","扣篮"]', "line": "basketball", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "basketball", nba, cba, specific=True)[0] is None
+    epl = [{"mission_id": 14, "name": "英超进球时刻", "desc": "进球集锦", "activity_text": "有奖"}]
+    ucl = {"title": "【欧冠】本轮全进球", "tags": '["欧冠","进球"]', "line": "football", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "football", ucl, epl, specific=True)[0] is None
+    epl_item = {"title": "【英超】本轮全进球", "tags": '["英超"]', "line": "football", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "football", epl_item, epl, specific=True)[0]["mission_id"] == 14
