@@ -77,6 +77,24 @@ def test_delogo_no_regions_noop(tmp_path):
     assert not (tmp_path / "video_clean.mp4").exists()
 
 
+def test_failed_delogo_removes_partial_output(tmp_path, monkeypatch):
+    v = tmp_path / "video.mp4"
+    v.write_bytes(b"source")
+    monkeypatch.setattr(watermark, "_probe_size", lambda _: (320, 240))
+
+    class R:
+        returncode = 1
+        stderr = "delogo boom"
+
+    def fake_run(cmd, **kwargs):
+        (tmp_path / "video_clean.mp4").write_bytes(b"partial")
+        return R()
+    monkeypatch.setattr(watermark.subprocess, "run", fake_run)
+    assert watermark.delogo_video(str(v), [{"corner": "tl", "w": 80, "h": 50}]) is None
+    assert not (tmp_path / "video_clean.mp4").exists()
+    assert v.read_bytes() == b"source"
+
+
 def test_delogo_bad_spec_types_noop(tmp_path):
     """watermark: true / 字符串等非列表值不崩, 直接 no-op。"""
     v = tmp_path / "video.mp4"

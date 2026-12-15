@@ -118,6 +118,106 @@ def test_subtitle_segs_parse(tmp_path):
     # 超出 total_s 的段被剔除
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_interrupted_burn_removes_partial_output(tmp_path, monkeypatch):
+    from pipeline import subtitle
+    src = tmp_path / "video.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+                   capture_output=True, check=True)
+    srt = tmp_path / "video.zh.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+
+    def fake_run(cmd, *args, **kwargs):
+        Path(cmd[-1]).write_bytes(b"partial")
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(subtitle, "_run_ffmpeg_progress", fake_run)
+    with pytest.raises(KeyboardInterrupt):
+        subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {}}, 0)
+    assert not (tmp_path / "video_sub.mp4").exists()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_pre_spawn_burn_error_preserves_existing_output(tmp_path, monkeypatch):
+    from pipeline import subtitle
+    src = tmp_path / "video.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+                   capture_output=True, check=True)
+    srt = tmp_path / "video.zh.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+    old = tmp_path / "video_sub.mp4"
+    old.write_bytes(b"good")
+
+    def fake_run(cmd, *args, **kwargs):
+        raise OSError("ffmpeg missing")
+    monkeypatch.setattr(subtitle, "_run_ffmpeg_progress", fake_run)
+    with pytest.raises(OSError):
+        subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {}}, 0)
+    assert old.read_bytes() == b"good"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_burn_crf_is_configurable(tmp_path, monkeypatch):
+    from pipeline import subtitle
+    src = tmp_path / "video.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+                   capture_output=True, check=True)
+    srt = tmp_path / "video.zh.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+    seen = []
+
+    class R:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, *args, **kwargs):
+        seen.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"mp4")
+        return R()
+    monkeypatch.setattr(subtitle, "_run_ffmpeg_progress", fake_run)
+    assert subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {"burn_crf": 23}}, 0)
+    assert seen[seen.index("-crf") + 1] == "23"
+
+
+def test_failed_dub_mix_removes_partial_output(tmp_path, monkeypatch):
+    import numpy as np
+    video = tmp_path / "video_sub.mp4"
+    video.write_bytes(b"source")
+    out = tmp_path / "video_dub.mp4"
+    monkeypatch.setattr(dubbing, "_has_audio", lambda _: False)
+
+    class R:
+        returncode = 1
+        stderr = "mix boom"
+
+    def fake_run(cmd, **kwargs):
+        out.write_bytes(b"partial")
+        return R()
+    monkeypatch.setattr(dubbing.subprocess, "run", fake_run)
+    assert dubbing._mix(str(video), np.zeros(160, dtype=np.float32), str(out), 0.1) is False
+    assert not out.exists()
+    assert not (tmp_path / "narr.pcm").exists()
+
+
+def test_pre_spawn_mix_error_preserves_existing_output(tmp_path, monkeypatch):
+    import numpy as np
+    video = tmp_path / "video_sub.mp4"
+    video.write_bytes(b"source")
+    out = tmp_path / "video_dub.mp4"
+    out.write_bytes(b"good")
+    monkeypatch.setattr(dubbing, "_has_audio", lambda _: False)
+
+    def fake_run(cmd, **kwargs):
+        raise OSError("ffmpeg missing")
+    monkeypatch.setattr(dubbing.subprocess, "run", fake_run)
+    with pytest.raises(OSError):
+        dubbing._mix(str(video), np.zeros(160, dtype=np.float32), str(out), 0.1)
+    assert out.read_bytes() == b"good"
+    assert not (tmp_path / "narr.pcm").exists()
+
+
 def test_maybe_dub_guard(tmp_path):
     cfg = {"dub": {"enabled": True}}
     # 已配过的 video_dub.mp4 不再叠配音
@@ -696,3 +796,28 @@ def test_burn_output_pts_within_duration(tmp_path):
     pts = [float(l) for l in probe.stdout.splitlines() if l.strip()]
     assert pts, "无视频包"
     assert max(pts) < 12.0, f"坏帧混入成片: max pts {max(pts):.1f}s 远超 8s 源长"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg unavailable")
+def test_failed_burn_removes_partial_output(tmp_path, monkeypatch):
+    """烧录失败时 video_sub 半截文件不是续跑资产: 原件还在, 半成品必须回收,
+    否则一次失败就把目录占用翻倍。"""
+    from pipeline import subtitle
+    src = tmp_path / "video.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+                   capture_output=True, check=True)
+    srt = tmp_path / "video.zh.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n测试\n", encoding="utf-8")
+
+    class R:
+        returncode = 1
+        stderr = "boom"
+
+    def fake_run(cmd, *args, **kwargs):
+        Path(cmd[-1]).write_bytes(b"partial")
+        return R()
+    monkeypatch.setattr(subtitle, "_run_ffmpeg_progress", fake_run)
+    assert subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {}}, 0) is None
+    assert not (tmp_path / "video_sub.mp4").exists()
+    assert src.exists()

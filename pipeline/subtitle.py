@@ -760,21 +760,54 @@ def burn_subtitle(video_path: str, srt_path: str, cfg: dict, item_id: int = 0,
         cl.append(f"file '{tmp}/blank.png'")   # concat 末条 duration 不生效, 补一条兜底
         (tmp / "cues.concat").write_text("\n".join(cl), encoding="utf-8")
         aud = _audio_args(video_path)
-        r = _run_ffmpeg_progress(
-            ["ffmpeg", "-y", "-i", video_path,
-             "-f", "concat", "-safe", "0", "-i", str(tmp / "cues.concat"),
-             "-filter_complex",
-             f"{pre}[1:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:eof_action=repeat[v]",
-             "-map", "[v]", *aud[:2],
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-             "-pix_fmt", "yuv420p",          # 10-bit 片源也压成 8-bit: High10 很多端解不了
-             *aud[2:], out],
-            total_sec, item_id, 0, 1)
+        try:
+            crf = int(sc.get("burn_crf") or 20)
+        except (TypeError, ValueError):
+            crf = 20
+        crf = min(max(crf, 16), 28)         # 16=接近无损但巨型; 28以后体育/电竞高速画面明显糊
+        try:
+            _st = Path(out).stat()
+            out_before = (_st.st_size, _st.st_mtime_ns)
+        except OSError:
+            out_before = None
+        try:
+            r = _run_ffmpeg_progress(
+                ["ffmpeg", "-y", "-i", video_path,
+                 "-f", "concat", "-safe", "0", "-i", str(tmp / "cues.concat"),
+                 "-filter_complex",
+                 f"{pre}[1:v]overlay=x=(W-w)/2:y=H-h-{margin_v}:eof_action=repeat[v]",
+                 "-map", "[v]", *aud[:2],
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+                 "-pix_fmt", "yuv420p",          # 10-bit 片源也压成 8-bit: High10 很多端解不了
+                 *aud[2:], out],
+                total_sec, item_id, 0, 1)
+        except BaseException:
+            # 任务终止/异常中断不能留下半截 video_sub。若异常发生在 ffmpeg 启动前
+            # (如 ffmpeg 缺失), 旧输出 stat 不变则保留; 一旦文件被 ffmpeg 截断/改写过,
+            # 它就已经不是完整旧文件, 必须回收。
+            try:
+                _st = Path(out).stat()
+                out_after = (_st.st_size, _st.st_mtime_ns)
+            except OSError:
+                out_after = None
+            if out_before is None or (out_after is not None and out_after != out_before):
+                Path(out).unlink(missing_ok=True)
+            raise
         if r.returncode != 0:
             log.warning("burn ffmpeg rc=%s: %s", r.returncode, r.stderr[-400:])
+            try:
+                _st = Path(out).stat()
+                out_after = (_st.st_size, _st.st_mtime_ns)
+            except OSError:
+                out_after = None
+            # 半截重编码文件不是可续跑资产; 但 ffmpeg 若在打开输出前就失败,
+            # 不动仍保持原样的旧文件。
+            if out_before is None or (out_after is not None and out_after != out_before):
+                Path(out).unlink(missing_ok=True)
             return None
-        if not Path(out).exists():
-            log.warning("burn produced no output: %s missing", out)
+        if not Path(out).exists() or Path(out).stat().st_size == 0:
+            log.warning("burn produced no valid output: %s", out)
+            Path(out).unlink(missing_ok=True)
             return None
         return out
     finally:

@@ -334,14 +334,41 @@ def _mix(video_path: str, narration: np.ndarray, out_path: str, bg_vol: float) -
                   f"dropout_transition=0:normalize=0[aout]")
         else:
             fc = "[1:a]anull[aout]"
-        r = subprocess.run(
-            ["ffmpeg", "-y", "-i", video_path,
-             "-f", "f32le", "-ar", str(_SR), "-ac", "1", "-i", raw,
-             "-filter_complex", fc, "-map", "0:v", "-map", "[aout]",
-             "-c:v", "copy", "-c:a", "aac", out_path],
-            capture_output=True, text=True)
-        if r.returncode != 0 or not Path(out_path).exists():
+        try:
+            _st = Path(out_path).stat()
+            out_before = (_st.st_size, _st.st_mtime_ns)
+        except OSError:
+            out_before = None
+        try:
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-i", video_path,
+                 "-f", "f32le", "-ar", str(_SR), "-ac", "1", "-i", raw,
+                 "-filter_complex", fc, "-map", "0:v", "-map", "[aout]",
+                 "-c:v", "copy", "-c:a", "aac", out_path],
+                capture_output=True, text=True)
+        except BaseException:
+            try:
+                _st = Path(out_path).stat()
+                out_after = (_st.st_size, _st.st_mtime_ns)
+            except OSError:
+                out_after = None
+            # Popen 前失败不碰没被动过的旧文件; 一旦 ffmpeg 改写过, 半截 video_dub
+            # 会被重跑守卫误认为"已配音", 必须回收。
+            if out_before is None or (out_after is not None and out_after != out_before):
+                Path(out_path).unlink(missing_ok=True)
+            raise
+        if (r.returncode != 0 or not Path(out_path).exists()
+                or Path(out_path).stat().st_size == 0):
             log.warning("dub mix failed: %s", (r.stderr or "")[-300:])
+            try:
+                _st = Path(out_path).stat()
+                out_after = (_st.st_size, _st.st_mtime_ns)
+            except OSError:
+                out_after = None
+            # 失败半截 video_dub 不可投也不可续; 但 ffmpeg 打开输出前就失败时,
+            # 不动仍保持原样的旧文件。
+            if out_before is None or (out_after is not None and out_after != out_before):
+                Path(out_path).unlink(missing_ok=True)
             return False
         return True
     finally:

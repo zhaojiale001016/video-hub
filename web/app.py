@@ -2214,7 +2214,8 @@ SETTINGS_SCHEMA = {
     "settings": {
         "proxy": str, "cookies_file": str, "cookies_browser": str, "max_height": int, "poll_limit": int,
         "per_source_poll_cap": int, "poll_line_queue_cap": int, "poll_queue_cap": int, "daily_upload_limit": int,
-        "daily_download_limit": int, "download_ready_cap": int, "default_copyright": int,
+        "daily_download_limit": int, "download_ready_cap": int, "download_ready_gb": float,
+        "default_copyright": int,
         "focus_lines": list, "focus_mode": str,
         "focus_core_lines": list, "focus_core_weight": int,
         "prefer_high_fps": bool,
@@ -2239,7 +2240,7 @@ SETTINGS_SCHEMA = {
         "sponsorblock": str,                # off(默认)|remove(切掉)|mark(只标章节) SponsorBlock 净片, 仅 YouTube
         "sponsorblock_cats": list,          # 切掉类别, 默认 sponsor/selfpromo/interaction/intro/outro
         "sau_headed_platforms": list,       # 服务级有头浏览器名单(高级兜底; 优先用平台级 headed)
-        "idle_window": str, "ready_stale_days": int,
+        "idle_window": str, "ready_stale_days": int, "cleanup_stale_days": int,
            "ready_stale_by_line": dict,                 # "HH:MM-HH:MM" 闲时窗, 自动下载只在窗内跑
         "douyin_cookie": str,               # 抖音主页订阅源用; 单条链接不需要
         "series_keep_files": bool,          # 片库分集上传后保留本地文件(默认 true, 不受 delete_after_publish 影响)
@@ -2257,7 +2258,7 @@ SETTINGS_SCHEMA = {
     "subtitles": {
         "enabled": bool, "whisper_model": str, "whisper_device": str,
         "whisper_profile": str,             # eco|balanced|performance 资源策略
-        "burn": bool, "font_size": int, "margin_v": int, "policy": dict},
+        "burn": bool, "burn_crf": int, "font_size": int, "margin_v": int, "policy": dict},
     "llm": {
         "enabled": bool, "backend": str, "model": str, "timeout": int,
         "base_url": str, "api_key_env": str, "line_styles": dict,
@@ -2288,6 +2289,7 @@ _INT_RANGES = {
     ("settings", "daily_upload_limit"): (0, 10),
     ("settings", "daily_download_limit"): (0, 30),
     ("settings", "download_ready_cap"): (0, 200),
+    ("settings", "cleanup_stale_days"): (0, 60),
     ("settings", "min_free_gb"): (0, 200),
     ("settings", "stale_days"): (0, 60),
     ("settings", "ready_stale_days"): (0, 60),
@@ -2295,6 +2297,7 @@ _INT_RANGES = {
     ("settings", "sau_upload_timeout_cap_s"): (1800, 21600),
     ("settings", "recency_half_life_h"): (1, 4320),
     ("settings", "focus_core_weight"): (1, 4),
+    ("subtitles", "burn_crf"): (16, 28),
     ("subtitles", "font_size"): (0, 120),
     ("subtitles", "margin_v"): (0, 200),
     ("llm", "timeout"): (10, 600),
@@ -2312,6 +2315,7 @@ _FLOAT_RANGES = {
     ("settings", "select_w_recency"): (0.0, 1.0),
     ("settings", "cover_settle_s"): (0.0, 30.0),
     ("settings", "sau_upload_min_mb_s"): (0.3, 50.0),
+    ("settings", "download_ready_gb"): (0.0, 200.0),
     ("dub", "speed"): (0.5, 2.0),
     ("dub", "max_speed"): (1.0, 3.0),
 }
@@ -2457,9 +2461,11 @@ def put_settings(body: dict = Body(...)):
                 elif typ is float:
                     v = float(v)
                     # 允许 >1 的键按名放行(语速/压缩比/等待秒数); 其余仍是比例语义
-                    if k in ("speed", "max_speed", "cover_settle_s", "sau_upload_min_mb_s"):
-                        if v < 0 or v > 100:
-                            raise ValueError("须在 0~100 之间")
+                    if k in ("speed", "max_speed", "cover_settle_s", "sau_upload_min_mb_s",
+                             "download_ready_gb"):
+                        hi = 200 if k == "download_ready_gb" else 100
+                        if v < 0 or v > hi:
+                            raise ValueError(f"须在 0~{hi} 之间")
                     elif v < 0 or v > 1:
                         raise ValueError("须在 0~1 之间")
                 elif typ is list:
@@ -2677,6 +2683,7 @@ def _scheduler():
             _backup_db()
             _prune_stale_new()
             _prune_stale_ready()
+            _cleanup_stale_files()
             dead = uploader.verify_published(cfg, db)
             for d in dead:
                 if d.get("alive") is False:
@@ -2694,6 +2701,24 @@ def _scheduler():
                         pass            # 已有下载类任务在跑, 本轮跳过
         except Exception:
             log.exception("scheduler tick failed")
+
+
+def _cleanup_stale_files():
+    """定时垃圾回收: 孤儿目录/失败或跳过稿件的残留文件。
+
+    手动 skip 会立即删文件，但下载/加工失败留下的半成品此前只能靠手动
+    `/api/cleanup`；配置的保留期给人工重试，超期未处理再清，避免把
+    还有修复价值的 ready/published 文件误删(cleanup_stale 本身只碰 skipped/failed/orphan)。"""
+    try:
+        days = int(C.get_setting(cfg, "cleanup_stale_days", 0) or 0)
+        if days <= 0:
+            return
+        r = downloader.cleanup_stale(cfg, db, days)
+        if r.get("removed"):
+            log.info("cleanup: freed %.2fGB, item residue handled=%s", r.get("freed_gb") or 0, r["removed"])
+            _notify("本地残留清理", f"释放 {r.get('freed_gb') or 0}GB，处理 {len(r['removed'])} 个条目残留")
+    except Exception:
+        log.exception("cleanup_stale_files failed")
 
 
 def _prune_stale_new(max_age_days: int = 0):
@@ -2721,15 +2746,20 @@ def _prune_stale_ready():
     """ready 积压老化: 加工完毕却久未发布的稿 → 自动跳过+删文件(同手动skip)。
     new 有 stale_days 管, ready 此前没有出水口——文件占着磁盘, 时效稿(体育/电竞)还会放成废稿。
     ready_stale_days 全局阈值(默认12, 0=关闭); ready_stale_by_line 可按线收紧,
-    例 {"sports":6,"esports":6}——赛事稿过期快。只清订阅源稿, 本地导入不碰。"""
+    例 {"sports":6,"esports":6}——赛事稿过期快。只清订阅源稿, 本地导入不碰;
+    源级 evergreen=true 的盘点/技巧/训练库存不按赛事时效强清。"""
     try:
         base = int(C.get_setting(cfg, "ready_stale_days", 12) or 0)
         if base <= 0:
             return
         by_line = C.get_setting(cfg, "ready_stale_by_line") or {}
+        source_cfgs = {str(s.get("name") or ""): s for s in (cfg.get("sources") or [])}
         now = time.time()
         cut = 0
         for r in db.list_items(status="ready", limit=5000, origin="feed"):
+            src = source_cfgs.get(r.get("source_name") or "") or {}
+            if src.get("evergreen"):
+                continue        # 盘点/技巧/训练类价值不依赖24-48小时时效; 别按赛事节奏误杀库存
             days = int(by_line.get(r.get("line") or "", base))
             if days <= 0:
                 continue
@@ -2831,6 +2861,7 @@ def serve(host="127.0.0.1", port=8600):
     _backup_db()
     _report_interrupted()
     _reconcile()
+    _cleanup_stale_files()
     threading.Thread(target=_bootstrap_assets, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()
     threading.Thread(target=_metrics_scheduler, daemon=True).start()

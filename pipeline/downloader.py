@@ -901,23 +901,87 @@ def rebuild_covers(item: dict, cfg: dict, mode: str = "llm", main: str = "",
 
 
 def cleanup_stale(cfg: dict, db: DB, days: int = 7) -> dict:
-    """清理无效条目的本地文件: 孤儿目录 / skipped / failed 且超 days 天未动。"""
-    import shutil
+    """清理无效条目的本地文件: 孤儿目录 / skipped / failed 且超 days 天未动。
+
+    与发布后清理同一套契约: 仍存在于 DB 的条目保 clips/ 衍生剪辑资产; DB 路径同步清空。
+    孤儿目录没有可达母条目, clips/ 也不再可引用, 年龄窗后随目录整体回收。
+    days 在函数内钳制 1~60——HTTP/CLI 传 0 也不能变成"立即全清"。"""
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 60))
     dl = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir")))
-    cut = __import__("time").time() - days * 86400
+    cut = time.time() - days * 86400
     freed, removed = 0, []
-    if dl.exists():
-        for d in dl.iterdir():
-            if not d.is_dir() or not d.name.isdigit():
+    if not dl.exists():
+        return {"freed_gb": 0, "removed": []}
+
+    def _tree_stats(d: Path) -> dict:
+        """目录统计。目录mtime不跟随覆盖写文件, 必须看内容; nonclip_entries
+        用来识别"只剩 clips/"的目录, 避免每次 tick 都重复报告已清过。"""
+        if not d.exists():
+            return {"bytes": 0, "latest": 0.0, "nonclip_bytes": 0, "nonclip_entries": 0}
+        total = nonclip_bytes = nonclip_entries = 0
+        latest = d.stat().st_mtime
+        for f in d.rglob("*"):
+            try:
+                st = f.stat()
+                rel = f.relative_to(d)
+            except (OSError, ValueError):
                 continue
-            it = db.get(int(d.name))
-            stale = it is None or (it["status"] in ("skipped", "failed")
-                                   and d.stat().st_mtime < cut)
-            if not stale:
-                continue
-            freed += sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            latest = max(latest, st.st_mtime)
+            in_clips = bool(rel.parts) and rel.parts[0] == "clips"
+            if not in_clips:
+                nonclip_entries += 1
+                if f.is_file():
+                    nonclip_bytes += st.st_size
+            if f.is_file():
+                total += st.st_size
+        return {"bytes": total, "latest": latest,
+                "nonclip_bytes": nonclip_bytes, "nonclip_entries": nonclip_entries}
+
+    import shutil
+    from . import progress as _progress
+    from . import uploader as _uploader
+    busy = set(_progress.snapshot())
+    for d in dl.iterdir():
+        if not d.is_dir() or not d.name.isdigit():
+            continue
+        iid = int(d.name)
+        if iid in busy:
+            continue
+        it = db.get(iid)
+        if it is not None and it["status"] not in ("skipped", "failed"):
+            continue
+        stats = _tree_stats(d)
+        if stats["latest"] >= cut:
+            continue                    # 孤儿目录也按同一天龄, 防启动瞬间误删刚落盘的新目录
+        # 删掉前重读一次状态: 用户可能刚 retry/unskip, 不能把已回队稿件的文件抹掉。
+        it = db.get(iid)
+        if it is not None and it["status"] not in ("skipped", "failed"):
+            continue
+        if it is None:
+            # 孤儿目录没有可达的母条目, clips/ 也无法在素材/剪辑工作流中引用;
+            # 保留反而会被 sqlite 复用 rowid 后的新条目继承。年龄窗之后整体回收。
             shutil.rmtree(d, ignore_errors=True)
-            removed.append(int(d.name))
+            if not d.exists():
+                freed += stats["bytes"]
+                removed.append(iid)
+            continue
+        db_dirty = any(it.get(k) for k in ("file_path", "cover_path", "cover_portrait_path", "subtitle_path"))
+        if not stats["nonclip_entries"] and not db_dirty:
+            continue                    # 只剩保留的 clips/ 衍生资产, 没有可清残留
+        victim = dict(it)
+        # cleanup 的职责边界是 download_dir/<id>; 即使 DB file_path 指向异常位置,
+        # 也只按约定布局清这个目录, 不顺着路径碰外部文件。clips/ 由 _delete_files 保留。
+        victim["file_path"] = str(d / "video.mp4")
+        before_entries, before_bytes = stats["nonclip_entries"], stats["nonclip_bytes"]
+        _uploader._delete_files(victim, db)
+        after = _tree_stats(d)
+        if after["nonclip_entries"] < before_entries or db_dirty:
+            freed += max(0, before_bytes - after["nonclip_bytes"])
+            removed.append(iid)
     return {"freed_gb": round(freed / (1 << 30), 2), "removed": removed}
 
 
@@ -938,6 +1002,53 @@ def _keep_own_meta(item: dict, meta: dict) -> dict:
     if own:
         out["tags"] = own
     return out
+
+
+def _ready_inventory(db: DB, cfg: dict) -> dict:
+    """可进入自动发布出水口的 ready 库存: 条数 + 发布主文件字节数。
+
+    exclusive 聚焦模式下，非聚焦 ready 本来不会被自动发布，不应反向堵住
+    聚焦线下载；片库分集有独立保留语义，也不占普通投稿库存。封面/字幕很小，
+    只统计视频主文件，避免把 clips 衍生资产误算成待发布库存。"""
+    sql = "SELECT id, line, file_path FROM items WHERE status='ready' AND COALESCE(series_id,0)=0"
+    args: list = []
+    focus = set(focus_lines(cfg))
+    if focus and focus_mode(cfg) == "exclusive":
+        sql += " AND line IN (" + ",".join("?" for _ in focus) + ")"
+        args = sorted(focus)
+    rows = db.conn.execute(sql, args).fetchall()
+    size = 0
+    for r in rows:
+        fp = r["file_path"]
+        if not fp:
+            continue
+        try:
+            size += Path(fp).stat().st_size
+        except OSError:
+            pass
+    return {"count": len(rows), "bytes": size}
+
+
+def _ready_limit_detail(cfg: dict, db: DB) -> str:
+    """ready 库存超限描述(如 "11/10条+8.4/8GB"); 未启用/未超限返回空串。"""
+    try:
+        ready_cap = int(C.get_setting(cfg, "download_ready_cap", 0) or 0)
+    except (TypeError, ValueError):
+        ready_cap = 0
+    try:
+        ready_gb = float(C.get_setting(cfg, "download_ready_gb", 0) or 0)
+    except (TypeError, ValueError):
+        ready_gb = 0.0
+    if not (ready_cap or ready_gb):
+        return ""
+    inv = _ready_inventory(db, cfg)
+    used_gb = inv["bytes"] / (1 << 30)
+    bits = []
+    if ready_cap and inv["count"] >= ready_cap:
+        bits.append(f"{inv['count']}/{ready_cap}条")
+    if ready_gb and used_gb >= ready_gb:
+        bits.append(f"{used_gb:.1f}/{ready_gb:g}GB")
+    return "+".join(bits)
 
 
 def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
@@ -976,28 +1087,19 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                      + interleave_focus_first(fresh_items, cfg, rotate=rot))
     if not items:
         return []
-    ready_cap = int(C.get_setting(cfg, "download_ready_cap", 0) or 0)
-    if ready_cap and not ignore_cap and not item_ids:
+    if not ignore_cap and not item_ids:
         # ready 是发布前库存。体育/电竞强时效, 发布出水口(daily_upload_limit)有限时,
         # 继续下载只会让库存放到过期; 达上限后自动批处理暂停新稿, 但仍续跑 downloaded
         # 半成品——那些下载/转写成本已经投入, 不应该反复卡在半路。手动点名不受限。
-        sql = "SELECT COUNT(*) FROM items WHERE status='ready' AND COALESCE(series_id,0)=0"
-        args: list = []
-        ready_focus = set(focus_lines(cfg))
-        if ready_focus and focus_mode(cfg) == "exclusive":
-            # exclusive 下非聚焦 ready 本来就不会进自动发布出水口, 不应反向堵住聚焦线下载。
-            sql += " AND line IN (" + ",".join("?" for _ in ready_focus) + ")"
-            args = sorted(ready_focus)
-        ready_count = db.conn.execute(sql, args).fetchone()[0]
-        if ready_count >= ready_cap:
+        if detail := _ready_limit_detail(cfg, db):
             half_items = [it for it in items if it.get("status") == "downloaded"]
             if not half_items:
-                msg = f"ready库存满({ready_count}/{ready_cap})，暂停自动下载新稿"
+                msg = f"ready库存满({detail})，暂停自动下载新稿"
                 if progress:
                     progress(msg)
                 return [{"id": None, "ok": False, "error": msg}]
             if len(half_items) != len(items):
-                msg = f"ready库存满({ready_count}/{ready_cap})，本轮仅续跑半成品"
+                msg = f"ready库存满({detail})，本轮仅续跑半成品"
                 if progress:
                     progress(msg)
             items = half_items
@@ -1008,6 +1110,15 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
     for idx, item in enumerate(items, 1):
         if cap > 0 and not ignore_cap and db.downloaded_today() >= cap:
             msg = f"今日下载额度用完 {db.downloaded_today()}/{cap}，剩余明天自动续跑"
+            if progress:
+                progress(msg)
+            results.append({"id": None, "ok": False, "error": msg})
+            break
+        if (item.get("status") == "new" and not ignore_cap and not item_ids
+                and (detail := _ready_limit_detail(cfg, db))):
+            # 库存闸门不能只在本轮开头算一次: 每加工完一条 ready 都会继续涨。
+            # 达线后停止后续新稿；已 downloaded 的半成品不受此闸门拦截。
+            msg = f"ready库存满({detail})，停止本轮后续新稿"
             if progress:
                 progress(msg)
             results.append({"id": None, "ok": False, "error": msg})

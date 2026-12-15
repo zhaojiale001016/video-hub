@@ -407,7 +407,8 @@ def test_settings_focus_and_recency_validated(app_client, monkeypatch):
     c, _ = app_client
     ok = {"focus_lines": ["basketball", "cs2"], "focus_mode": "exclusive",
           "focus_core_lines": ["basketball"], "focus_core_weight": 2,
-          "select_w_recency": 0.25, "recency_half_life_h": 48}
+          "select_w_recency": 0.25, "recency_half_life_h": 48,
+          "download_ready_gb": 8, "cleanup_stale_days": 7}
     r = c.put("/api/settings", json={"settings": ok})
     assert r.status_code == 200, r.text
     assert webapp.cfg["settings"]["focus_lines"] == ["basketball", "cs2"]
@@ -418,6 +419,8 @@ def test_settings_focus_and_recency_validated(app_client, monkeypatch):
     assert c.put("/api/settings", json={"settings": {"focus_core_weight": 5}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"select_w_recency": 1.5}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"recency_half_life_h": 0}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"download_ready_gb": 201}}).status_code == 400
+    assert c.put("/api/settings", json={"settings": {"cleanup_stale_days": 61}}).status_code == 400
 
 
 # ---------- 新增: 抖音源 / 配音与通知设置 / 测试推送 ----------
@@ -824,12 +827,16 @@ def test_prune_stale_ready(app_client, monkeypatch, tmp_path):
     db.update(sp, status="ready", file_path=str(v2), downloaded_at=now - 7 * 86400)
     mu = _ins(db, line="music")
     db.update(mu, status="ready", downloaded_at=now - 7 * 86400)
+    ev = _ins(db, line="sports", source_name="evsrc")
+    db.update(ev, status="ready", downloaded_at=now - 30 * 86400)
+    monkeypatch.setitem(webapp.cfg, "sources", [{"name": "evsrc", "evergreen": True}])
     monkeypatch.setattr(webapp.C, "get_setting",
                         lambda cfg, k, d=None: {"ready_stale_days": 12,
                                                 "ready_stale_by_line": {"sports": 6}}.get(k, d))
     webapp._prune_stale_ready()
     assert db.get(sp)["status"] == "skipped"
     assert db.get(mu)["status"] == "ready"
+    assert db.get(ev)["status"] == "ready", "evergreen 盘点/技巧源不应按赛事时效强清"
 
 
 def test_publish_all_quality_order(app_client, monkeypatch):

@@ -1,7 +1,9 @@
 """健壮性: 断网熔断/临时错误不判死、逐腿落盘、迁移、备份、搜索。"""
 import json
+import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -131,6 +133,83 @@ def test_ready_cap_ignores_nonpublishable_nonfocus_stock_in_exclusive_mode(db, m
                         "focus_lines": ["sports"], "focus_mode": "exclusive"}}
     downloader.process_new_items(cfg, db)
     assert calls == [new_id]
+
+
+def test_ready_inventory_size_cap_pauses_auto_download(db, tmp_path, monkeypatch):
+    (new_id,) = _add(db, 1, source_id="sizecap-new")
+    (ready_id,) = _add(db, 1, source_id="sizecap-ready")
+    fp = tmp_path / "ready.mp4"
+    fp.write_bytes(b"0" * 2048)
+    db.update(ready_id, status="ready", file_path=str(fp))
+    calls = []
+    monkeypatch.setattr(downloader, "download_item",
+                        lambda item, cfg: (calls.append(item["id"]),
+                                           (_ for _ in ()).throw(RuntimeError("Private video")))[1])
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "download_ready_gb": 0.000001}}
+    res = downloader.process_new_items(cfg, db)
+    assert calls == []
+    assert db.get(new_id)["status"] == "new"
+    assert "GB" in res[0]["error"] and "ready库存满" in res[0]["error"]
+
+
+def test_ready_inventory_cap_is_rechecked_inside_batch(db, tmp_path, monkeypatch):
+    ids = _add(db, 2)
+    (ready_id,) = _add(db, 1, source_id="midcap-ready")
+    fp = tmp_path / "ready.mp4"
+    fp.write_bytes(b"0" * 1000)
+    db.update(ready_id, status="ready", file_path=str(fp))
+    calls = []
+
+    def fake_download(item, cfg):
+        calls.append(item["id"])
+        with fp.open("ab") as f:
+            f.write(b"0" * 1100)                 # 第一条处理期间库存涨过闸门
+        raise RuntimeError("Private video")
+    monkeypatch.setattr(downloader, "download_item", fake_download)
+    cfg = {"settings": {"precheck_before_download": False, "daily_download_limit": 0,
+                        "min_free_gb": 0, "download_ready_gb": 1500 / (1 << 30)}}
+    res = downloader.process_new_items(cfg, db)
+    assert len(calls) == 1                       # 第二条没有继续吃库存
+    remaining = next(i for i in ids if i != calls[0])
+    assert db.get(remaining)["status"] == "new"
+    assert any("停止本轮后续新稿" in r.get("error", "") for r in res)
+
+
+def test_cleanup_stale_removes_orphans_and_old_failed_but_keeps_active_stock(db, tmp_path):
+    (failed_id,) = _add(db, 1, source_id="cleanup-failed")
+    (ready_id,) = _add(db, 1, source_id="cleanup-ready")
+    dl = tmp_path / "downloads"
+    for name in (str(failed_id), str(ready_id), "999999", "999998", "999997"):
+        d = dl / name
+        d.mkdir(parents=True)
+        (d / "video.mp4").write_bytes(b"x" * 1024)
+    clips = dl / str(failed_id) / "clips"
+    clips.mkdir()
+    (clips / "clip1.mp4").write_bytes(b"keep")
+    oclips = dl / "999999" / "clips"
+    oclips.mkdir()
+    (oclips / "orphan-clip.mp4").write_bytes(b"unreachable")
+    failed_fp = str(dl / str(failed_id) / "video.mp4")
+    db.update(failed_id, status="failed", file_path=failed_fp, cover_path="cover.jpg")
+    db.update(ready_id, status="ready", file_path=str(dl / str(ready_id) / "video.mp4"))
+    old = time.time() - 8 * 86400
+    for name in (str(failed_id), "999999"):
+        tree = dl / name
+        for p in [tree, *tree.rglob("*")]:
+            os.utime(p, (old, old))
+    os.utime(dl / "999997", (old, old))             # 目录很旧但文件刚写过: 仍算活跃残留
+    cfg = {"settings": {"download_dir": str(dl)}}
+    res = downloader.cleanup_stale(cfg, db, days=7)
+    assert set(res["removed"]) == {failed_id, 999999}
+    assert not (dl / str(failed_id) / "video.mp4").exists()
+    assert (clips / "clip1.mp4").exists()          # 衍生剪辑资产按发布清理同一契约保留
+    assert not (dl / "999999").exists()
+    assert (dl / "999998").exists()                # 刚出现的孤儿目录不吃立即清理
+    assert (dl / "999997").exists()                # 内容 mtime 新, 不被旧目录 mtime 误伤
+    assert (dl / str(ready_id)).exists()
+    assert db.get(failed_id)["file_path"] == "" and db.get(failed_id)["cover_path"] == ""
+    assert downloader.cleanup_stale(cfg, db, days=7)["removed"] == []   # 只剩 clips 不重复报告
 
 
 def test_youtube_botwall_breaks_batch_after_repeated_failures(db, monkeypatch):

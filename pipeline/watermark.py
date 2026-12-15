@@ -168,14 +168,38 @@ def delogo_video(video_path: str, spec) -> str | None:
     if not regions:
         return None
     dst = str(Path(video_path).with_name("video_clean.mp4"))
-    r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", video_path,
-         "-vf", _delogo_filter(regions),
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-         "-c:a", "copy", dst],
-        capture_output=True, text=True)
+    try:
+        _st = Path(dst).stat()
+        out_before = (_st.st_size, _st.st_mtime_ns)
+    except OSError:
+        out_before = None
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", video_path,
+             "-vf", _delogo_filter(regions),
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+             "-c:a", "copy", dst],
+            capture_output=True, text=True)
+    except BaseException:
+        try:
+            _st = Path(dst).stat()
+            out_after = (_st.st_size, _st.st_mtime_ns)
+        except OSError:
+            out_after = None
+        # 与烧录/配音同一约定: ffmpeg 没动过的旧文件保留, 被改写过的半截净片回收。
+        if out_before is None or (out_after is not None and out_after != out_before):
+            Path(dst).unlink(missing_ok=True)
+        raise
     if r.returncode != 0 or not Path(dst).exists() or Path(dst).stat().st_size == 0:
         log.warning("watermark: delogo failed: %s", (r.stderr or "")[:200])
+        try:
+            _st = Path(dst).stat()
+            out_after = (_st.st_size, _st.st_mtime_ns)
+        except OSError:
+            out_after = None
+        # 失败净片半成品无续跑价值; ffmpeg 打开输出前失败时不动未改写的旧文件。
+        if out_before is None or (out_after is not None and out_after != out_before):
+            Path(dst).unlink(missing_ok=True)
         return None
     log.info("watermark: %s -> %s (%d regions)", video_path, dst, len(regions))
     os.replace(dst, video_path)     # 落回 video.mp4, 下游(封面/字幕)直接吃干净版
