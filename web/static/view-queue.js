@@ -514,6 +514,11 @@ async function regenItem(id, btn) {
     const m = await api(`/api/items/${id}/regen`, "POST");
     $("fTitle").value = m.title; $("fDesc").value = m.desc; $("fTags").value = m.tags.join(", ");
     $("fTitleN").textContent = m.title.length + "/80";
+    if (m.platform_meta) {          // 后端已刷新分平台版本; 不更新会让下一次保存把旧快照写回去
+      dwPmeta = m.platform_meta;
+      if (dwItem) dwItem.platform_meta_parsed = m.platform_meta;
+      pmetaFill(true);
+    }
     markDirty(true);
     toast("已重新生成, 确认后记得保存", "ok");
   });

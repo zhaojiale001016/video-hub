@@ -22,6 +22,7 @@ SYSTEM = """你是短视频多平台搬运号运营，负责把外网优质视�
 要求：
 - title 全中文为主(歌名/人名可留原文)，含标点总长≤55字，突出看点和情绪价值，不夸大不标题党
 - desc 80~200字：一句话内容概括 + 2~3个看点 + 结尾固定加一句免责声明；如需编号，格式为“看点一：…；看点二：…；看点三：…”或“①…②…③…”，语句通顺；不提来源链接/转载/原作者
+- 专有名词优先按术语表；武器/技能/战术/道具名绝不能当成人名，没把握的人名/队名不要硬译
 - tags 5~8个：优先中文，必含原作者/频道名，每个≤12字
 - 只输出 JSON，不要解释"""
 
@@ -60,7 +61,7 @@ def _clip_title(t: str) -> str:
     return t[:80]
 
 
-def _clip_tags(tags: list, src_tags: list) -> list:
+def _clip_tags(tags: list, src_tags: list, limit: int = 12) -> list:
     out, seen = [], set()
     for t in list(tags or []) + list(src_tags or []):
         t = str(t).strip().lstrip("#")
@@ -68,7 +69,7 @@ def _clip_tags(tags: list, src_tags: list) -> list:
             continue
         seen.add(t.lower())
         out.append(t[:20])
-        if len(out) >= 12:
+        if len(out) >= limit:
             break
     return out
 
@@ -87,6 +88,7 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
     category = src.get("category") or ""
 
     original = is_original(item)
+    glossary = ((cfg.get("llm") or {}).get("line_glossaries") or {}).get(item.get("line", ""), "")
     if llm.is_enabled(cfg) and original:
         line_styles = (cfg.get("llm") or {}).get("line_styles") or {}
         user = (
@@ -94,6 +96,7 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
             f"创作者给的标题: {item.get('title') or item.get('orig_title', '')}\n"
             f"创作者给的简介要点: {(item.get('orig_desc') or '')[:600]}\n"
             f"字幕片段: {_subtitle_snippet(item)}\n"
+            f"术语/译名表: {str(glossary)[:800]}\n"
             f"创作者给的标签: {', '.join(_own_tags(item))}"
         )
         data = llm.gen_json(cfg, SYSTEM_ORIGINAL, user)
@@ -115,6 +118,7 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
             f"原标题: {item.get('orig_title','')}\n"
             f"原简介: {(item.get('orig_desc') or '')[:400]}\n"
             f"字幕片段: {_subtitle_snippet(item)}\n"
+            f"术语/译名表: {str(glossary)[:800]}\n"
             f"建议标签: {', '.join(src_tags)}\n"
             f"免责声明请用: {DISCLAIMER}"
         )
@@ -127,6 +131,103 @@ def gen_meta(item: dict, cfg: dict, db=None) -> dict:
         log.warning("item %s llm failed, fallback to template", item.get("id"))
 
     return _template_meta(item, src, tid, src_tags, category)
+
+
+# 分平台文案不是把通用稿简单截断: 抖音/快手标题上限通常只有30字,
+# B站则更需要保留完整项目/赛事关键词吃搜索流量。长度与语气必须分平台写。
+PLATFORM_COPY_STYLE = {
+    "bilibili": "B站: 标题28~55字, 保留【项目/看点】前缀与完整赛事/项目关键词, 兼顾搜索与收藏; 简介可以结构化写2~3个看点",
+    "douyin": "抖音: 标题18~28字, 前8个字必须有冲突/结果/悬念钩子; 口语短句, 少书名号少【】, 简介1~2句直给",
+    "kuaishou": "快手: 标题18~28字, 直给高能结果, 语气热一点但别浮夸; 强调好看、刺激、离谱、绝杀/五杀等即时爽点",
+    "tencent": "视频号: 标题20~38字, 信息清楚、正向克制, 少用夸张惊叹; 简介像朋友推荐, 不堆砌热搜词",
+    "xiaohongshu": "小红书: 标题20~30字, 笔记感强, 突出值得看/学到什么/名场面盘点; 语气自然, 不要营销腔",
+    "youtube": "YouTube: 标题可保留英文专名, 信息检索优先, 少用中文短视频夸张句式",
+}
+
+SYSTEM_PLATFORM_META = """你是多平台短视频运营，把已经审定的通用稿件文案改写成各平台原生版本。
+根据输入输出 JSON：顶层 key 就是平台id，每个值是 {"title":"...","desc":"...","tags":["..."]}。
+硬规则：
+- 只能使用输入里已有的事实、人物、队伍、赛事、数据和看点；不得编造新赛果、新纪录、新选手或平台活动；字幕转写与通用文案冲突时以通用文案为准
+- 专有名词优先按术语表；武器/技能/战术/道具名绝不能当成人名，没把握的人名/队名用“这名选手/这支队伍”等中性称呼
+- 各平台标题必须符合该平台长度与语气要求；不是简单截断通用标题
+- desc 精简自然；若通用简介末尾带免责声明，各平台简介末尾也保留同义免责声明
+- tags 不带 #，优先中文和具体项目/赛事词，每个≤12字
+- 不输出来源链接、联系方式、营销引流、虚假收益承诺
+- 只输出 JSON，不要解释"""
+
+
+def _platform_meta_schema(platforms: list[str]) -> dict:
+    variant = {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "该平台原生标题, 符合平台长度/语气"},
+            "desc": {"type": "string", "description": "该平台简介, 事实不新增"},
+            "tags": {"type": "array", "items": {"type": "string"},
+                     "description": "4~8个平台标签, 不带#"},
+        },
+        "required": ["title", "desc", "tags"],
+    }
+    return {"type": "object",
+            "properties": {p: variant for p in platforms},
+            "required": []}
+
+
+def gen_platform_meta(item: dict, cfg: dict, meta: dict,
+                      platforms: list[str] | None = None) -> dict:
+    """按启用平台生成分平台标题/简介/标签。失败返回 {}，调用方保持通用文案兜底。"""
+    if not llm.is_enabled(cfg):
+        return {}
+    if platforms is None:
+        from . import multipub
+        # B站主稿沿用用户审定过的通用文案; 自动改写只补抖音/快手等短标题平台,
+        # 避免次要的 LLM 改写反而污染主平台标题。
+        platforms = multipub.enabled_platforms(cfg)
+    platforms = [p for p in dict.fromkeys(platforms or []) if p in PLATFORM_COPY_STYLE]
+    if not platforms:
+        return {}
+    glossary = ((cfg.get("llm") or {}).get("line_glossaries") or {}).get(item.get("line", ""), "")
+    style_txt = "\n".join(f"- {PLATFORM_COPY_STYLE[p]}" for p in platforms)
+    user = (
+        f"内容线: {item.get('line', '')}\n"
+        f"通用标题: {meta.get('title') or item.get('title') or ''}\n"
+        f"通用简介: {(meta.get('desc') or item.get('description') or '')[:700]}\n"
+        f"通用标签: {', '.join(meta.get('tags') or [])}\n"
+        f"原标题: {item.get('orig_title', '')}\n"
+        f"原简介: {(item.get('orig_desc') or '')[:400]}\n"
+        f"字幕片段: {_subtitle_snippet(item)}\n"
+        f"术语/译名表: {str(glossary)[:800]}\n\n"
+        f"需要输出的平台与风格:\n{style_txt}"
+    )
+    data = llm.gen_json(cfg, SYSTEM_PLATFORM_META, user,
+                        schema=_platform_meta_schema(platforms), timeout=90)
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for p in platforms:
+        v = data.get(p)
+        if not isinstance(v, dict) or not v.get("title"):
+            continue
+        desc = _clean_desc(str(v.get("desc") or meta.get("desc") or ""))
+        if DISCLAIMER in (meta.get("desc") or "") and DISCLAIMER not in desc:
+            desc = desc.rstrip() + " " + DISCLAIMER
+        out[p] = {
+            "title": _clip_title(str(v.get("title") or "")),
+            "desc": desc,
+            "tags": _clip_tags(v.get("tags"), meta.get("tags") or [], limit=8),
+        }
+    from . import pmeta
+    return pmeta.clean(out)
+
+
+def maybe_gen_platform_meta(item: dict, cfg: dict, meta: dict) -> dict:
+    """设置开启时才自动生成分平台文案——这是分发优化, 不改变版权/原创声明语义。"""
+    if not C.get_setting(cfg, "platform_meta_auto", False):
+        return {}
+    try:
+        return gen_platform_meta(item, cfg, meta)
+    except Exception as e:
+        log.warning("platform meta generation failed: %s", e)
+        return {}
 
 
 def _own_tags(item: dict) -> list:

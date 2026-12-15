@@ -392,7 +392,8 @@ _COMM_SYSTEM = (
     "2. 有情绪: 惊叹/悬念/反转处用感叹句或反问(你猜怎么着/这也太狠了/好家伙), 别全程平铺直叙;\n"
     "3. 开头第一段必须是钩子(冲突/悬念/反差), 把人留住;\n"
     "4. 第三人称旁观叙述, 不照抄原句, 每段≤40字;\n"
-    "5. 段落落在与内容对应的时间点上, 覆盖全片; 段数=片长(秒)/15 取整, 最少3段最多40段。\n"
+    "5. 专有名词优先按给定术语表; 没把握的人名/队名不要硬译或编造, 用『这名选手/这支队伍』等中性称呼; 武器/技能/战术术语绝不能当成人名;\n"
+    "6. 段落落在与内容对应的时间点上, 覆盖全片; 段数=片长(秒)/15 取整, 最少3段最多40段。\n"
     "输出JSON: {\"segments\":[{\"t\":起点秒数,\"text\":\"解说句\"}]}。")
 
 
@@ -401,9 +402,11 @@ def _commentary_segs(item: dict, srt_path: str, total_s: float, cfg: dict) -> li
     if not cues:
         return []
     plain = "\n".join(f"[{_sub._ts_sec(s):.0f}s] {t}" for s, _, t in cues)
+    glossary = ((cfg.get("llm") or {}).get("line_glossaries") or {}).get(item.get("line", ""), "")
     # 解说稿输出长(最多40段): 慢后端(本地CLI)上要几分钟, 给足 300s 上限
     data = llm.gen_json(cfg, _COMM_SYSTEM,
-                        f"片长{int(total_s)}秒, 标题《{item.get('title') or item.get('orig_title')}》\n"
+                        f"片长{int(total_s)}秒, 内容线={item.get('line', '')}, 标题《{item.get('title') or item.get('orig_title')}》\n"
+                        f"术语/译名表: {str(glossary)[:1000]}\n"
                         f"字幕:\n{plain[:12000]}", schema=_COMM_SCHEMA, timeout=300)
     segs = []
     for s in ((data or {}).get("segments") or []):

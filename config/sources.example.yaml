@@ -35,6 +35,7 @@ settings:
   select_w_audience: 0.30    # 观众适配权重: 奖励集锦/过程/现场/动作画面, 惩罚解说/访谈/纪录片/分析等高语言成本内容
   select_w_recency: 0.0      # 新鲜度权重, 默认 0=关闭; 体育/电竞建议 0.2-0.3, 新赛事高光优先
   recency_half_life_h: 72    # 新鲜度半衰期(小时); 源级 freshness_half_life_h 可覆盖, evergreen: true 源不吃时效奖惩
+  publish_mission_boost: 0.15  # 批量发布时的B站活动优先权重(0=关); 高置信候选在所属聚焦分区内置顶, 有奖活动双倍排序, 实际参加仍走LLM活动匹配
   commentary_filter_lines: ["*"]  # 标题级解说向硬过滤生效内容线; ["*"] 表示全部线, 也可只列 sports/esports
   # commentary_keywords: []  # 可选: 覆盖内置解说向关键词(分析/复盘/访谈/纪录片/breakdown/explained 等)
   stale_days: 14              # 待下载积压老化: new状态超N天未下载自动跳过(0=关闭)
@@ -53,6 +54,7 @@ settings:
   auto_workdays_only: true       # 周六日不自动执行, 手动不受影响
   auto_download_after_poll: true # 轮询完自动下载+生成标题
   delete_after_publish: true     # 投稿成功后删除本地文件
+  platform_meta_auto: false      # 自动生成分平台文案(抖音/快手/视频号标题语气与长度差异; B站沿用通用稿); 失败时沿用通用文案
   trim_black_intro: true         # 剪掉片头纯黑段(0.4s~8s): 防平台回落到黑首帧当封面
   # cover_hook_text: true         # 默认开: 给源封面压中文钩子字(横版压底部/竖版压顶部留白带; 抽帧兜底封面恒压字)。false=源封面原样
   # cover_line_policy:            # 按内容线定封面策略, 未列出的线=auto
@@ -198,13 +200,19 @@ extra_platforms:
 # 自动参加B站投稿活动(投稿页"参与活动"，需已登录)
 missions:
   enabled: true
+  llm: true        # false=关闭语义复核, 只走下面的关键词严格双向匹配(错配风险更高)
   # match 键=内容线名, 值=B站活动名/描述里的匹配关键词。自定义线名直接加即可。
-  # 命中活动文本即候选(不再要求稿件语境同现), 语境一致的活动优先——
-  # 避免用太泛的词(如"日常"), 会把稿件送进不相干的活动
+  # 实际投稿前优先由 LLM 语义复核; LLM 不可用时才走关键词双向匹配(活动与稿件语境都要命中)。
+  # 具体项目词(英雄联盟/CS2/NBA)比泛词(赛事/游戏/体育)更可靠, 泛词太多容易错配蹭活动。
   match:
     vlog: ["vlog", "日常", "生活"]        # 示例: 按活动名/稿件上下文双向匹配
     food: ["美食", "烹饪", "探店"]
     tech: ["科技", "评测", "教程"]
+    basketball: ["篮球", "NBA", "CBA", "街球", "扣篮", "三分", "运动", "体育"]
+    football: ["足球", "英超", "欧冠", "世界杯", "进球", "运动", "体育"]
+    lol: ["英雄联盟", "LOL", "LPL", "MSI", "全球总决赛", "电竞", "赛事"]
+    valorant: ["无畏契约", "VALORANT", "瓦罗兰特", "VCT", "电竞", "赛事"]
+    cs2: ["CS2", "CS", "反恐精英", "Major", "IEM", "BLAST", "电竞", "赛事"]
 
 # ============================================================
 # 订阅源 —— 以下为示例, 按需增删(UI「⚙ 设置」底部可加源)

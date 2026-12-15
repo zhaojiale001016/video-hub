@@ -6,11 +6,12 @@
 """
 import json
 import logging
+import time
 from pathlib import Path
 
 import httpx
 
-from . import config as C  # noqa: F401  (供下游函数使用)
+from . import config as C
 
 log = logging.getLogger("missions")
 
@@ -106,8 +107,7 @@ def _norm(t: dict) -> dict:
 
 def fetch_missions(cfg: dict, force: bool = False) -> list[dict]:
     """拉取投稿页可选活动/话题(带mission_id的才是真活动)。
-    返回 [{mission_id, topic_id, name, tag, desc}]。"""
-    import time
+    返回 [{mission_id, topic_id, name, tag, desc, activity_text}]。"""
     if not force and _cache["list"] and time.time() - _cache["ts"] < 3600:
         return _cache["list"]
     if not _sessdata(cfg):
@@ -187,7 +187,7 @@ def _pick_mission_llm(cfg: dict, line: str, item: dict, missions: list[dict],
               "远大于不参加; 拿不准就不选(choose=0); 最多选一个。")
     user = (f"稿件: 内容线={line} 语境={ctx[:400]}\n\n"
             "可参加活动(mission_id | 名称 | 描述):\n" + "\n".join(acts[:80]))
-    out = llm.gen_json(cfg, system, user, schema=MISSION_SCHEMA)  # 用llm.timeout默认(300s): kscc后端冷启动+生成常超60s
+    out = llm.gen_json(cfg, system, user, schema=MISSION_SCHEMA)  # 用 llm.timeout 配置; 冷启动慢后端可在 llm.timeout 调高
     if not out:
         return None
     try:
@@ -206,13 +206,99 @@ def _pick_mission_llm(cfg: dict, line: str, item: dict, missions: list[dict],
     return None
 
 
+# 只做领域泛词, 不能单独证明"这条稿贴合这个活动"。例如"CS赛事狂欢"里的
+# 赛事/游戏/电竞会把 LOL/瓦罗兰特稿也吸过去; 具体项目词(CS/英雄联盟/PGL)才行。
+GENERIC_MISSION_KWS = {
+    "电竞", "游戏", "赛事", "高光", "竞技", "名场面",
+    "运动", "体育", "比赛", "纪录", "挑战", "技巧",
+    "篮球", "足球", "羽毛球", "乒乓球", "网球", "basketball", "football",
+    "户外", "自然", "世界", "生活", "记录", "手工", "解压", "旅行", "美食", "搞笑",
+}
+
+
+def strong_keywords(words) -> list[str]:
+    """能证明具体项目/主题的匹配词; 泛词和单字词不算。"""
+    return [kw for kw in (words or [])
+            if kw not in GENERIC_MISSION_KWS and len(str(kw).strip()) >= 2]
+
+_REWARD_WORDS = ("奖金", "现金", "激励", "瓜分", "奖励", "万元")
+
+# 同一项目在活动文案/稿件标题里常用不同叫法。只在同一组内允许异名互认;
+# 不能把"NBA活动"宽松抬给街球稿, 也不能把"CS赛事"抬给其他电竞项目。
+_MISSION_SYNONYM_GROUPS = [
+    {"英雄联盟", "lol", "league of legends"},
+    {"王者荣耀", "kpl", "王者"},
+    {"无畏契约", "valorant", "瓦罗兰特", "vct"},
+    {"cs", "cs2", "反恐精英", "counter-strike"},
+    {"dota", "dota2", "刀塔"},
+    {"pubg", "绝地求生", "吃鸡"},
+    {"apex", "apex英雄"},
+]
+
+
+def _same_concept(a: str, b: str) -> bool:
+    aa, bb = str(a).lower(), str(b).lower()
+    if not aa or not bb:
+        return False
+    if aa in bb or bb in aa:
+        return True
+    return any(aa in {str(x).lower() for x in g} and bb in {str(x).lower() for x in g}
+               for g in _MISSION_SYNONYM_GROUPS)
+
+
+def is_rewarded(mission: dict) -> bool:
+    """活动是否带现金/激励性质——用于发布排序的变现优先，不影响是否参加。"""
+    text = (mission.get("activity_text") or "") + (mission.get("desc") or "")
+    return "有奖" in (mission.get("activity_text") or "") or any(w in text for w in _REWARD_WORDS)
+
+
+def keyword_match(cfg: dict, line: str, item: dict | None = None,
+                  missions: list[dict] | None = None,
+                  specific: bool = False) -> tuple[dict | None, int]:
+    """关键词双向匹配。返回 (mission, score)。
+
+    specific=True 时要求至少一个具体项目词同时命中活动与稿件语境;
+    用于发布排序这种无 LLM 的廉价预估, 宁可漏估也不能把别的项目稿抬进
+    CS/LOL 专项活动队列。真正的投稿匹配仍走 pick_mission(LLM优先)。
+    """
+    mc = cfg.get("missions", {})   # missions 是顶级配置，不在 settings 下
+    if not mc.get("enabled", True):
+        return None, 0
+    prefs = (mc.get("match") or {}).get(line, [])
+    if missions is None:
+        missions = fetch_missions(cfg)
+    if not missions or not prefs:
+        return None, 0
+    ctx = _item_ctx(item, cfg) if item else ""
+    best, best_score = None, 0
+    for m in missions:
+        text = m["name"] + m.get("desc", "")
+        kws = [kw for kw in prefs if kw in text]
+        if not kws:
+            continue
+        ctx_kws = [kw for kw in kws if ctx and kw in ctx]
+        if ctx and not ctx_kws and not specific:
+            continue                    # 有语境证据却零同现 = 跨领域错配, 拦下
+        if specific:
+            # 具体项目词要在活动侧与稿件侧都出现，但不要求是同一个字符串:
+            # "英雄联盟年终盘点" ↔ "LOL世界赛五杀" 是同义词组; 反之CS活动不会吸走
+            # 瓦罗兰特稿, 因为 CS 不在 valorant 线词表里, 活动侧只剩泛词"赛事"。
+            act_strong = strong_keywords(kws)
+            ctx_strong = strong_keywords([kw for kw in prefs if ctx and kw in ctx])
+            if not any(_same_concept(a, c) for a in act_strong for c in ctx_strong):
+                continue
+        score = len(kws) * 2 + len(ctx_kws)
+        if score > best_score:
+            best, best_score = m, score
+    return best, best_score
+
+
 def pick_mission(cfg: dict, line: str, item: dict | None = None) -> dict | None:
     """给条目挑活动：关键词必须同时出现在活动名和条目上下文里，
     避免"A类视频跑去参加B类活动"这种错配。"""
     mc = cfg.get("missions", {})   # missions 是顶级配置，不在 settings 下
     if not mc.get("enabled", True):
         return None
-    prefs = (mc.get("match") or {}).get(line, [])
     missions = fetch_missions(cfg)
     if not missions:
         return None
@@ -229,16 +315,5 @@ def pick_mission(cfg: dict, line: str, item: dict | None = None) -> dict | None:
     # 错配成本(活动审核拒稿/蹭活动嫌疑)远高于漏配成本(视频照常发布)——
     # 修马蹄进美食活动这类污染词错配("美食"同时挂在relax/factory/food词表)
     # 比"丛林小屋漏配旅行活动"危害大得多, 不对称成本决定严格化。
-    best, best_score = None, 0
-    for m in missions:
-        text = m["name"] + m.get("desc", "")
-        kws = [kw for kw in prefs if kw in text]
-        if not kws:
-            continue
-        ctx_hits = sum(1 for kw in kws if ctx and kw in ctx)
-        if ctx and not ctx_hits:
-            continue                    # 有语境证据却零同现 = 跨领域错配, 拦下
-        score = len(kws) * 2 + ctx_hits
-        if score > best_score:
-            best, best_score = m, score
+    best, _ = keyword_match(cfg, line, item, missions)
     return best

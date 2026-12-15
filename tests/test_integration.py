@@ -1058,3 +1058,192 @@ def test_settings_put_is_atomic_and_cross_field_validated(app_client, monkeypatc
             "select_w_popularity": 0, "select_w_duration": 0, "select_w_audience": 0}}).status_code == 400
     finally:
         st["poll_limit"] = old_limit
+
+def test_publish_all_mission_reward_priority(app_client, monkeypatch):
+    """有奖活动高置信候选在质量分接近时优先发布; 只抬顺序, 不改版权/不决定是否参加。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import downloader, missions, uploader
+    normal = _ins(db, line="valorant", view_count=100000, duration=600,
+                  title="【瓦罗兰特高光】残局一穿五", tags='["无畏契约"]')
+    activity = _ins(db, line="lol", view_count=100000, duration=600,
+                    title="【LOL高光】英雄联盟世界赛五杀", tags='["英雄联盟"]')
+    db.update(normal, title="【瓦罗兰特高光】残局一穿五", tags='["无畏契约"]')
+    db.update(activity, title="【LOL高光】英雄联盟世界赛五杀", tags='["英雄联盟"]')
+    for i in (normal, activity):
+        db.update(i, status="ready")
+    order = []
+    monkeypatch.setattr(uploader, "publish",
+                        lambda iid, cfg, db, **kw: order.append(iid) or "")
+    monkeypatch.setattr(webapp.db, "published_today", lambda: 0)
+    monkeypatch.setattr(missions, "fetch_missions", lambda cfg, force=False: [
+        {"mission_id": 4075584, "name": "2026英雄联盟年终盘点", "tag": "2026英雄联盟年终盘点",
+         "desc": "投稿即可参与瓜分万元激励", "activity_text": "有奖活动"}])
+    scores = {normal: 0.90, activity: 0.80}
+    monkeypatch.setattr(downloader, "select_score",
+                        lambda it, cfg=None: scores.get(it.get("id"), 0.5))
+    st = dict(webapp.cfg.get("settings") or {})
+    st.update({"daily_upload_limit": 99, "default_copyright": 1,
+               "publish_mission_boost": 0.15, "focus_lines": [], "focus_mode": "priority"})
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    monkeypatch.setitem(webapp.cfg, "missions",
+                        {"enabled": True, "match": {"lol": ["英雄联盟", "LOL", "电竞", "赛事"]}})
+    webapp._publish_all_job(schedule=False)
+    assert order and order[0] == activity, f"活动候选应优先, 实际顺序 {order}"
+
+
+def test_regen_generates_and_persists_platform_meta(app_client, monkeypatch):
+    """重生成通用文案时同步产出分平台版本; 前端仍可按平台手动覆盖。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import metagen
+    iid = _ins(db, platform="youtube", line="cs2", orig_title="Best AWP plays")
+    db.update(iid, status="ready", platform_meta=json.dumps({
+        "douyin": {"title": "旧标题", "desc": "旧简介", "tags": ["旧"], "cover": "auto", "dtime": 123},
+        "kuaishou": {"title": "人工快手", "desc": "人工简介", "tags": ["人工"]},
+    }, ensure_ascii=False))
+
+    def fake_gen(cfg, system, user, schema=None, timeout=None, **kw):
+        if system == metagen.SYSTEM_PLATFORM_META:
+            return {"douyin": {"title": "这一枪真的离谱", "desc": "残局还能这么打？",
+                               "tags": ["CS2", "残局"]}}
+        return {"title": "【CS2高光】年度AWP名场面", "desc": "通用简介", "tags": ["CS2"]}
+
+    monkeypatch.setattr(metagen.llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(metagen.llm, "gen_json", fake_gen)
+    st = dict(webapp.cfg.get("settings") or {})
+    st["platform_meta_auto"] = True
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    ep = dict(webapp.cfg.get("extra_platforms") or {})
+    ep["douyin"] = {**(ep.get("douyin") or {}), "enabled": True}
+    monkeypatch.setitem(webapp.cfg, "extra_platforms", ep)
+    r = c.post(f"/api/items/{iid}/regen")
+    assert r.status_code == 200, r.text
+    assert r.json()["platform_meta"]["douyin"]["title"] == "这一枪真的离谱"
+    saved = json.loads(db.get(iid)["platform_meta"])
+    assert saved["douyin"]["tags"][:2] == ["CS2", "残局"]
+    assert saved["douyin"]["cover"] == "auto" and saved["douyin"]["dtime"] == 123
+    assert saved["kuaishou"]["title"] == "人工快手", "LLM未返回的平台版本不能被重生成清掉"
+
+
+def test_mission_opportunities_radar(app_client, monkeypatch):
+    """活动雷达: 只暴露具体项目词相关的有奖活动, 泛词不把瓦稿吸进CS活动。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import missions
+    cs = _ins(db, line="cs2", orig_title="CS2 AWP clutch")
+    val = _ins(db, line="valorant", orig_title="Valorant clutch")
+    db.update(cs, status="ready", title="【CS2高光】AWP残局", copyright=1, tags='["CS2"]')
+    db.update(val, status="ready", title="【瓦罗兰特高光】残局", copyright=1, tags='["无畏契约"]')
+    monkeypatch.setattr(missions, "fetch_missions", lambda cfg, force=False: [
+        {"mission_id": 4073093, "name": "PGL新加坡Major", "desc": "10万奖金开启CS赛事狂欢！",
+         "activity_text": "有奖活动"},
+        {"mission_id": 4075584, "name": "2026英雄联盟年终盘点", "desc": "投稿即可参与瓜分万元激励",
+         "activity_text": "有奖活动"}])
+    st = dict(webapp.cfg.get("settings") or {})
+    st.update({"focus_lines": ["cs2", "valorant", "lol"], "default_copyright": 1})
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    monkeypatch.setitem(webapp.cfg, "missions", {"enabled": True, "match": {
+        "cs2": ["CS2", "CS", "电竞", "赛事"], "valorant": ["无畏契约", "VALORANT", "电竞", "赛事"],
+        "lol": ["英雄联盟", "LOL", "电竞", "赛事"]}})
+    real = _ins(db, line="cs2", orig_title="real")
+    fake = _ins(db, line="cs2", orig_title="fake")
+    db.update(real, status="published", mission_id=4073093, bvid="BV1real00000", published_at=1)
+    db.update(fake, status="published", mission_id=4073093, bvid="", published_at=1,
+              extra_pub='{"douyin":{"ok":true}}')
+    r = c.get("/api/missions/opportunities")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["mission_published"] == 1, "B站腿未成功的人工mission_id不能计入已参与活动"
+    by_id = {a["mission_id"]: a for a in d["activities"]}
+    assert 4073093 in by_id and 4075584 in by_id
+    assert [x["id"] for x in by_id[4073093]["ready"]] == [cs]
+    assert all(m["item_id"] != val for m in d["matches"]), "瓦稿不应被CS活动泛词误配"
+    db.update(cs, pub_platforms='["douyin"]')
+    d2 = c.get("/api/missions/opportunities").json()
+    assert all(m["item_id"] != cs for m in d2["matches"]), "发布目标排除B站时不能算B站活动候选"
+
+
+def test_platform_meta_backfill_preserves_manual_variants(app_client, monkeypatch):
+    """库存补齐只写缺失平台; 已有分平台文案视作人工资产, 不被批量任务覆盖。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import metagen
+    iid = _ins(db, platform="youtube", line="cs2", orig_title="Best AWP plays")
+    manual = {"douyin": {"title": "人工标题", "desc": "人工简介", "tags": ["人工"]}}
+    db.update(iid, status="ready", title="【CS2高光】年度AWP名场面", description="通用简介",
+              tags='["CS2"]', platform_meta=json.dumps(manual, ensure_ascii=False))
+    monkeypatch.setattr(metagen.llm, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(metagen.llm, "gen_json", lambda cfg, system, user, schema=None, timeout=None, **kw: {
+        "kuaishou": {"title": "快手标题", "desc": "快手简介", "tags": ["CS2"]},
+        "douyin": {"title": "不应覆盖", "desc": "不应覆盖", "tags": ["错"]},
+    })
+    ep = dict(webapp.cfg.get("extra_platforms") or {})
+    ep["douyin"] = {**(ep.get("douyin") or {}), "enabled": True}
+    ep["kuaishou"] = {**(ep.get("kuaishou") or {}), "enabled": True}
+    monkeypatch.setitem(webapp.cfg, "extra_platforms", ep)
+    out = webapp._platform_meta_backfill_job()
+    assert out["updated"] == 1 and out["failed"] == 0
+    saved = json.loads(db.get(iid)["platform_meta"])
+    assert saved["kuaishou"]["title"] == "快手标题"
+    assert saved["douyin"]["title"] == "人工标题"
+
+
+def test_missions_match_settings_validation(app_client, monkeypatch):
+    """活动词表必须保持数组结构; 字符串会按字符遍历造成全命中, 后端要在边界拦下。"""
+    c, db = app_client
+    import copy
+    import web.app as webapp
+    monkeypatch.setitem(webapp.cfg, "missions", copy.deepcopy(webapp.cfg.get("missions") or {}))
+    bad = c.put("/api/settings", json={"missions": {"match": {"cs2": "CS2,Major"}}})
+    assert bad.status_code == 400
+    good = c.put("/api/settings", json={"missions": {"llm": False, "match": {"cs2": ["CS2", "Major", 4073093]}}})
+    assert good.status_code == 200, good.text
+    out = c.get("/api/settings").json()
+    assert out["missions"]["llm"] is False
+    assert out["missions"]["match"]["cs2"] == ["CS2", "Major", "4073093"]
+
+
+def test_series_regen_never_generates_platform_meta(app_client, monkeypatch):
+    """片库分集标题固定「剧名 SxxEyy」; 复位标题不能让分平台 LLM 改写绕过这个契约。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import metagen
+    iid = _ins(db, platform="local", line="tv", orig_title="episode file")
+    db.update(iid, status="ready", series_id=3, season=1, episode=2)
+    called = []
+    monkeypatch.setattr(metagen, "maybe_gen_platform_meta",
+                        lambda *a, **kw: called.append(1) or {"douyin": {"title": "不应生成"}})
+    st = dict(webapp.cfg.get("settings") or {})
+    st["platform_meta_auto"] = True
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    r = c.post(f"/api/items/{iid}/regen")
+    assert r.status_code == 200, r.text
+    assert not called and not (db.get(iid).get("platform_meta") or "")
+
+
+def test_publish_all_mission_priority_does_not_jump_focus_partition(app_client, monkeypatch):
+    """活动优先不能破坏聚焦线经营语义: 非聚焦活动稿只在非聚焦分区内置顶。"""
+    c, db = app_client
+    import web.app as webapp
+    from pipeline import downloader, missions, uploader
+    focus_item = _ins(db, line="lol", view_count=100000, duration=600,
+                      title="【LOL高光】普通高光", tags='["英雄联盟"]')
+    activity = _ins(db, line="food", view_count=100000, duration=600,
+                    title="【美食】英雄联盟主题甜点", tags='["美食"]')
+    for i in (focus_item, activity):
+        db.update(i, status="ready")
+    order = []
+    monkeypatch.setattr(uploader, "publish", lambda iid, cfg, db, **kw: order.append(iid) or "")
+    monkeypatch.setattr(webapp.db, "published_today", lambda: 0)
+    monkeypatch.setattr(missions, "fetch_missions", lambda cfg, force=False: [
+        {"mission_id": 1, "name": "美食创作激励", "tag": "美食", "desc": "瓜分万元激励", "activity_text": "有奖活动"}])
+    scores = {focus_item: 0.9, activity: 0.8}
+    monkeypatch.setattr(downloader, "select_score", lambda it, cfg=None: scores.get(it.get("id"), 0.5))
+    st = dict(webapp.cfg.get("settings") or {})
+    st.update({"daily_upload_limit": 99, "default_copyright": 1, "publish_mission_boost": 0.15,
+               "focus_lines": ["lol"], "focus_mode": "priority"})
+    monkeypatch.setitem(webapp.cfg, "settings", st)
+    monkeypatch.setitem(webapp.cfg, "missions", {"enabled": True, "match": {"food": ["美食"]}})
+    webapp._publish_all_job(schedule=False)
+    assert order[:2] == [focus_item, activity], order

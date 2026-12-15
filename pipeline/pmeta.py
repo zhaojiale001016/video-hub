@@ -50,6 +50,28 @@ def variant(item: dict, platform: str) -> dict:
     return out
 
 
+def merge_variants(old: dict, new: dict, overwrite: bool = False) -> dict:
+    """合并分平台文案并统一清洗。
+
+    overwrite=False 用于自动生成/库存回填: 已有 title/desc/tags 视作可能的人工资产,
+    只补空字段; overwrite=True 用于用户显式「重生成」: 刷新三类文案。
+    两种模式都保留 cover/dtime 等非文案字段, 以及本次 LLM 没返回的平台版本。
+    """
+    out = {str(p): dict(v) for p, v in (old or {}).items() if isinstance(v, dict)}
+    for pid, variant in (new or {}).items():
+        if not isinstance(variant, dict):
+            continue
+        row = dict(out.get(pid) or {})
+        for key in ("title", "desc", "tags"):
+            if variant.get(key) is None:
+                continue
+            if overwrite or not row.get(key):
+                row[key] = variant.get(key)
+        if row:
+            out[str(pid)] = row
+    return clean(out)
+
+
 def clean(meta: dict) -> dict:
     """PATCH 入参清洗: 未知平台/未知字段不存, 字符串限长, tags 限个数。"""
     out = {}

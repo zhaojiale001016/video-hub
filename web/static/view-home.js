@@ -3,6 +3,10 @@
 /* ═══ 全局动作 ═══ */
 async function doPoll(btn) { await act(btn, async () => { await api("/api/poll", "POST"); toast("轮询已启动", "ok"); await pollJobs(); }); }
 async function doDownloadAll(btn) { await act(btn, async () => { await api("/api/download", "POST"); toast("批量下载加工已启动", "ok"); await pollJobs(); }); }
+async function doPlatformMetaBackfill(btn) {
+  if (!await ask({title: "补齐待发布库存的分平台文案？", body: "会用 LLM 按抖音/快手/视频号分别改写标题、简介和标签；B站主稿沿用通用文案；已经人工写好的平台版本不会被覆盖。", ok: "开始补齐"})) return;
+  await act(btn, async () => { await api("/api/platform-meta/backfill", "POST"); toast("分平台文案补齐已启动", "ok"); await pollJobs(); });
+}
 async function doPublishAll(schedule, btn) {
   const n = counts.ready || 0;
   if (!await ask(schedule ? {title: `给 ${n} 条待发布稿件错峰定时？`, body: "按「设置 → 限额与调度」里的定时档位逐条排期，受每日投稿限额约束。片库分集不参与。", ok: "开始排期"}
@@ -50,6 +54,7 @@ VIEWS.dashboard = {
             <button class="act" onclick="doDownloadAll(this)"><b>${ic("download")}下载加工</b><span>下载 → 字幕 → 配音 → 元数据</span></button>
             <button class="act" onclick="doPublishAll(false,this)"><b>${ic("send")}发布全部</b><span>按每日限额把待发布投出去</span></button>
             <button class="act" onclick="doPublishAll(true,this)"><b>${ic("clock")}错峰定时</b><span>按定时档位给待发布排期</span></button>
+            <button class="act" onclick="doPlatformMetaBackfill(this)"><b>${ic("doc")}补齐分平台文案</b><span>按平台重写标题/简介/标签，保留人工版本</span></button>
             <button class="act" onclick="openImport()"><b>${ic("plus")}新建本地稿件</b><span>上传自己的原创视频</span></button>
             <button class="act" onclick="go('library')"><b>${ic("link")}采集单个链接</b><span>粘贴任意视频链接入队</span></button>
             <button class="act" onclick="openVerifyCode()"><b>${ic("msg")}投喂验证码</b><span>平台短信验证时送给投递进程</span></button>
@@ -57,6 +62,7 @@ VIEWS.dashboard = {
         </div>
         <div class="col gap-l">
           <div class="card"><div class="card-h">今日配额与资源</div><div class="card-b col" id="dashQuota"></div></div>
+          <div class="card"><div class="card-h">变现机会 <small>B站活动雷达</small><div class="grow"></div><a class="btn ghost sm" onclick="go('settings')">匹配词</a></div><div class="card-b" id="dashMissions"><span class="faint">加载中…</span></div></div>
           <div class="card"><div class="card-h">平台登录态<div class="grow"></div><a class="btn ghost sm" onclick="go('platforms')">管理</a></div><div class="card-b" id="dashLogin"></div></div>
           <div class="card"><div class="card-h">自动化<div class="grow"></div><a class="btn ghost sm" onclick="go('settings')">设置</a></div><div class="card-b" id="dashAuto"></div></div>
           <div class="card"><div class="card-h">维护</div><div class="card-b row wrap">
@@ -65,7 +71,7 @@ VIEWS.dashboard = {
             <button class="btn" onclick="doCleanup(this)" title="清理孤儿目录 / 已跳过 / 超期失败条目的本地文件">${ic("trash")}清理文件</button></div></div>
         </div>
       </div></div>`;
-    drawDash(); drawDashJobs(); loadAuto();
+    drawDash(); drawDashJobs(); loadAuto(); loadMissionOps();
   },
   onStats() { drawDash(); loadAuto(); },      // loadAuto 随 stats 刷新重渲: 首屏竞态自愈
   onJobs: () => drawDashJobs(),
@@ -116,6 +122,33 @@ function drawDashJobs() {
       <span class="tiny faint">${fmtAgo(h.t)}</span></div>`; };
   setHtml($("dashJobs"), run.length ? run.map(jobMini).join("")
     : J.history.length ? J.history.slice(0, 4).map(hist).join("") : `<div class="empty" style="padding:28px">${ic("pulse")}<span>当前没有任务在跑</span></div>`);
+}
+let _missionOps = null, _missionOpsAt = 0;
+async function loadMissionOps() {
+  if (!_missionOps || Date.now() - _missionOpsAt > 60000) {
+    try { _missionOps = await api("/api/missions/opportunities"); _missionOpsAt = Date.now(); }
+    catch (e) { if ($("dashMissions")) setHtml($("dashMissions"), '<span class="faint">活动雷达加载失败</span>'); return; }
+  }
+  if (view !== "dashboard" || !$("dashMissions")) return;
+  const acts = (_missionOps.activities || []).slice(0, 5);
+  if (!_missionOps.enabled) {
+    setHtml($("dashMissions"), '<div class="faint small">B站活动自动匹配未开启，可在设置里打开</div>');
+    return;
+  }
+  if (!acts.length) {
+    setHtml($("dashMissions"), `<div class="empty" style="padding:20px"><span>当前没有与你内容线强相关的B站活动<br><small>已参与活动 ${_missionOps.mission_published || 0} 稿 · 近7天 ${_missionOps.mission_published_7d || 0} 稿</small></span></div>`);
+    return;
+  }
+  setHtml($("dashMissions"), acts.map(a => {
+    const rs = a.ready || [], first = rs[0];
+    const lines = (a.lines || []).map(lineLabel).join(" / ");
+    const state = rs.length ? `<span class="tag ok">${rs.length} 条库存候选</span>` : `<span class="tag warn">有活动无库存</span>`;
+    const btn = first ? `<button class="btn sm" onclick="openItem(${first.id})">看稿件</button>` :
+      `<button class="btn sm" onclick="go('queue','ready')">去库存</button>`;
+    return `<div class="todo-li"><i class="dot ${rs.length ? "ok" : "warn"}"></i><div class="grow">
+      <div class="b truncate">${esc(a.name)}${a.rewarded ? ' <span class="tag vio">有奖</span>' : ""}</div>
+      <div class="small faint truncate">${esc(lines)} · ${esc((a.desc || "").slice(0, 42))} ${state}</div></div>${btn}</div>`;
+  }).join("") + `<div class="tiny faint" style="margin-top:8px">已参与活动 ${_missionOps.mission_published || 0} 稿 · 近7天 ${_missionOps.mission_published_7d || 0} 稿<br>高置信预估；真正参加活动前仍会由 LLM 复核，避免错配蹭活动</div>`);
 }
 async function loadAuto() {
   if (!_auto || Date.now() - _autoAt > 60000) { try { _auto = await api("/api/settings"); _autoAt = Date.now(); } catch (e) { return; } }

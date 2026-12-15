@@ -930,7 +930,66 @@ def regen(item_id: int):
     else:
         meta = metagen.gen_meta(item, cfg, db)
     db.set_meta(item_id, meta["title"], meta["desc"], meta["tags"], meta["tid"])
-    return {"ok": True, **meta}
+    pm = {} if _series.is_series(item) else metagen.maybe_gen_platform_meta(item, cfg, meta)
+    merged_pm = {}
+    if pm:
+        # 重生成只刷新 title/desc/tags 三类文案; 平台版本里的封面/定时等人工资产保留。
+        # LLM 没返回的平台也整个保留——不能把人工改过的版本因一次缺响应清掉。
+        from pipeline import pmeta
+        old_pm = pmeta.raw(item)
+        merged_pm = pmeta.merge_variants(old_pm, pm, overwrite=True)
+        db.update(item_id, platform_meta=json.dumps(merged_pm, ensure_ascii=False))
+    return {"ok": True, **meta,
+            **({"platform_meta": merged_pm} if merged_pm else {})}
+
+
+def _platform_meta_backfill_job() -> dict:
+    """给当前 ready 库存补齐缺失的分平台文案；已有平台版本一律保留(可能是人工改过的)。"""
+    from pipeline import pmeta
+    platforms = list(multipub.enabled_platforms(cfg))
+    platforms = [p for p in dict.fromkeys(platforms) if p in metagen.PLATFORM_COPY_STYLE]
+    rows = [it for it in db.list_items(status="ready", limit=10 ** 6) if not it.get("series_id")]
+    updated = skipped = failed = 0
+    details = []
+    for n, item in enumerate(rows, 1):
+        try:
+            jobctl.begin_item(item["id"], n, len(rows))
+            old = pmeta.raw(item)
+            missing = [p for p in platforms if p not in old]
+            if not missing:
+                skipped += 1
+                continue
+            try:
+                tags = json.loads(item.get("tags") or "[]")
+            except Exception:
+                tags = []
+            base = {"title": item.get("title") or item.get("orig_title") or "",
+                    "desc": item.get("description") or "", "tags": tags}
+            pm = metagen.gen_platform_meta(item, cfg, base, platforms=missing)
+            if not pm:
+                failed += 1
+                details.append({"id": item["id"], "error": "LLM未生成分平台文案"})
+                continue
+            # LLM 可能要几十秒; 写入前重读一次, 生成期间人工保存的平台版本/封面不被快照覆盖。
+            fresh = db.get(item["id"]) or item
+            merged = pmeta.merge_variants(pmeta.raw(fresh), pm, overwrite=False)
+            db.update(item["id"], platform_meta=json.dumps(merged, ensure_ascii=False))
+            updated += 1
+            details.append({"id": item["id"], "platforms": sorted(pm)})
+            _job_log("platform-meta-backfill", f"#{item['id']} 补齐 {'/'.join(sorted(pm))}")
+        except jobctl.ItemSkipped:
+            details.append({"id": item["id"], "skipped": True})
+        except Exception as e:
+            failed += 1
+            details.append({"id": item["id"], "error": str(e)[:160]})
+    return {"updated": updated, "skipped": skipped, "failed": failed,
+            "total": len(rows), "details": details[:100]}
+
+
+@app.post("/api/platform-meta/backfill")
+def platform_meta_backfill():
+    """批量补齐 ready 库存缺失的分平台文案(LLM, 后台任务)。"""
+    return {"job_id": _run_or_409("platform-meta-backfill", _platform_meta_backfill_job)}
 
 
 @app.delete("/api/items/{item_id}/files")
@@ -1834,6 +1893,41 @@ def publish_all(schedule: bool = False):
     return {"job_id": jid}
 
 
+def _bili_activity_eligible(item: dict) -> bool:
+    """B站活动资格的技术前提: 自制语义 + 非私密 + 本次发布目标里真有B站。
+    copyright 的业务口径仍完全读现有配置, 不在这里替用户判断。"""
+    return (uploader.effective_copyright(item, cfg) == 1
+            and not multipub.is_private(item)
+            and "bilibili" in uploader.required_platforms(item, cfg))
+
+
+def _mission_priority_boosts(ready: list[dict]) -> dict[int, tuple[float, dict]]:
+    """B站有奖活动廉价预估加权: 只抬发布顺序, 不决定是否参加。
+
+    真正的参加活动仍在 uploader.publish 前走 missions.pick_mission(LLM语义判断)。
+    这里不用 LLM 扫全库存——20 条 ready 每条几秒会把发布任务拖慢; 只把具体项目词
+    双向命中的高置信候选提前, 泛词(赛事/游戏/体育)不算数, 防止 LOL 稿被 CS 活动抬序。
+    """
+    from pipeline import missions
+    try:
+        boost = float(C.get_setting(cfg, "publish_mission_boost", 0.15) or 0)
+    except (TypeError, ValueError):
+        boost = 0.15
+    if boost <= 0 or not (cfg.get("missions") or {}).get("enabled", True):
+        return {}
+    ms = missions.fetch_missions(cfg)
+    if not ms:
+        return {}
+    out = {}
+    for it in ready:
+        if not _bili_activity_eligible(it):
+            continue
+        m, _score = missions.keyword_match(cfg, it.get("line", ""), it, ms, specific=True)
+        if m:
+            out[it["id"]] = (boost * (2 if missions.is_rewarded(m) else 1), m)
+    return out
+
+
 def _publish_all_job(schedule: bool):
     limit = int(C.get_setting(cfg, "daily_upload_limit", 3))
     used_slots: set = set()
@@ -1846,9 +1940,33 @@ def _publish_all_job(schedule: bool):
     # 复用下载打分+跨线轮转: 发布名额给质量最高的稿而非仅最新的,
     # ready积压深时每天3个名额始终投当前最优, 时效线也不会被单线吃满。
     # 聚焦模式先排聚焦线, 非聚焦稿只在聚焦库存清空后补位。
-    ready = downloader.interleave_focus_first(
-        downloader.rank_for_download(ready, cfg), cfg,
-        rotate=int(time.time() // 86400))
+    ranked = downloader.rank_for_download(ready, cfg)
+    boosts = _mission_priority_boosts(ranked)
+    if boosts:
+        ranked = sorted(ranked,
+                        key=lambda it: downloader.select_score(it, cfg)
+                        + (boosts.get(it["id"]) or (0, None))[0],
+                        reverse=True)
+        hit = "、".join(f"#{iid}→{(bm[1].get('name') or '')[:12]}"
+                        for iid, bm in list(boosts.items())[:5])
+        _job_log("publish-all", f"活动变现优先 {len(boosts)} 条: {hit}")
+    # 活动候选要真正抢到时间窗: 在聚焦/非聚焦各自分区内置顶, 再对剩余库存跨线轮转。
+    # 若直接进轮转, 日级 rotate 会把“优先”抹成线内优先; 但也不能让非聚焦活动稿
+    # 反过来踩到聚焦库存前面——focus priority/exclusive 的经营语义优先级更高。
+    rot = int(time.time() // 86400)
+    focus_part, rest_part = downloader.partition_focus(ranked, cfg)
+
+    def split_pins(seq):
+        pin = [it for it in seq if it["id"] in boosts]
+        rest = [it for it in seq if it["id"] not in boosts]
+        return pin, rest
+
+    pin_focus, rest_focus = split_pins(focus_part)
+    pin_rest, rest_other = split_pins(rest_part)
+    ready = (pin_focus
+             + downloader.interleave_focus_first(rest_focus, cfg, rotate=rot)
+             + pin_rest
+             + downloader.interleave_focus_first(rest_other, cfg, rotate=rot))
     for n, item in enumerate(ready, 1):
         if db.published_today() >= limit:
             _job_log("publish-all", f"达到每日上限 {limit}，剩余留待明天")
@@ -2101,6 +2219,85 @@ def api_missions(refresh: bool = False):
     return {"missions": missions.fetch_missions(cfg, force=refresh)}
 
 
+@app.get("/api/missions/opportunities")
+def api_mission_opportunities(refresh: bool = False):
+    """当前B站活动机会: 内容线相关活动 + ready库存的高置信候选。
+
+    这里是运营雷达, 不决定是否参加；投稿前仍由 missions.pick_mission 做 LLM 复核。
+    """
+    from pipeline import missions
+    if not (cfg.get("missions") or {}).get("enabled", True):
+        return {"enabled": False, "activities": [], "matches": []}
+    ms = missions.fetch_missions(cfg, force=refresh)
+    unique, seen = [], set()
+    for m in ms:
+        mid = int(m.get("mission_id") or 0)
+        if mid and mid not in seen:
+            seen.add(mid)
+            unique.append(m)
+    match_cfg = (cfg.get("missions") or {}).get("match") or {}
+    lines = downloader.focus_lines(cfg) or sorted(match_cfg)
+
+    def strong_prefs(line: str) -> list[str]:
+        return missions.strong_keywords(match_cfg.get(line) or [])
+
+    acts = {}
+    for m in unique:
+        text = (m.get("name") or "") + (m.get("desc") or "")
+        rel = [ln for ln in lines if any(kw in text for kw in strong_prefs(ln))]
+        if not rel:
+            continue
+        mid = int(m.get("mission_id") or 0)
+        acts[mid] = {"mission_id": mid, "name": m.get("name") or "",
+                     "desc": m.get("desc") or "", "activity_text": m.get("activity_text") or "",
+                     "rewarded": missions.is_rewarded(m), "lines": rel, "ready": []}
+
+    matches = []
+    ready = [it for it in db.list_items(status="ready", limit=10 ** 6) if not it.get("series_id")]
+    for it in ready:
+        if not _bili_activity_eligible(it):
+            continue
+        m, score = missions.keyword_match(cfg, it.get("line", ""), it, unique, specific=True)
+        if not m:
+            continue
+        mid = int(m.get("mission_id") or 0)
+        row = {"item_id": it["id"], "title": it.get("title") or it.get("orig_title") or "",
+               "line": it.get("line") or "", "mission_id": mid,
+               "mission_name": m.get("name") or "", "score": score,
+               "rewarded": missions.is_rewarded(m)}
+        matches.append(row)
+        acts.setdefault(mid, {"mission_id": mid, "name": m.get("name") or "",
+                              "desc": m.get("desc") or "", "activity_text": m.get("activity_text") or "",
+                              "rewarded": missions.is_rewarded(m), "lines": [it.get("line") or ""],
+                              "ready": []})
+        acts[mid]["ready"].append({"id": it["id"], "title": row["title"], "line": row["line"]})
+    ordered = sorted(acts.values(),
+                     key=lambda a: (not a.get("rewarded"), -len(a.get("ready") or []), a.get("name") or ""))
+    # 变现闭环不能只看"还能参加什么"：也要看见"已经参加了多少"。
+    # 数据量本地很小, 直接扫 published 即可；mission_id=0 是未参加。
+    now = int(time.time())
+    def participated(it: dict) -> bool:
+        if int(it.get("mission_id") or 0) <= 0:
+            return False
+        ep = _parse_json_field(it.get("extra_pub"), {})
+        # mission_id 也可能被人工填上但B站腿未投/未成功; 只有B站确实发出才算已参与活动。
+        return bool(it.get("bvid") or (ep.get("bilibili") or {}).get("ok"))
+
+    mission_posts = [it for it in db.list_items(status="published", limit=10 ** 6)
+                     if participated(it)]
+    mission_posts.sort(key=lambda x: x.get("published_at") or x.get("updated_at") or 0, reverse=True)
+    return {"enabled": True, "activities": ordered[:12], "matches": matches,
+            "mission_published": len(mission_posts),
+            "mission_published_7d": sum(1 for it in mission_posts
+                                        if (it.get("published_at") or 0) >= now - 7 * 86400),
+            "mission_recent": [{"item_id": it["id"], "title": it.get("title") or "",
+                                "mission_id": int(it.get("mission_id") or 0),
+                                "bvid": it.get("bvid") or "",
+                                "published_at": it.get("published_at") or 0}
+                               for it in mission_posts[:5]],
+            "fetched": len(unique), "generated_at": now}
+
+
 @app.get("/api/sources")
 def sources():
     try:
@@ -2219,7 +2416,7 @@ SETTINGS_SCHEMA = {
         "focus_lines": list, "focus_mode": str,
         "focus_core_lines": list, "focus_core_weight": int,
         "prefer_high_fps": bool,
-        "download_mix_lines": bool, "trim_black_intro": bool,
+        "download_mix_lines": bool, "trim_black_intro": bool, "platform_meta_auto": bool,
         "auto_poll_interval_min": int, "auto_workdays_only": bool,
         "auto_download_after_poll": bool, "delete_after_publish": bool,
         "publish_slots": list, "min_free_gb": int,
@@ -2228,7 +2425,7 @@ SETTINGS_SCHEMA = {
         "stale_days": int, "publish_slot_gap_h": int,
         "precheck_threshold": float, "precheck_autoskip": float, "select_w_popularity": float,
            "select_w_duration": float, "select_w_audience": float, "select_w_recency": float,
-           "recency_half_life_h": int,
+           "recency_half_life_h": int, "publish_mission_boost": float,
         "commentary_filter_lines": list,    # 标题级解说向硬过滤生效线; ["*"] 表示全部内容线
         "commentary_keywords": list,        # 可覆盖默认解说向关键词(分析/复盘/访谈/纪录片等)
         "submit_api": str, "tencent_content_label": str,
@@ -2247,7 +2444,7 @@ SETTINGS_SCHEMA = {
         "notify": dict,                     # 多渠道推送 {bark,ntfy,telegram_*,dingtalk,xizhi,pushplus,email}
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
-    "missions": {"enabled": bool, "match": dict},
+    "missions": {"enabled": bool, "llm": bool, "match": dict},
     "dub": {
         "enabled": bool, "mode": str, "backend": str, "voice": str,
         "speed": float, "pitch": int, "bg_volume": float, "max_speed": float,
@@ -2313,6 +2510,7 @@ _FLOAT_RANGES = {
     ("settings", "select_w_duration"): (0.0, 1.0),
     ("settings", "select_w_audience"): (0.0, 1.0),
     ("settings", "select_w_recency"): (0.0, 1.0),
+    ("settings", "publish_mission_boost"): (0.0, 1.0),
     ("settings", "cover_settle_s"): (0.0, 30.0),
     ("settings", "sau_upload_min_mb_s"): (0.3, 50.0),
     ("settings", "download_ready_gb"): (0.0, 200.0),
@@ -2525,6 +2723,18 @@ def put_settings(body: dict = Body(...)):
                         for pk, pv in v.items():
                             if pv in ("always", "auto", "subs_only", "never"):
                                 cur[pk] = pv
+                    elif sec == "missions" and k == "match":
+                        # 活动词表必须保持 线slug→关键词数组; 字符串会被 Python 按字符遍历,
+                        # 一个字符的"关键词"会把活动匹配污染成全命中。
+                        for ln, kws in v.items():
+                            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,29}", str(ln)):
+                                raise HTTPException(400, f"missions.match 线名非法: {ln!r}")
+                            if not isinstance(kws, list):
+                                raise HTTPException(400, f"missions.match.{ln} 必须是关键词数组")
+                            arr = [str(x).strip() for x in kws if str(x).strip()]
+                            if any(len(x) > 60 for x in arr):
+                                raise HTTPException(400, f"missions.match.{ln} 单个关键词不能超过60字符")
+                            cur[str(ln)] = arr
                     elif sec == "llm" and k == "profiles":
                         from pipeline import llm as _llm
                         bad = set(v) - set(_llm.TASKS)

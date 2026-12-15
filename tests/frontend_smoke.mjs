@@ -21,6 +21,9 @@ const RESP = {
                  line_icons: {relax: ["🧼", "解压"]}, disk_free_gb: 80, published_today: 1, daily_limit: 3, llm_enabled: true},
   "/api/settings": {settings: {idle_window: ""}, subtitles: {enabled: true, policy: {relax: "never"}},
                     dub: {enabled: true, mode: "commentary", backend: "edge", lines: {music: false, asmr: false}}},
+  "/api/missions/opportunities": {enabled: true, fetched: 2, activities: [
+    {mission_id: 4073093, name: "PGL新加坡Major<x>", desc: "10万奖金开启CS赛事狂欢", rewarded: true, lines: ["cs2"],
+     ready: [{id: 8226, title: "【CS2高光】AWP残局", line: "cs2"}]}], matches: []},
   "/api/series": {series: [{id: 3, title: "黑镜<b>", kind: "tv", episodes: 2, ready: 1, published: 0, cover_url: "", poster_url: "/media/_posters/3.jpg?v=1", follow: 1}]},
   "/api/series/3/meta/search": {errors: {tmdb: "ConnectError"}, results: [{source: "douban", id: "1", title: "黑镜 第一季<i>", orig_title: "Black Mirror", year: "2011", poster: "https://img3.doubanio.com/p.jpg", overview: ""}]},
   "/api/series/3/meta/apply": {ok: true, applied: ["note", "poster_path"]},
@@ -83,6 +86,9 @@ assert.ok(todo.includes("抖音 登录失效") && todo.includes("391 条稿件�
 assert.ok(els.dashLogin.innerHTML.includes("抖音") && els.dashLogin.innerHTML.includes("tag err"));
 const da = els.dashAuto.innerHTML;
 assert.ok(da.includes("全天") && da.includes("commentary · edge") && da.includes("2 线关") && da.includes("自动适配") && da.includes("1 线定制"), da);
+assert.ok(els.dashMissions.innerHTML.includes("PGL新加坡Major&lt;x&gt;") && els.dashMissions.innerHTML.includes("1 条库存候选") && els.dashMissions.innerHTML.includes("openItem(8226)"), els.dashMissions.innerHTML);
+assert.ok(fs.readFileSync("web/static/view-queue.js", "utf8").includes("dwPmeta = m.platform_meta"), "重生成后必须同步 dwPmeta, 否则保存会覆盖分平台文案");
+assert.ok(fs.readFileSync("web/static/view-config.js", "utf8").includes('"missions.llm": true'), "missions.llm 前端缺省必须为 true, 否则保存无关设置会静默关闭语义复核");
 
 // —— esc: 五个危险字符全转 ——
 assert.equal(run(`esc("<img src=x onerror='a(1)'> & \\"q\\"")`), "&lt;img src=x onerror=&#39;a(1)&#39;&gt; &amp; &quot;q&quot;");

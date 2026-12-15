@@ -821,3 +821,22 @@ def test_failed_burn_removes_partial_output(tmp_path, monkeypatch):
     assert subtitle.burn_subtitle(str(src), str(srt), {"subtitles": {}}, 0) is None
     assert not (tmp_path / "video_sub.mp4").exists()
     assert src.exists()
+
+
+def test_commentary_prompt_uses_line_glossary(tmp_path, monkeypatch):
+    """解说稿生成必须拿到内容线术语表与专名约束——体育/电竞人名武器名翻错会直接伤质量。"""
+    from pipeline import dubbing, llm
+    srt = tmp_path / "v.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:03,000\nhe hits the clutch with AWP\n", encoding="utf-8")
+    seen = {}
+
+    def fake_gen(cfg, system, user, schema=None, timeout=None):
+        seen["system"] = system
+        seen["user"] = user
+        return {"segments": [{"t": 1, "text": "这波残局太狠了"}]}
+
+    monkeypatch.setattr(llm, "gen_json", fake_gen)
+    cfg = {"llm": {"line_glossaries": {"cs2": "clutch=残局; AWP=AWP狙击枪"}}}
+    out = dubbing._commentary_segs({"line": "cs2", "title": "CS2高光"}, str(srt), 30, cfg)
+    assert out and "clutch=残局" in seen["user"] and "AWP狙击枪" in seen["user"]
+    assert "不能当成人名" in seen["system"]

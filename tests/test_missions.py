@@ -127,3 +127,62 @@ def test_llm_none_falls_back_to_keyword(monkeypatch):
     _fake_llm(monkeypatch, M, None)
     m = missions.pick_mission(_llm_cfg({"factory": ["美食"]}), "factory", item)
     assert m and m["mission_id"] == 1
+
+
+def test_specific_match_requires_project_keyword(monkeypatch):
+    """发布排序用的高置信匹配不能被泛词骗走:
+    CS赛事里的"赛事"不该把瓦罗兰特稿当成活动候选; CS2稿凭项目词命中。"""
+    ms = [{"mission_id": 9, "name": "PGL新加坡Major", "tag": "PGL新加坡Major",
+           "desc": "10万奖金开启CS赛事狂欢！", "activity_text": "有奖活动"}]
+    cfg = _cfg({"valorant": ["无畏契约", "VALORANT", "电竞", "游戏", "赛事", "高光"],
+                "cs2": ["CS2", "CS", "反恐精英", "电竞", "游戏", "赛事"]})
+    val = {"title": "【瓦罗兰特高光】残局一穿五", "tags": '["无畏契约","赛事"]',
+           "line": "valorant", "tid": 0, "source_name": ""}
+    cs = {"title": "【CS2高光】AWP残局", "tags": '["CS2","赛事"]',
+          "line": "cs2", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "valorant", val, ms, specific=True)[0] is None
+    m, score = missions.keyword_match(cfg, "cs2", cs, ms, specific=True)
+    assert m and m["mission_id"] == 9 and score > 0
+    assert missions.is_rewarded(m)
+
+
+def test_specific_match_accepts_line_synonyms(monkeypatch):
+    """活动写"英雄联盟"、稿件写"LOL"也算高置信同线候选——同义词都在该线词表里。"""
+    ms = [{"mission_id": 10, "name": "2026英雄联盟年终盘点", "tag": "英雄联盟",
+           "desc": "投稿即可参与瓜分万元激励", "activity_text": "有奖活动"}]
+    cfg = _cfg({"lol": ["英雄联盟", "LOL", "电竞", "游戏", "赛事", "高光"]})
+    item = {"title": "【LOL高光】世界赛五杀", "tags": '["LOL"]',
+            "line": "lol", "tid": 0, "source_name": ""}
+    m, _ = missions.keyword_match(cfg, "lol", item, ms, specific=True)
+    assert m and m["mission_id"] == 10
+
+
+def test_specific_match_does_not_treat_same_line_as_synonym(monkeypatch):
+    """NBA专项活动不能只凭同属篮球线就抬街球稿: 异名互认限于项目别名组。"""
+    ms = [{"mission_id": 11, "name": "NBA高光时刻", "desc": "NBA赛事奖金活动",
+           "activity_text": "有奖活动"}]
+    cfg = _cfg({"basketball": ["NBA", "街头", "篮球", "比赛"]})
+    street = {"title": "【街球单挑】教授野球场过人", "tags": '["街头","篮球"]',
+              "line": "basketball", "tid": 0, "source_name": ""}
+    nba = {"title": "【NBA十佳球】压哨绝杀", "tags": '["NBA"]',
+           "line": "basketball", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "basketball", street, ms, specific=True)[0] is None
+    assert missions.keyword_match(cfg, "basketball", nba, ms, specific=True)[0]["mission_id"] == 11
+
+
+def test_is_rewarded_does_not_match_bare_yuan_inside_words():
+    assert missions.is_rewarded({"activity_text": "官方活动", "desc": "二次元创作季"}) is False
+    assert missions.is_rewarded({"activity_text": "有奖活动", "desc": ""}) is True
+    assert missions.is_rewarded({"activity_text": "", "desc": "投稿瓜分万元激励"}) is True
+
+
+def test_specific_match_umbrella_sport_does_not_cross_leagues():
+    """CBA活动不能仅凭共同 umbrella 词"篮球"抬 NBA 稿; 具体联赛/项目词才可高置信预估。"""
+    ms = [{"mission_id": 12, "name": "CBA季后赛助威", "desc": "CBA篮球赛事奖金活动", "activity_text": "有奖"}]
+    cfg = _cfg({"basketball": ["NBA", "CBA", "篮球", "比赛"]})
+    nba = {"title": "【NBA十佳球】压哨绝杀", "tags": '["NBA","篮球"]',
+           "line": "basketball", "tid": 0, "source_name": ""}
+    cba = {"title": "【CBA高光】季后赛绝杀", "tags": '["CBA","篮球"]',
+           "line": "basketball", "tid": 0, "source_name": ""}
+    assert missions.keyword_match(cfg, "basketball", nba, ms, specific=True)[0] is None
+    assert missions.keyword_match(cfg, "basketball", cba, ms, specific=True)[0]["mission_id"] == 12

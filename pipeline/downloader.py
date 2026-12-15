@@ -1194,6 +1194,13 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             meta = _series.meta(cur, db) if _series.is_series(cur) \
                 else _keep_own_meta(cur, gen(cur, cfg, db))
             db.set_meta(item["id"], meta["title"], meta["desc"], meta["tags"], meta["tid"])
+            if not _series.is_series(cur):
+                pm = mg.maybe_gen_platform_meta(cur, cfg, meta)
+                if pm:
+                    from . import pmeta as _pmeta
+                    merged_pm = _pmeta.merge_variants(_pmeta.raw(cur), pm, overwrite=False)
+                    if merged_pm:
+                        db.update(item["id"], platform_meta=json.dumps(merged_pm, ensure_ascii=False))
             from . import assets
             assets.refresh_item_asset(db, cfg, item["id"])
             db.set_status(item["id"], "ready")
