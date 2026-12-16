@@ -52,6 +52,7 @@ async function jobSkipItem(id) {
 function jobRerunPath(name) {
   const [fam, arg = ""] = String(name).split(":");
   if (name === "download") return "/api/download";
+  if (name === "download:auto") return "/api/auto-download";
   if (name === "publish-all") return "/api/publish-all?schedule=false";
   if (name === "poll") return "/api/poll";
   if (name === "assets:refresh") return "/api/assets/refresh";

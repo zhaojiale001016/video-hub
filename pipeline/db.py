@@ -247,6 +247,19 @@ class DB:
                                 (platform, source_id)).fetchone()
         return dict(row) if row else None
 
+    def dup_title_exists(self, uploader: str, title: str) -> bool:
+        """同人同标题条目已存在(任何状态)即视为重复内容。集锦/连载频道常给
+        不同视频重用一字不差的标题, 视频号不同导致唯一键拦不住——对用户就是重复。
+        只在轮询入库前用; 空人名/空标题不参与(误伤面太大), 手动导入不受此限。"""
+        u, t = (uploader or "").strip().lower(), (title or "").strip().lower()
+        if not u or not t:
+            return False
+        row = self.conn.execute(
+            """SELECT 1 FROM items WHERE uploader != ''
+               AND lower(trim(uploader))=? AND lower(trim(orig_title))=? LIMIT 1""",
+            (u, t)).fetchone()
+        return row is not None
+
     def list_items(self, status: str | None = None, line: str | None = None,
                    limit: int = 200, offset: int = 0, q: str | None = None,
                    origin: str | None = None) -> list[dict]:

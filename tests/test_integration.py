@@ -780,6 +780,45 @@ def test_refresh_assets_all_endpoint(app_client, monkeypatch):
     r = c.post("/api/assets/refresh")
     assert r.status_code == 200 and r.json()["job_id"]
 
+
+def test_auto_download_chains_poll_then_download(app_client, monkeypatch):
+    """一键今日自动下载: 先同步轮询再批量下载(顺序反了下载快照拿不到刚入队的条目)。"""
+    c, _ = app_client
+    import web.app as webapp
+    from pipeline import downloader
+    seq = []
+    monkeypatch.setattr(downloader, "poll_all",
+                        lambda cfg, db: (seq.append("poll"),
+                                         [{"source": "s", "found": 1, "new": 1, "skipped": 0}])[1])
+    monkeypatch.setattr(downloader, "process_new_items",
+                        lambda *a, **k: (seq.append("download"), [{"id": 1, "ok": True}])[1])
+    r = c.post("/api/auto-download")
+    assert r.status_code == 200 and r.json()["job_id"]
+    jid = r.json()["job_id"]
+    for _ in range(200):
+        if webapp.JOBS.get(jid, {}).get("status") != "running":
+            break
+        time.sleep(0.02)
+    assert seq == ["poll", "download"]
+    assert webapp.JOBS[jid]["status"] == "done"
+
+
+def test_auto_download_conflicts_with_download_family(app_client):
+    """download:auto 与 download 同族——任一方在跑另一方必须 409, 不能并发双加工同一批条目。"""
+    c, _ = app_client
+    import web.app as webapp
+    fake = {"status": "running", "log": [], "log_t": [], "ts": time.time()}
+    webapp.JOBS["fake1"] = {"id": "fake1", "name": "download", **fake}
+    try:
+        assert c.post("/api/auto-download").status_code == 409
+    finally:
+        webapp.JOBS.pop("fake1", None)
+    webapp.JOBS["fake2"] = {"id": "fake2", "name": "download:auto", **fake}
+    try:
+        assert c.post("/api/download").status_code == 409
+    finally:
+        webapp.JOBS.pop("fake2", None)
+
 def test_persist_sources_writes_yaml_not_overrides(app_client, monkeypatch, tmp_path):
     """回归: UI加源必须写回 sources.yaml——若写进 overrides 会快照遮蔽 yaml 手工编辑。"""
     c, _ = app_client

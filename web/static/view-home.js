@@ -1,6 +1,7 @@
 /* 总览 + 数据运营 + 全局动作(轮询/批量下载/批量发布/巡检/调和/清理/验证码)。 */
 
 /* ═══ 全局动作 ═══ */
+async function doAutoDownload(btn) { await act(btn, async () => { await api("/api/auto-download", "POST"); toast("今日自动下载已启动: 先轮询再下载加工", "ok"); await pollJobs(); }); }
 async function doPoll(btn) { await act(btn, async () => { await api("/api/poll", "POST"); toast("轮询已启动", "ok"); await pollJobs(); }); }
 async function doDownloadAll(btn) { await act(btn, async () => { await api("/api/download", "POST"); toast("批量下载加工已启动", "ok"); await pollJobs(); }); }
 async function doPlatformMetaBackfill(btn) {
@@ -50,6 +51,7 @@ VIEWS.dashboard = {
           <div class="card"><div class="card-h">需要你处理 <small id="dashTodoN"></small></div><div id="dashTodo"></div></div>
           <div class="card"><div class="card-h">任务 <small id="dashJobsN"></small><div class="grow"></div><a class="btn ghost sm" onclick="go('jobs')">任务中心</a></div><div id="dashJobs"></div></div>
           <div class="card"><div class="card-h">快捷操作</div><div class="card-b"><div class="acts">
+            <button class="act" onclick="doAutoDownload(this)"><b>${ic("play")}今日自动下载</b><span>轮询全部源 → 下载加工, 不用等调度器到点</span></button>
             <button class="act" onclick="doPoll(this)"><b>${ic("rss")}轮询订阅源</b><span>拉取全部启用源的新视频</span></button>
             <button class="act" onclick="doDownloadAll(this)"><b>${ic("download")}下载加工</b><span>下载 → 字幕 → 配音 → 元数据</span></button>
             <button class="act" onclick="doPublishAll(false,this)"><b>${ic("send")}发布全部</b><span>按每日限额把待发布投出去</span></button>

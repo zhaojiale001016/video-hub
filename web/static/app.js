@@ -160,6 +160,7 @@ const JOB_KINDS = {download: "下载加工", publish: "发布", import: "处理�
 function jobTitle(name) {
   const [fam, arg = ""] = String(name).split(":");
   if (name === "download") return "批量下载加工";
+  if (name === "download:auto") return "今日自动下载";
   if (name === "publish-all") return "批量发布";
   if (fam === "publish" && /^s\d+$/.test(arg)) return `片库上传 · 剧 #${arg.slice(1)}`;
   if (fam === "fetch" && arg.startsWith("follow")) return "追更检查" + (arg.length > 6 ? ` · 剧 #${arg.slice(6)}` : "");

@@ -59,6 +59,24 @@ def test_downloaded_today(db):
     assert db.downloaded_today() == 1
 
 
+def test_dup_title_exists(db):
+    """同人同标题判重: 集锦频道给不同视频重用同一标题的拦截依据。"""
+    iid = db.insert_item({"platform": "youtube", "source_id": "v1", "source_url": "u",
+                          "line": "relax", "orig_title": "ASMR Soap Carving Compilation",
+                          "uploader": "Relajante Soap ASMR"})
+    assert iid is not None
+    assert db.dup_title_exists("Relajante Soap ASMR", "ASMR Soap Carving Compilation")
+    assert db.dup_title_exists("relajante soap asmr", "asmr soap carving compilation")      # 大小写不敏感
+    assert db.dup_title_exists("  Relajante Soap ASMR  ", "  ASMR Soap Carving Compilation  ")  # 首尾空白不敏感
+    assert not db.dup_title_exists("Other Channel", "ASMR Soap Carving Compilation")        # 不同人同标题不算
+    assert not db.dup_title_exists("", "ASMR Soap Carving Compilation")                     # 空人名不参与
+    assert not db.dup_title_exists("Relajante Soap ASMR", "")                               # 空标题不参与
+    assert not db.dup_title_exists("Relajante Soap ASMR", "Another Title")
+    # 任何状态都算数——已跳过/已发布的同标题同样拦截(用户已消费/拒绝过)
+    db.set_status(iid, "skipped")
+    assert db.dup_title_exists("Relajante Soap ASMR", "ASMR Soap Carving Compilation")
+
+
 def test_multi_status_query(db):
     i = _add(db)
     db.set_status(i, "failed")

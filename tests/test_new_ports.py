@@ -369,6 +369,8 @@ def test_douyin_poll_single_link_no_cookie():
                 return None
             self.rows[it["source_id"]] = it
             return len(self.rows)
+        def find_source(self, platform, sid): return self.rows.get(sid)
+        def dup_title_exists(self, uploader, title): return False
     db = FakeDB()
     src = {"name": "dy1", "url": "https://www.douyin.com/video/7300000000000000000",
            "line": "vlog", "tid": 21}

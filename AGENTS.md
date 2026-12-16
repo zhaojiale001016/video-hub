@@ -27,6 +27,7 @@
 - **封面策略按线**: `downloader.cover_policy(cfg, line)` 读 `settings.cover_line_policy`(auto/plain/manual); `build_covers(as_is=True)` = 用户自带封面原样用。manual 线 publish 不自愈抽帧, 无封面直接 PublishError
 - **封面守卫**: sau 四平台(快手/视频号/抖音/小红书) `set_thumbnail` 走 `vendor/sau/utils/cover_guard.py`——重试后打 `[SAU_COVER] ok|failed|partial` 标记, `multipub.cover_result` 解析进 `extra_pub.<pid>.cover`; `cover_strict`(默认开)时失败在发布前中止该腿。新接平台的上传器要么接守卫, 要么 cover 记账为未知(缺键)
 - **下载失败分两类**: `errfmt.is_transient` 命中(断网/DNS/超时)→状态不动留队 + `retries`+1, 连续 3 条熔断本轮, 单条满 3 次才 failed; 其余立即 failed。别把网络错误直接 `set_status(failed)`。`DiskLowError`(磁盘水位不足)是环境级闸门不是稿件失败: 首轮到立即中止本轮, 条目状态不动且不加 `retries`
+- **同人同标题自动跳过**: 轮询入库前(频道订阅/RSS/抖音三链同口径)查 `db.dup_title_exists`——视频号全新但同UP主同标题(trim+lower, 任何状态)已存在即跳过不入队, 治集锦/连载频道给不同视频重用同一标题造成的"跳过又回来"(唯一键只按 platform+source_id 拦不住)。空人名/空标题不参与; 同视频再遇(find_source 命中)走原静默忽略路径且不计入 skipped; 手动导入/本地导入不受此限
 - **代理语义**: yt-dlp 不显式传 `proxy` 时会隐式拾取 macOS 系统代理; `_base_opts` 恒传 `settings.proxy`/`https_proxy`, 两者都空时传 `""` 强制直连——坏系统代理会把轮询/下载拖成 `SSL: UNEXPECTED_EOF_WHILE_READING`
 - **投递逐腿落盘**: 每条平台腿出结果立即写 `extra_pub`(`uploader._leg_saver`)并记 `pub_attempts`; B站成功立即落 `bvid`。新增投递路径必须走这个回调, 不能攒到最后一起写
 - **来源守卫**: `web/app.py::_origin_guard` 拒非本机 Host 与跨站写请求; 新加有副作用的端点必须用非 GET 方法才受保护

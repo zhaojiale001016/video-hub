@@ -276,6 +276,12 @@ def poll_source(src: dict, cfg: dict, db: DB) -> dict:
             "view_count": e.get("view_count"),
             "tid": src.get("tid") or 0,
         }
+        # 视频号是新版但同人同标题已存在(任何状态) → 集锦/连载频道重用标题的重复内容, 不入队。
+        # 同视频再遇(find_source 命中)不受影响: 走原 INSERT OR IGNORE 静默忽略+播放量回填。
+        if (db.find_source(item["platform"], vid) is None
+                and db.dup_title_exists(item["uploader"], item["orig_title"])):
+            stats["skipped"] += 1
+            continue
         if db.insert_item(item) is not None:
             stats["new"] += 1
         elif item["view_count"] is not None:

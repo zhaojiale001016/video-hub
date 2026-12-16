@@ -144,6 +144,11 @@ def poll(src: dict, cfg: dict, db) -> dict:
                 "orig_desc": e["desc"], "uploader": e["uploader"],
                 "duration": e.get("duration") or 0, "upload_date": e["upload_date"],
                 "tid": src.get("tid") or 0}
+        # 同频道订阅的口径一致: 视频号新但同人同标题已存在 → 重用标题的重复内容, 不入队
+        if (db.find_source(platform, sid) is None
+                and db.dup_title_exists(item["uploader"], item["orig_title"])):
+            stats["skipped"] += 1
+            continue
         if db.insert_item(item) is not None:
             stats["new"] += 1
     return stats

@@ -1156,6 +1156,27 @@ def download(limit: int = 0):
     return {"job_id": jid}
 
 
+def _auto_download_job() -> list[dict]:
+    """一键跑一轮「轮询→下载」: 复刻调度器每轮核心动作。先同步轮询完全部源再启下载,
+    否则下载快照拿不到刚入队的条目(同调度器顺序)。手动触发不看闲时窗/工作日——
+    用户点的就是现在; 但仍守 daily_download_limit 每日额度(与总览「今日自动下载」同一口径)。"""
+    res = _poll_and_record()
+    total_new = sum(r.get("new") or 0 for r in res)
+    errs = sum(1 for r in res if r.get("error"))
+    _job_log("download:auto",
+             f"轮询完成: {len(res)} 源, 新入队 {total_new} 条" + (f", {errs} 源失败" if errs else ""))
+    return downloader.process_new_items(
+        cfg, db, progress=lambda m: _job_log("download:auto", m))
+
+
+@app.post("/api/auto-download")
+def auto_download():
+    """手动触发一轮今日自动下载(轮询+下载连贯)——重启后不用干等调度器到点。
+    任务名 download:auto 与 download 同族: 已有下载类任务在跑时 409, 不会并发双加工。"""
+    jid = _run_or_409("download:auto", _auto_download_job)
+    return {"job_id": jid}
+
+
 @app.post("/api/items/{item_id}/download")
 def download_one(item_id: int):
     """手动触发单条下载：不受每日额度限制。"""

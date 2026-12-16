@@ -87,6 +87,7 @@ assert.ok(els.dashLogin.innerHTML.includes("抖音") && els.dashLogin.innerHTML.
 const da = els.dashAuto.innerHTML;
 assert.ok(da.includes("全天") && da.includes("commentary · edge") && da.includes("2 线关") && da.includes("自动适配") && da.includes("1 线定制"), da);
 assert.ok(els.dashMissions.innerHTML.includes("PGL新加坡Major&lt;x&gt;") && els.dashMissions.innerHTML.includes("1 条库存候选") && els.dashMissions.innerHTML.includes("openItem(8226)"), els.dashMissions.innerHTML);
+assert.ok(els.view.innerHTML.includes("doAutoDownload(this)") && els.view.innerHTML.includes("今日自动下载"), "总览快捷操作缺今日自动下载按钮");
 assert.ok(fs.readFileSync("web/static/view-queue.js", "utf8").includes("dwPmeta = m.platform_meta"), "重生成后必须同步 dwPmeta, 否则保存会覆盖分平台文案");
 assert.ok(fs.readFileSync("web/static/view-config.js", "utf8").includes('"missions.llm": true'), "missions.llm 前端缺省必须为 true, 否则保存无关设置会静默关闭语义复核");
 
@@ -287,6 +288,7 @@ run(`closeDrawer()`);
 
 // —— 任务中心: 列表/详情/终止/强制终止/跳过当前条目/重跑 ——
 assert.equal(run(`jobTitle("download")`), "批量下载加工");
+assert.equal(run(`jobTitle("download:auto")`), "今日自动下载");
 assert.equal(run(`jobTitle("download:12")`), "下载加工 #12");
 assert.equal(run(`jobTitle("publish-all")`), "批量发布");
 assert.equal(run(`jobTitle("publish:s3")`), "片库上传 · 剧 #3");
@@ -295,6 +297,7 @@ assert.equal(run(`jobTitle("import:8")`), "处理本地稿 #8");
 assert.equal(run(`jobRerunPath("download:12")`), "/api/items/12/download");
 assert.equal(run(`jobRerunPath("import:8")`), "/api/items/8/process");
 assert.equal(run(`jobRerunPath("poll")`), "/api/poll");
+assert.equal(run(`jobRerunPath("download:auto")`), "/api/auto-download");
 assert.equal(run(`jobRerunPath("publish:s3")`), "", "片库上传没有可原样重跑的接口");
 const now = Math.floor(Date.now() / 1000);
 RESP["/api/jobs"] = {jobs: [

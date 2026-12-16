@@ -739,3 +739,86 @@ def test_poll_sources_are_requested_focus_first_in_priority_mode(db, monkeypatch
                     focus_lines=["sports"], focus_mode="priority")
     out = downloader.poll_all(cfg, db)
     assert [o["source"] for o in out] == ["sport_src", "relax_src"]
+
+
+# ---------- 同人同标题自动跳过(集锦/连载频道重用标题) ----------
+
+def _fake_ydl(monkeypatch, info):
+    class FakeYDL:
+        def __init__(self, opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            return info
+    monkeypatch.setattr(downloader, "YoutubeDL", FakeYDL)
+
+
+def _seed_compilation(db):
+    return db.insert_item({"platform": "youtube", "source_id": "oldep1", "source_url": "u",
+                           "line": "relax", "orig_title": "ASMR Soap Carving Compilation",
+                           "uploader": "Relajante Soap ASMR"})
+
+
+def test_poll_skips_same_uploader_same_title(db, monkeypatch):
+    """视频号全新但同人同标题已在库 → 重用标题的重复内容, 自动跳过不入队。"""
+    _seed_compilation(db)
+    info = {"extractor": "youtube:tab", "uploader": "Relajante Soap ASMR",
+            "entries": [
+                {"id": "newep2x", "title": "ASMR Soap Carving Compilation"},   # 同标题新视频 → 跳过
+                {"id": "fresh01", "title": "A Totally Different Video"},       # 新标题 → 入队
+            ]}
+    _fake_ydl(monkeypatch, info)
+    stats = downloader.poll_source({"name": "s1", "line": "relax", "url": "https://x"},
+                                   {"settings": {}}, db)
+    assert stats["new"] == 1 and stats["skipped"] == 1
+    assert db.find_source("youtube", "newep2x") is None
+    assert db.find_source("youtube", "fresh01") is not None
+
+
+def test_poll_reencounter_same_video_not_counted_as_skipped(db, monkeypatch):
+    """同一视频再遇(视频号已在库)是正常轮询噪音: 不入队也不算 skipped, 统计口径不被污染。"""
+    db.insert_item({"platform": "youtube", "source_id": "same1", "source_url": "u",
+                    "line": "relax", "orig_title": "Weekly Show", "uploader": "Ch"})
+    _fake_ydl(monkeypatch, {"extractor": "youtube:tab", "uploader": "Ch",
+                            "entries": [{"id": "same1", "title": "Weekly Show"}]})
+    stats = downloader.poll_source({"name": "s1", "line": "relax", "url": "https://x"},
+                                   {"settings": {}}, db)
+    assert stats["new"] == 0 and stats["skipped"] == 0
+
+
+def test_poll_same_title_other_uploader_not_blocked(db, monkeypatch):
+    """不同UP主的同标题是不同内容(撞名/搬运是另一问题), 不能误伤。"""
+    _seed_compilation(db)
+    _fake_ydl(monkeypatch, {"extractor": "youtube:tab", "uploader": "Another Channel",
+                            "entries": [{"id": "otherv1", "title": "ASMR Soap Carving Compilation"}]})
+    stats = downloader.poll_source({"name": "s1", "line": "relax", "url": "https://x"},
+                                   {"settings": {}}, db)
+    assert stats["new"] == 1 and stats["skipped"] == 0
+
+
+def test_rss_poll_skips_same_uploader_same_title(db, monkeypatch):
+    """RSS 链路与频道订阅同口径: 同人同标题跳过。"""
+    from pipeline import rss_src
+    _seed_compilation(db)
+    xml = """<?xml version="1.0"?><rss version="2.0"><channel>
+      <item><title>ASMR Soap Carving Compilation</title><link>https://www.youtube.com/watch?v=newep9x</link><author>Relajante Soap ASMR</author></item>
+      <item><title>Fresh Other One</title><link>https://www.youtube.com/watch?v=fresh9xyz</link><author>Relajante Soap ASMR</author></item>
+    </channel></rss>"""
+
+    class R:
+        text = xml
+
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(rss_src.httpx, "get", lambda *a, **k: R())
+    stats = rss_src.poll({"name": "r1", "line": "relax", "url": "https://feed"},
+                         {"settings": {}}, db)
+    assert stats["new"] == 1 and stats["skipped"] == 1
+    assert db.find_source("youtube", "newep9x") is None
+    assert db.find_source("youtube", "fresh9xyz") is not None
