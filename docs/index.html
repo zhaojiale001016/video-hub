@@ -208,7 +208,7 @@ footer a:hover { color: var(--text); }
 <header class="top"><div class="wrap">
   <a class="logo" href="#top"><i><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></i>video-hub</a>
   <nav class="links">
-    <a href="#pipeline">流水线</a><a href="#remix">二创加工</a><a href="#publish">投递</a><a href="#ops">值守</a><a href="#console">控制台</a><a href="#agent">Agent</a><a href="#start">上手</a>
+    <a href="#pipeline">流水线</a><a href="#remix">二创加工</a><a href="#publish">投递</a><a href="#ops">值守</a><a href="#biz">经营</a><a href="#console">控制台</a><a href="#agent">Agent</a><a href="#start">上手</a>
   </nav>
   <div class="sp"></div>
   <button class="btn sm icon" id="themeBtn" title="切换明暗主题" aria-label="切换明暗主题"></button>
@@ -217,7 +217,7 @@ footer a:hover { color: var(--text); }
 
 <main id="top">
 <div class="wrap hero">
-  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.16.1</span>
+  <span class="eyebrow"><i></i>本地优先 · MIT 开源 · v3.16.2</span>
   <h1>素材进。<br><em>选题、剪辑、分发、反馈一起转。</em></h1>
   <p class="lead">video-hub 是本地优先的 AI 视频内容操作系统：订阅/RSS/单链接/浏览器插件/本地文件进，沉淀为可全文检索的素材资产；再由证据驱动的 AI 剪辑工坊做二创，经审核后逐平台分发，并把发布数据回流成下一轮选题建议。每一步可观察、可干预、可补投。另有私人片库：把下载的剧和电影配好中文字幕，在本机直接看。全部跑在你自己的机器上。</p>
   <div class="cta">
@@ -388,7 +388,7 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>IDLE WINDOW</b><span class="new">新</span></div><h3>闲时下载窗口</h3><p><code>idle_window: 02:00-07:00</code>——下载、转写、烧录这类重活只在窗内自动跑，支持跨零点。手动触发不受限。</p></div>
     <div class="card"><div class="lab"><b>NOTIFY</b><span class="new">新</span></div><h3>多渠道推送</h3><p>任务完成 / 失败、稿件下架时推到手机：Bark、ntfy、Telegram、钉钉、息知、PushPlus、邮件。与桌面通知并行。</p></div>
     <div class="card"><div class="lab"><b>RESOURCE</b><span class="new">新</span></div><h3>转写资源策略</h3><p><code>eco / balanced / performance</code> 三档控制 whisper 的线程数与进程优先级，后台转写不卡前台。</p></div>
-    <div class="card"><div class="lab"><b>QUOTA</b></div><h3>每日额度</h3><p>下载、投稿各有每日上限，用完自动停、明天继续。额度不再先到先得：播放量(log压缩)+时长甜区+观众语言成本适配打分挑最优稿，按内容线轮转均摊、起点线按天旋转。</p></div>
+    <div class="card"><div class="lab"><b>QUOTA</b></div><h3>每日额度</h3><p>下载、投稿各有每日上限，用完自动停、明天继续。额度不再先到先得：播放量(log压缩)+时长甜区+观众语言成本适配打分挑最优稿，按内容线轮转均摊、起点线按天旋转；同日补投同一条稿不重复占额。</p></div>
     <div class="card"><div class="lab"><b>SCHEDULE</b></div><h3>错峰定时</h3><p>定时档位自动分配，平台间再按 <code>offset_min</code> 错开，避免同刻多平台发布。</p></div>
     <div class="card"><div class="lab"><b>RESILIENCE</b></div><h3>断网熔断</h3><p>网络类错误留队重试不改状态，连续 3 条熔断本轮；单条累计 3 次才判失败。</p></div>
     <div class="card"><div class="lab"><b>CONTROL</b><span class="new">v3.12</span></div><h3>任务可终止</h3><p>任何任务都能终止，条目原样留队不记失败；正在上传的平台腿会等它落账再停，避免半截稿件。批处理里可只跳过当前这一条。</p></div>
@@ -397,13 +397,30 @@ footer a:hover { color: var(--text); }
     <div class="card"><div class="lab"><b>BACKUP</b></div><h3>每日快照</h3><p>sqlite 队列每天一份在线备份，保留最近 7 份；任务历史落盘，重启后仍可查。</p></div>
     <div class="card"><div class="lab"><b>DRAIN</b><span class="new">v3.2</span></div><h3>积压出水口</h3><p>待下载超期跳过清理，加工完毕超 <code>ready_stale_days</code> 未发布也自动跳过+清文件——时效稿（体育/电竞）可按线收紧，不再放成废稿占磁盘。</p></div>
     <div class="card"><div class="lab"><b>GUARD</b></div><h3>来源守卫</h3><p>非本机 Host 一律 403；写请求跨源一律 403——浏览器里别的网页动不了你的队列。</p></div>
+    <div class="card"><div class="lab"><b>UPLOAD</b><span class="new">v3.15</span></div><h3>大文件上传预算</h3><p>sau 腿超时按文件大小给预算：4K/数 GB 稿件不再被固定 30 分钟硬超时误杀，上限可配。</p></div>
+    <div class="card"><div class="lab"><b>DISK</b><span class="new">v3.15</span></div><h3>磁盘水位闸门</h3><p>水位不足即时中止整批但不刷死队列——条目留队不记失败，清理磁盘后下轮直接重跑。</p></div>
+    <div class="card"><div class="lab"><b>DEDUP</b><span class="new">v3.16.1</span></div><h3>同人同标题去重</h3><p>集锦/连载频道给不同视频重用一字不差标题？同 UP 主同标题再遇直接不入队，"跳过的稿子又回待发布"根治。</p></div>
+    <div class="card"><div class="lab"><b>CONFIG</b><span class="new">v3.14</span></div><h3>配置原子校验</h3><p>设置写入带数值范围/枚举/格式三层边界校验与跨字段约束，整批先验后原子落盘——输错不会半生效。</p></div>
     <div class="card"><div class="lab"><b>DOCTOR</b></div><h3>体检</h3><p><code>cli.py doctor</code> 一次查完登录态、活动、队列、今日额度与二进制解析。</p></div>
   </div>
 </div></section>
 
-<!-- 05 控制台 -->
+<section id="biz"><div class="wrap">
+  <div class="sh"><span class="no">05</span><h2>它不只是流水线，还会经营</h2>
+    <p>水量控制只是底线。聚焦方向、新鲜度、库存、活动窗口——这些过去要人盯的经营判断，现在由它自己做。</p></div>
+  <div class="grid g3">
+    <div class="card"><div class="lab"><b>FOCUS</b><span class="new">v3.16</span></div><h3>聚焦线调度</h3><p>批量轮询/下载/发布是经营方向感知的：聚焦内容线优先吃水位和每日额度，exclusive 模式只跑聚焦批量——手动点名任何稿件不受限。</p></div>
+    <div class="card"><div class="lab"><b>FRESHNESS</b><span class="new">v3.16</span></div><h3>新鲜度打分</h3><p>赛事高光强时效：标题日期识别 + 首次发现时间兜底，越新越先下载先发布；同清晰度窗口内优先 50/60fps 源，运动画面更顺滑。</p></div>
+    <div class="card"><div class="lab"><b>INVENTORY</b><span class="new">v3.16</span></div><h3>库存水位闸门</h3><p>ready 条数与主文件容量双重 backpressure：库存积压超过发布出水口就自动停新稿下载，不再占盘放过期；失败/跳过/孤儿残留自动回收；技巧/盘点类 evergreen 库存不按赛事时效误清。</p></div>
+    <div class="card"><div class="lab"><b>RADAR</b><span class="new">v3.16</span></div><h3>B站活动雷达</h3><p>总览一屏：相关活动、库存里可参赛的候选稿、已参与稿数。有奖活动候选优先发布，不错过活动窗口；高置信只认具体项目词（同项目异名互认）——扣篮/进球这类泛词不会跨联赛抬错稿。</p></div>
+    <div class="card"><div class="lab"><b>COPY</b><span class="new">v3.16</span></div><h3>分平台文案自动生成</h3><p>抖音/快手不再沿用B站长标题：按平台习惯自动生成与库存回填，合并时保留人工版本与封面/定时。线级术语表注入翻译/解说/文案——武器名、选手名不再翻错当人名。</p></div>
+    <div class="card"><div class="lab"><b>WATERLINE</b><span class="new">v3.13</span></div><h3>轮询水位闭环</h3><p>单线 + 总量两级水位，满则该线本轮休渔——入库追随下载出水量，队列不无限堆积；浅线优先补水、源按天轮庄，防高产源饿死后排线；YouTube 首映未开播留队等播出，不误判失败。</p></div>
+  </div>
+</div></section>
+
+<!-- 06 控制台 -->
 <section id="console"><div class="wrap">
-  <div class="sh"><span class="no">05</span><h2>重做的控制台</h2>
+  <div class="sh"><span class="no">06</span><h2>重做的控制台</h2>
     <p>v3.12 从零重写：十个视图按「工作台 / 内容 / 运营 / 配置」分组，<code>⌘K</code> 快速跳转，明暗双主题。仍然零前端依赖——没有框架，没有构建链。</p></div>
   <div class="grid g3">
     <div class="card"><h3>总览</h3><p>流水线六段漏斗、「需要你处理」的待办（登录失效、失败稿、磁盘水位）、在跑的任务（可直接终止）、今日配额与自动化开关，一屏看完。</p></div>
@@ -418,9 +435,9 @@ footer a:hover { color: var(--text); }
   </div>
 </div></section>
 
-<!-- 06 Agent -->
+<!-- 07 Agent -->
 <section id="agent"><div class="wrap">
-  <div class="sh"><span class="no">06</span><h2>不想点鼠标，就把流水线交给 agent</h2>
+  <div class="sh"><span class="no">07</span><h2>不想点鼠标，就把流水线交给 agent</h2>
     <p>四种接入方式，同一组 <code>hub_*</code> 工具。纯附属能力——不装，控制台照常工作。所有方式都要求管理服务在跑，统一连 <code>http://127.0.0.1:8600</code>。</p></div>
   <div class="tabs" role="tablist">
     <button class="on" data-pane="p-dsh">DSH 插件</button><button data-pane="p-mcp">MCP Server</button><button data-pane="p-skill">Agent Skill</button><button data-pane="p-api">裸 API / CLI</button>
@@ -464,7 +481,7 @@ curl -s <span class="s">'http://127.0.0.1:8600/api/items?status=ready'</span>
 
 <!-- 07 上手 -->
 <section id="start"><div class="wrap">
-  <div class="sh"><span class="no">07</span><h2>十条命令以内，跑起来</h2>
+  <div class="sh"><span class="no">08</span><h2>十条命令以内，跑起来</h2>
     <p>需要 Python ≥3.11 和 ffmpeg。只投 B站的话，sau 引擎那段整段跳过。macOS / Linux / Windows 均可运行，也提供 Docker 部署。</p></div>
   <div class="code"><button>复制</button><pre><span class="c"># 1. 环境</span>
 git clone https://github.com/zhaojiale001016/video-hub && cd video-hub
