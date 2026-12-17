@@ -32,6 +32,7 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("web")
 
 cfg = C.load_config()
+CFG_LOCK = threading.RLock()       # settings 原子换引用 vs 源列表原地增删, 临界区必须互斥
 db = DB(C.abs_path(cfg, C.get_setting(cfg, "db_file", "data/pipeline.db")))
 
 app = FastAPI(title="Video Hub · 视频搬运中台")
@@ -40,9 +41,13 @@ DATA_DIR = Path(C.abs_path(cfg, "data"))
 DATA_DIR.mkdir(exist_ok=True)
 # 上传导入的临时落盘目录: 进程死在上传中途会留半截文件, 启动时清掉
 __import__("shutil").rmtree(DATA_DIR / "uploads", ignore_errors=True)
-# /media 只挂 download_dir——data/ 顶层有 cookies.json/pipeline.db 等敏感文件不能暴露
-DL_DIR = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
-DL_DIR.mkdir(parents=True, exist_ok=True)
+# /media 只暴露 download_dir——data/ 顶层有 cookies.json/pipeline.db 等敏感文件不能暴露。
+# download_dir 可在设置页热改, 因此每次请求都按当前配置解析, 不把启动时目录钉死。
+def _download_dir() -> Path:
+    return Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
+
+
+_download_dir().mkdir(parents=True, exist_ok=True)
 
 
 # ---------------- 请求来源守卫 ----------------
@@ -89,7 +94,21 @@ async def _origin_guard(request: Request, call_next):
     return resp
 
 
-app.mount("/media", StaticFiles(directory=str(DL_DIR)), name="media")
+@app.get("/media/{path:path}")
+def media_file(path: str):
+    """下载目录内文件流。不能用启动时 StaticFiles 固定根目录——
+    download_dir 是可在设置页热改的用户配置; 路径必须解析后仍留在当前根内。"""
+    root = _download_dir().resolve()
+    fp = (root / path).resolve()
+    try:
+        fp.relative_to(root)
+    except ValueError:
+        raise HTTPException(404, "文件不存在")
+    if not fp.is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(str(fp))
+
+
 app.mount("/static", StaticFiles(directory=str(ROOT / "web" / "static")), name="static")
 
 # ---------------- 后台任务 ----------------
@@ -164,8 +183,8 @@ def run_job(name: str, fn, *args, **kwargs) -> str:
         try:
             result = fn(*args, **kwargs)
             finish("done", json.loads(json.dumps(result, ensure_ascii=False, default=str)),
-                   _job_brief(result))
-            _notify(f"{name} 完成", _job_brief(result))
+                   _job_brief(result, name))
+            _notify(f"{name} 完成", _job_brief(result, name))
         except (jobctl.JobCancelled, jobctl.ItemSkipped):
             # 终止不是失败: 条目状态原样留队, 只清掉本任务留下的进度登记
             for iid in ctl.items:
@@ -317,10 +336,37 @@ def _jobs_log(name: str, status: str, brief: str, jid: str = "", dur: int | None
         pass
 
 
-def _job_brief(result) -> str:
+def _job_brief(result, name: str = "") -> str:
     if isinstance(result, list):
-        ok = sum(1 for r in result if isinstance(r, dict) and (r.get("ok") or r.get("bvid")))
-        return f"共{len(result)}条, 成功{ok}"
+        def num(v) -> int:
+            try:
+                return int(v or 0)
+            except (TypeError, ValueError):
+                return 0
+        if name == "poll":
+            rows = [r for r in result if isinstance(r, dict)]
+            errs = sum(1 for r in rows if r.get("error"))
+            throttled = sum(1 for r in rows if r.get("note"))
+            bits = [f"{len(rows)}源",
+                    f"发现{sum(num(r.get('found')) for r in rows)}",
+                    f"新入队{sum(num(r.get('new')) for r in rows)}"]
+            if throttled:
+                bits.append(f"休渔{throttled}")
+            if errs:
+                bits.append(f"失败{errs}")
+            return " · ".join(bits)
+        rows = [r for r in result if isinstance(r, dict)]
+        # 批级中止/闸门说明固定写作 id=None。它们不是稿件结果, 不能算进
+        # 「共N条」更不能让摘要变成莫名其妙的「共1条, 成功0」。
+        system = [str(r.get("error") or "")[:120] for r in rows
+                  if "id" in r and r.get("id") is None and r.get("error")]
+        item_rows = [r for r in rows
+                     if not ("id" in r and r.get("id") is None and r.get("error"))]
+        ok = sum(1 for r in item_rows if r.get("ok") or r.get("bvid"))
+        base = f"共{len(item_rows)}条, 成功{ok}"
+        if system:
+            return ((base + " · ") if item_rows else "") + system[-1]
+        return base
     if isinstance(result, dict):
         return " · ".join(f"{k} {v}" for k, v in result.items() if isinstance(v, (int, float, str)))[:80]
     return str(result)[:80]
@@ -374,7 +420,7 @@ def _disk_stats() -> dict:
     if time.time() - _disk_cache["ts"] < 60:
         return _disk_cache
     import shutil
-    dl = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir")))
+    dl = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
     used = 0.0
     try:
         used = sum(f.stat().st_size for f in dl.rglob("*") if f.is_file()) / (1 << 30)
@@ -389,14 +435,23 @@ def _disk_stats() -> dict:
 def stats():
     c = db.counts()
     d = _disk_stats()
+    downloaded = db.downloaded_today()
+    dl_cap = int(C.get_setting(cfg, "daily_download_limit", 5) or 0)
+    ready_state = downloader.ready_limit_state(cfg, db)
     return {"counts": c, "local_counts": {
                 s: db.count_items(status=s, origin="local")
                 for s in ("new", "downloaded", "ready", "published", "failed")},
             "published_today": db.published_today(),
             "disk_free_gb": d["free"], "downloads_gb": d["used"],
             "daily_limit": C.get_setting(cfg, "daily_upload_limit", 3),
-            "downloaded_today": db.downloaded_today(),
-            "daily_download_limit": int(C.get_setting(cfg, "daily_download_limit", 5) or 0),
+            "downloaded_today": downloaded,
+            "daily_download_limit": dl_cap,
+            "download_remaining_today": (max(0, dl_cap - downloaded) if dl_cap else None),
+            "ready_stock": ready_state["count"],
+            "ready_stock_gb": ready_state["gb"],
+            "download_ready_cap": ready_state["cap"],
+            "download_ready_gb_limit": ready_state["gb_limit"],
+            "download_gate": ready_state["detail"],
             "llm_enabled": metagen.llm.is_enabled(cfg),
             "login_ok": _login_ok(),
             "extra_login": {p: multipub.logged_in(cfg, p)
@@ -404,7 +459,7 @@ def stats():
             "next_poll_in": (max(0, int(_sched["next_poll"] - time.time()))
                              if _sched["next_poll"] else None),
             "line_icons": (cfg.get("settings") or {}).get("line_icons") or {},
-            "proxy": C.proxy(cfg) or ""}
+            "proxy": _mask_secret("settings", "proxy", C.proxy(cfg) or "")}
 
 
 @app.get("/api/platforms")
@@ -531,8 +586,8 @@ def _decorate(r: dict) -> dict:
         r["cover_text"] = json.loads(r.get("cover_text") or "{}") or None
     except Exception:
         r["cover_text"] = None
-    # 转可预览 URL: data/ 内走 /media 静态目录; download_dir 指到 data/ 外时
-    # relative_to 失败——回退到条目作用域的文件端点, 任意位置都能预览
+    # 转可预览 URL: 当前 download_dir 内走 /media; 目录外/悬空路径
+    # 回退到条目作用域的文件端点, 任意位置都能预览
     for k, kind in (("file_path", "video"), ("cover_path", "cover"),
                     ("cover_portrait_path", "portrait")):
         p = r.get(k) or ""
@@ -541,7 +596,7 @@ def _decorate(r: dict) -> dict:
         url = ""
         if p:
             try:
-                url = "/media/" + Path(p).relative_to(DL_DIR).as_posix()
+                url = "/media/" + Path(p).relative_to(_download_dir()).as_posix()
             except ValueError:
                 url = f"/api/items/{r['id']}/file?kind={kind}"
             if kind != "video":     # 封面原地改写同名文件, 带版本参数防浏览器缓存旧图
@@ -1119,10 +1174,12 @@ def _poll_and_record() -> list[dict]:
     try:
         health = {r["source"]: {"t": int(time.time()), "found": r["found"],
                                 "new": r["new"], "skipped": r["skipped"],
-                                "error": r.get("error", "")}
+                                "error": r.get("error", ""), "note": r.get("note", "")}
                   for r in res}
-        (DATA_DIR / "source_health.json").write_text(
-            json.dumps(health, ensure_ascii=False), encoding="utf-8")
+        hp = DATA_DIR / "source_health.json"
+        tmp = hp.with_suffix(".tmp")
+        tmp.write_text(json.dumps(health, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(hp)                  # 原子替换: 进程中断不留半截 JSON
     except OSError:
         pass
     return res
@@ -1159,12 +1216,15 @@ def download(limit: int = 0):
 def _auto_download_job() -> list[dict]:
     """一键跑一轮「轮询→下载」: 复刻调度器每轮核心动作。先同步轮询完全部源再启下载,
     否则下载快照拿不到刚入队的条目(同调度器顺序)。手动触发不看闲时窗/工作日——
-    用户点的就是现在; 但仍守 daily_download_limit 每日额度(与总览「今日自动下载」同一口径)。"""
+    用户点的就是现在; 但仍守 daily_download_limit 每日额度(与总览「今日批量下载」同一口径)。"""
     res = _poll_and_record()
     total_new = sum(r.get("new") or 0 for r in res)
     errs = sum(1 for r in res if r.get("error"))
+    throttled = sum(1 for r in res if r.get("note"))
     _job_log("download:auto",
-             f"轮询完成: {len(res)} 源, 新入队 {total_new} 条" + (f", {errs} 源失败" if errs else ""))
+             f"轮询完成: {len(res)} 源, 新入队 {total_new} 条"
+             + (f", {throttled} 源休渔" if throttled else "")
+             + (f", {errs} 源失败" if errs else ""))
     return downloader.process_new_items(
         cfg, db, progress=lambda m: _job_log("download:auto", m))
 
@@ -1367,7 +1427,7 @@ def _series_view(s: dict) -> dict:
     x["poster_url"] = ""
     if p and Path(p).is_file():
         try:
-            x["poster_url"] = "/media/" + Path(p).relative_to(DL_DIR).as_posix() + f"?v={s.get('updated_at') or 0}"
+            x["poster_url"] = "/media/" + Path(p).relative_to(_download_dir()).as_posix() + f"?v={s.get('updated_at') or 0}"
         except ValueError:
             x["poster_url"] = f"/api/series/{s['id']}/poster?v={s.get('updated_at') or 0}"
     return x
@@ -1535,7 +1595,7 @@ def fs_browse(path: str = ""):
     except OSError as e:
         raise HTTPException(400, f"打不开目录: {e}")
     marks = [{"name": n, "path": str(d)} for n, d in (("主目录", home), ("下载", home / "Downloads"),
-             ("影片", home / "Movies"), ("桌面", home / "Desktop"), ("下载目录(本项目)", DL_DIR)) if d.is_dir()]
+             ("影片", home / "Movies"), ("桌面", home / "Desktop"), ("下载目录(本项目)", _download_dir())) if d.is_dir()]
     return {"path": str(p), "parent": str(p.parent) if p.parent != p else "",
             "dirs": dirs[:500], "files": files[:500], "shortcuts": marks}
 
@@ -2325,12 +2385,21 @@ def sources():
         health = json.loads((DATA_DIR / "source_health.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         health = {}
+
+    def _health(name: str):
+        h = health.get(name)
+        if isinstance(h, dict) and not h.get("note") and "休渔" in str(h.get("error") or ""):
+            # 老版本把调度休渔误写进 error。兼容已有健康档案: 展示/统计都按休渔, 不当源故障。
+            h = dict(h)
+            h["note"] = h.pop("error")
+        return h
+
     return {"sources": [
         {**{k: s.get(k) for k in ("name", "line", "kind", "url", "tid",
                                   "category", "limit", "subtitle",
                                   "language_cost", "min_height", "max_height")},
          "enabled": s.get("enabled", True),
-         "health": health.get(s["name"])}
+         "health": _health(s["name"])}
         for s in cfg.get("sources", [])]}
 
 
@@ -2402,28 +2471,33 @@ def add_source(s: dict = Body(...)):
                     src[k] = max(0, int(s[k]))
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{k} 须为整数秒")
-    cfg.setdefault("sources", []).append(src)
-    _persist_sources()
+    with CFG_LOCK:
+        if C.get_source(cfg, name):     # 并发添加必须在同一临界区复查
+            raise HTTPException(400, f"源 {name} 已存在")
+        cfg.setdefault("sources", []).append(src)
+        _persist_sources()
     return {"ok": True}
 
 
 @app.post("/api/sources/{name}/toggle")
 def toggle_source(name: str, enabled: bool = True):
-    src = C.get_source(cfg, name)
-    if not src:
-        raise HTTPException(404)
-    src["enabled"] = bool(enabled)
-    _persist_sources()
-    return {"ok": True, "enabled": src["enabled"]}
+    with CFG_LOCK:
+        src = C.get_source(cfg, name)
+        if not src:
+            raise HTTPException(404)
+        src["enabled"] = bool(enabled)
+        _persist_sources()
+        return {"ok": True, "enabled": src["enabled"]}
 
 
 @app.delete("/api/sources/{name}")
 def delete_source(name: str):
-    before = len(cfg.get("sources", []))
-    cfg["sources"] = [s for s in cfg.get("sources", []) if s.get("name") != name]
-    if len(cfg["sources"]) == before:
-        raise HTTPException(404)
-    _persist_sources()
+    with CFG_LOCK:
+        before = len(cfg.get("sources", []))
+        cfg["sources"] = [s for s in cfg.get("sources", []) if s.get("name") != name]
+        if len(cfg["sources"]) == before:
+            raise HTTPException(404)
+        _persist_sources()
     return {"ok": True}
 
 
@@ -2616,6 +2690,10 @@ def _mask_secret(sec: str, k: str, v):
     return v
 
 
+def _is_masked_value(v) -> bool:
+    return isinstance(v, str) and ("***@" in v or v == _MASK)
+
+
 def _merge_keyed(cur: dict, new: dict):
     """两层字典(名字→字段)的合并: 回显的掩码值不写回; 条目传 null = 删除。"""
     for name, fields in new.items():
@@ -2623,7 +2701,43 @@ def _merge_keyed(cur: dict, new: dict):
             cur.pop(name, None)
         elif isinstance(fields, dict):
             cur.setdefault(name, {}).update(
-                {k: v for k, v in fields.items() if v != _MASK})
+                {k: v for k, v in fields.items() if not _is_masked_value(v)})
+
+
+_PATCH_UNCHANGED = object()
+
+
+def _sparse_diff(old, new):
+    """两个字典有效配置的稀疏差异: 删除写 null, 未变字段省略。
+    用「实际生效的归一化结果」而不是原始输入生成 overrides 补丁,
+    避免非法/被过滤字段绕过运行期校验落盘。"""
+    if old == new:
+        return _PATCH_UNCHANGED
+    if not (isinstance(old, dict) and isinstance(new, dict)):
+        return copy.deepcopy(new)
+    out = {}
+    for k in old:
+        if k not in new:
+            out[k] = None
+    for k, nv in new.items():
+        if k not in old:
+            out[k] = copy.deepcopy(nv)
+            continue
+        d = _sparse_diff(old[k], nv)
+        if d is not _PATCH_UNCHANGED:
+            out[k] = d
+    return out
+
+
+def _drop_masked(obj):
+    """递归移除回显掩码, 供稀疏补丁落盘。运行配置合并在 _merge_keyed 已跳过掩码;
+    若把 "***" 原样写进 overrides, 重启后掩码会变成真实密钥值。"""
+    if isinstance(obj, dict):
+        return {k: _drop_masked(v) for k, v in obj.items()
+                if not _is_masked_value(v)}
+    if isinstance(obj, list):
+        return [_drop_masked(v) for v in obj]
+    return obj
 
 
 @app.get("/api/settings")
@@ -2640,10 +2754,18 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(body: dict = Body(...)):
+    # 两个并发 PUT 若各自基于旧快照深拷贝, 后提交者会把先提交者的内存改动覆盖掉
+    # (overrides 磁盘合并却仍含两者, 造成重启前后不一致)。整批校验+落盘+换引用串行化。
+    with CFG_LOCK:
+        return _put_settings_impl(body)
+
+
+def _put_settings_impl(body: dict = Body(...)):
     global cfg
     # cookies_browser 先整体预检: 批量 PUT 中它非法时不能已把前面键热应用进内存。
     for sec, fields in (body or {}).items():
-        if sec == "settings" and isinstance(fields, dict) and fields.get("cookies_browser"):
+        if (sec == "settings" and isinstance(fields, dict)
+                and fields.get("cookies_browser") not in (None, "", _MASK)):
             try:
                 downloader._cookies_browser_spec(str(fields["cookies_browser"]))
             except ValueError as e:
@@ -2651,12 +2773,17 @@ def put_settings(body: dict = Body(...)):
     work_cfg = copy.deepcopy(cfg)       # 先验完一整批再热提交: 非法批不能半落内存半不落盘
     pending = {}
     applied = {}
+    reset_keys = []                     # null = 删除该项 override, 回退 yaml/程序默认
+    base_cfg = None
     for sec, fields in (body or {}).items():
         schema = SETTINGS_SCHEMA.get(sec)
         if not schema or not isinstance(fields, dict):
             continue
+        if not isinstance(work_cfg.get(sec), dict):
+            work_cfg[sec] = {}          # 手写 yaml 把段落写成标量时, 设置页保存不能 500
         for k, v in fields.items():
             typ = schema.get(k, schema.get("*"))   # "*" 通配: 任意键按该类型收
+            patch = None                           # dict 键持久化用稀疏补丁(含 null 删除符), 不快照整表
             if typ is None:
                 continue
             if sec == "extra_platforms":
@@ -2665,6 +2792,23 @@ def put_settings(body: dict = Body(...)):
                     raise HTTPException(400, err)
             if isinstance(v, str) and ("***@" in v or v == _MASK):
                 continue            # 回显的掩码值不写回
+            if v is None:
+                # null 是「恢复默认/删除覆盖」: overrides 只能覆盖不能表达删除,
+                # 所以这里显式删掉覆盖键; 若 yaml 基础层本来写了值, 回退到 yaml 值而不是程序缺省。
+                # dict 型键同样适用: 整个 map 传 null = 删除该 map 的 override(extra_platforms 可借此删自定义平台)。
+                if base_cfg is None:
+                    base_cfg = C.load_base_config()
+                target = work_cfg.setdefault(sec, {})
+                if not isinstance(target, dict):
+                    target = work_cfg[sec] = {}
+                base_sec = base_cfg.get(sec) if isinstance(base_cfg.get(sec), dict) else {}
+                if k in base_sec:
+                    target[k] = copy.deepcopy(base_sec[k])
+                else:
+                    target.pop(k, None)
+                reset_keys.append((sec, k))
+                applied[f"{sec}.{k}"] = None
+                continue
             try:
                 if typ is bool:
                     if isinstance(v, str):          # "false"→True 陷阱
@@ -2707,6 +2851,7 @@ def put_settings(body: dict = Body(...)):
                     cur = work_cfg.setdefault(sec, {}).setdefault(k, {})
                     if not isinstance(cur, dict):
                         cur = work_cfg[sec][k] = {}
+                    before = copy.deepcopy(cur)
                     if sec == "extra_platforms":
                         # v 是该平台的字段字典 {enabled?, account?, cover?,
                         # offset_min?, headed?, declaration?};
@@ -2735,6 +2880,9 @@ def put_settings(body: dict = Body(...)):
                             "headed", "declaration", "declare_original") if kk in v})
                     elif k == "cover_line_policy":
                         for pk, pv in v.items():
+                            if pv is None:                 # 设置页删行 → 显式 null 删除
+                                cur.pop(str(pk), None)
+                                continue
                             if pv not in downloader.COVER_POLICIES:
                                 raise HTTPException(
                                     400, f"cover_line_policy.{pk} 非法: {pv!r}"
@@ -2742,12 +2890,17 @@ def put_settings(body: dict = Body(...)):
                             cur[str(pk)] = pv
                     elif sec == "subtitles" and k == "policy":
                         for pk, pv in v.items():
-                            if pv in ("always", "auto", "subs_only", "never"):
+                            if pv is None:
+                                cur.pop(pk, None)
+                            elif pv in ("always", "auto", "subs_only", "never"):
                                 cur[pk] = pv
                     elif sec == "missions" and k == "match":
                         # 活动词表必须保持 线slug→关键词数组; 字符串会被 Python 按字符遍历,
                         # 一个字符的"关键词"会把活动匹配污染成全命中。
                         for ln, kws in v.items():
+                            if kws is None:
+                                cur.pop(str(ln), None)
+                                continue
                             if not re.fullmatch(r"[a-z][a-z0-9_-]{0,29}", str(ln)):
                                 raise HTTPException(400, f"missions.match 线名非法: {ln!r}")
                             if not isinstance(kws, list):
@@ -2777,7 +2930,15 @@ def put_settings(body: dict = Body(...)):
                                 raise HTTPException(400, f"finder.providers.{pn}.url 须为 http(s) 地址")
                         _merge_keyed(cur, v)
                     else:
-                        cur.update(v)
+                        # map 型配置仍是合并语义(兼容 API 局部更新), 但 null 是显式删除;
+                        # 前端编辑整表时会对被移除的旧键补 null, 否则删掉的内容永远复活。
+                        for dk, dv in v.items():
+                            if dv is None:
+                                cur.pop(dk, None)
+                            elif not _is_masked_value(dv):       # 回显掩码保留现值, 不写坏运行配置
+                                cur[dk] = dv
+                    diff = _sparse_diff(before, cur)
+                    patch = _drop_masked(diff if diff is not _PATCH_UNCHANGED else {})
                     v = cur
                 if sec == "settings" and k == "cookies_browser" and v:
                     downloader._cookies_browser_spec(str(v))
@@ -2785,8 +2946,11 @@ def put_settings(body: dict = Body(...)):
             except (TypeError, ValueError) as exc:
                 raise HTTPException(400, f"{sec}.{k} 取值非法: {exc}") from exc
             work_cfg.setdefault(sec, {})[k] = v   # 先写工作副本, 全批验完再一次热提交
-            pending.setdefault(sec, {})[k] = v
-            applied[f"{sec}.{k}"] = v
+            if patch:                   # 空 diff(比如重复保存)不必在 overrides 留空壳
+                pending.setdefault(sec, {})[k] = patch
+            elif patch is None:
+                pending.setdefault(sec, {})[k] = v
+            applied[f"{sec}.{k}"] = _mask_secret(sec, k, v)
 
     # 跨字段逻辑约束: 单键合法不代表组合有意义。
     st = work_cfg.get("settings") or {}
@@ -2803,12 +2967,21 @@ def put_settings(body: dict = Body(...)):
         raise HTTPException(400, "settings 数值配置类型非法")
 
     def _persist(o):
+        for sec, key in reset_keys:
+            if isinstance(o.get(sec), dict):
+                o[sec].pop(key, None)
         for sec, fields in pending.items():
-            # dict 型键在上面的合并分支里已被替换成完整的 cur, 必须整体覆盖写回——
-            # 深合并没有删除语义, 删掉搜索源/模型接入重启后会复活
-            o.setdefault(sec, {}).update(fields)
+            # dict 键也是稀疏补丁: null 删除符先保留在补丁存储里, 重载时由
+            # config._deep_merge 展开; 避免把当时整份合并结果快照进 overrides
+            if not isinstance(o.get(sec), dict):
+                o[sec] = {}             # 手改坏的 overrides 也不能让设置保存 500
+            C.merge_patch(o[sec], fields)
     C.update_overrides(_persist)          # 先落盘成功再热提交; 任一步失败都不留半截内存配置
-    cfg = work_cfg                        # 原子换引用: 运行中任务继续用旧快照, 新任务用新配置
+    with CFG_LOCK:
+        # settings 走原子换引用, 源列表则由源端点原地增删。快照期间发生的源变更
+        # 必须在换引用前重新并进来, 否则已写进 sources.yaml 的源会从内存里消失到重启。
+        work_cfg["sources"] = copy.deepcopy(cfg.get("sources", []))
+        cfg = work_cfg                    # 运行中任务继续用旧快照, 新任务用新配置
     return {"ok": True, "applied": applied}
 
 
@@ -2856,53 +3029,84 @@ def _metrics_scheduler():
         time.sleep(2 * 3600)
 
 
+def _follow_interval_hours(cfg: dict) -> int:
+    try:
+        hours = (cfg.get("finder") or {}).get("follow_interval_h")
+        return 6 if hours is None else int(hours)
+    except (TypeError, ValueError):
+        return 6
+
+
 def _follow_scheduler():
     """追更调度: 每 follow_interval_h(默认 6, 0=关)小时把开了追更的剧检查一遍。
-    属于自动下载——只在闲时窗内跑; 有别的下载在跑就让这一轮, 下轮再来。"""
+    属于自动下载——只在闲时窗内跑; 有别的下载在跑就让这一轮, 下轮再来。
+    睡眠中也按当前配置重算到期点, 改间隔不用等上一个长间隔睡完。"""
     time.sleep(240)
+    first = True
+    cycle_start = time.time()
     while True:
-        try:
-            hours = (cfg.get("finder") or {}).get("follow_interval_h")
-            hours = 6 if hours is None else int(hours)
-        except (TypeError, ValueError):
-            hours = 6
+        now = time.time()
+        hours = _follow_interval_hours(cfg)
         if hours <= 0:
-            time.sleep(600)
+            cycle_start = now
+            first = True                     # 重新开启时下一轮立即补跑(沿用旧调度语义)
+            time.sleep(10)
+            continue
+        deadline = now if first else cycle_start + hours * 3600
+        if now < deadline:
+            time.sleep(min(10, max(1, deadline - now)))   # 墙钟到点制, 系统睡眠唤醒后不整轮推迟
             continue
         try:
             from pipeline import finder
             sids = [s["id"] for s in db.list_series() if s.get("follow")]
             if sids and finder.providers(cfg) and downloader.idle_window_open(cfg):
-                try:
-                    run_job("fetch:follow", lambda: _follow_job(sids, "fetch:follow"))
-                except JobBusy:
+                if _running_job("download"):
                     log.info("follow: 有下载任务在跑, 本轮跳过")
+                else:
+                    try:
+                        run_job("fetch:follow", lambda: _follow_job(sids, "fetch:follow"))
+                    except JobBusy:
+                        log.info("follow: 有追更/片库下载任务在跑, 本轮跳过")
         except Exception:
             log.exception("follow scheduler failed")
-        deadline = time.time() + hours * 3600
-        while time.time() < deadline:           # 墙钟到点制, 系统睡眠唤醒后不整轮推迟
-            time.sleep(min(300, max(1, deadline - time.time())))
+        finally:
+            cycle_start = time.time()
+            first = False
+
+
+def _poll_cycle_due(cfg: dict, cycle_start: float, first: bool) -> float:
+    """本轮 poll 到期时刻( epoch 秒 ); 0=自动轮询关闭。
+    first 沿用启动补跑语义(2分钟); 之后按当前 auto_poll_interval_min。"""
+    try:
+        interval = int(C.get_setting(cfg, "auto_poll_interval_min", 0) or 0)
+    except (TypeError, ValueError):
+        interval = 0
+    if interval <= 0:
+        return 0
+    return cycle_start + (120 if first else interval * 60)
 
 
 def _scheduler():
     """常驻调度器：按配置间隔自动轮询(可选连带下载)，实现无人值守。
-    每 tick 重读配置, 设置面板改动即时生效免重启。
+    睡眠中每 <=5 秒重读内存配置并重算到期点: 改轮询间隔不用等上一个长间隔睡完。
     启动后 2 分钟先补一轮(否则重启把首轮推迟一整个间隔)。"""
     first = True
+    cycle_start = time.time()
     while True:
-        interval = int(C.get_setting(cfg, "auto_poll_interval_min", 0) or 0)
-        if interval <= 0:
+        now = time.time()
+        deadline = _poll_cycle_due(cfg, cycle_start, first)
+        if not deadline:
             _sched["next_poll"] = 0
-            time.sleep(60)
+            cycle_start = now             # 重新开启时按一次新的启动补跑处理, 不立即补打一大轮
+            first = True
+            time.sleep(5)
             continue
-        wait = 120 if first else interval * 60
-        deadline = time.time() + wait
         _sched["next_poll"] = deadline
-        first = False
-        # 墙钟到点制: 分小段睡并比对时间。系统睡眠会冻结 monotonic sleep,
-        # 唤醒后 deadline 已过 → 立即补 tick, 不再把当轮推迟整个间隔
-        while time.time() < deadline:
-            time.sleep(min(60, max(1, deadline - time.time())))
+        if now < deadline:
+            # 墙钟到点制: 分小段睡并比对时间。系统睡眠会冻结 monotonic sleep,
+            # 唤醒后 deadline 已过 → 立即补 tick; 小段睡眠也让设置改动及时反映到 deadline
+            time.sleep(min(5, max(1, deadline - now)))
+            continue
         try:
             # 工作日限制: 周六日(5,6)整 tick 跳过,手动操作不受影响
             if (C.get_setting(cfg, "auto_workdays_only", True)
@@ -2932,6 +3136,9 @@ def _scheduler():
                         pass            # 已有下载类任务在跑, 本轮跳过
         except Exception:
             log.exception("scheduler tick failed")
+        finally:
+            cycle_start = time.time()
+            first = False
 
 
 def _cleanup_stale_files():
@@ -3027,27 +3234,9 @@ def _backup_db():
 
 
 def _reconcile():
-    """启动调和: 上次进程死在任务中途的残留。
-    published 且全平台已投完但文件还在 = 死在删文件前 → 补删;
-    部分成功的稿件文件是补投材料, 必须保留。"""
-    orphans, pending = [], []
-    auto_del = C.get_setting(cfg, "delete_after_publish", True)
-    for it in db.list_items(status="published", limit=10 ** 6):
-        fp = it.get("file_path") or ""
-        if not (fp and Path(fp).exists()):
-            continue
-        if uploader.all_selected_done(it, cfg):
-            orphans.append(it["id"])
-            if auto_del:
-                uploader._delete_files(it, db)
-        else:
-            pending.append(it["id"])
-    if orphans:
-        log.warning("reconcile: 已发布残留文件%s: %s",
-                    "已清理" if auto_del else "待清理(开启 delete_after_publish 自动清)", orphans)
-    if pending:
-        log.info("reconcile: 部分平台未投完, 文件保留待补投: %s", pending)
-    # 进程崩溃残留的 progress 登记 → 清掉, 否则这些条目永远 _item_busy 无法操作
+    """启动调和: 稿件文件残留走 pipeline 层同一实现(CLI 复用),
+    这里额外清理本进程任务进度登记——否则崩溃残留会让条目永远显示 busy。"""
+    out = uploader.reconcile_pipeline(cfg, db)
     with JOBS_LOCK:
         running_ids = {int(j["name"].rsplit(":", 1)[1]) for j in JOBS.values()
                        if j["status"] == "running" and ":" in j["name"]
@@ -3055,12 +3244,7 @@ def _reconcile():
     for iid in list(progress.snapshot()):
         if iid not in running_ids:
             progress.clear(iid)
-    # 卡在 downloaded/new 但有完整文件的 = 死在加工中途, 下次下载任务会断点续跑, 仅提示
-    stuck = [it["id"] for it in db.list_items(status="downloaded", limit=10 ** 6)]
-    if stuck:
-        log.info("reconcile: downloaded 中途态条目待续跑: %s", stuck)
-    return {"orphans": orphans, "pending_retry": pending,
-            "stuck_downloaded": stuck}
+    return out
 
 
 def _bootstrap_assets():

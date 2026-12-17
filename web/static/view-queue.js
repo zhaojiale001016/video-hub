@@ -197,7 +197,7 @@ async function bulkRun(action, label) {
   const ids = [...qSel];
   if (!ids.length) return;
   if (!await ask({title: `${label}已勾选的 ${ids.length} 条？`, ok: label,
-    body: action === "publish" ? "逐条按各自勾选的平台投递（受每日投稿限额约束）。可在任务中心随时终止或跳过某一条。" : "只处理这几条，不占每日自动下载额度。可在任务中心随时终止或跳过某一条。"})) return;
+    body: action === "publish" ? "逐条按各自勾选的平台投递（受每日投稿限额约束）。可在任务中心随时终止或跳过某一条。" : "只处理这几条，不占每日批量下载额度。可在任务中心随时终止或跳过某一条。"})) return;
   await act(null, async () => {
     const r = await api("/api/items/run", "POST", {action, ids});
     toast(`已开始${label} ${r.count} 条${r.skipped ? `，${r.skipped} 条状态不符已略过` : ""}`, "ok");

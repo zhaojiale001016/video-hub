@@ -18,8 +18,12 @@ const RESP = {
   "/api/platforms": {bilibili: {name: "B站", enabled: true, logged_in: true, private: true}, douyin: {name: "抖音", enabled: true, logged_in: false, private: false}},
   "/api/tids": {"21": "生活-日常"},
   "/api/stats": {counts: {failed: 391, ready: 2, new: 5, downloaded: 1}, login_ok: true, extra_login: {douyin: false},
-                 line_icons: {relax: ["🧼", "解压"]}, disk_free_gb: 80, published_today: 1, daily_limit: 3, llm_enabled: true},
-  "/api/settings": {settings: {idle_window: ""}, subtitles: {enabled: true, policy: {relax: "never"}},
+                 line_icons: {relax: ["🧼", "解压"]}, disk_free_gb: 80, published_today: 1, daily_limit: 3, llm_enabled: true,
+                 downloaded_today: 6, daily_download_limit: 20, ready_stock: 10, download_ready_cap: 10,
+                 ready_stock_gb: 7.5, download_ready_gb_limit: 8, download_gate: "10/10条"},
+  "/api/sources": {sources: [{name: "nba", line: "basketball", kind: "channel", url: "https://x", enabled: true,
+                              health: {t: 1, found: 0, new: 0, skipped: 0, error: "", note: "线水位满(4/4), 本轮休渔"}}]},
+  "/api/settings": {settings: {idle_window: "", line_icons: {sports: ["⚽", "体育"]}}, subtitles: {enabled: true, policy: {relax: "never"}},
                     dub: {enabled: true, mode: "commentary", backend: "edge", lines: {music: false, asmr: false}}},
   "/api/missions/opportunities": {enabled: true, fetched: 2, activities: [
     {mission_id: 4073093, name: "PGL新加坡Major<x>", desc: "10万奖金开启CS赛事狂欢", rewarded: true, lines: ["cs2"],
@@ -83,11 +87,22 @@ const fn = els.dashFunnel.innerHTML;
 assert.ok(fn.includes("go('queue','failed')") && fn.includes(">391<") && fn.includes(">5<") && fn.includes("今日 1 条"), fn);
 const todo = els.dashTodo.innerHTML;
 assert.ok(todo.includes("抖音 登录失效") && todo.includes("391 条稿件失败") && todo.includes("2 条待发布") && !todo.includes("LLM 未启用"), todo);
+assert.ok(todo.includes("ready库存满(10/10条)"), "ready 库存闸门必须进待办, 否则用户会误判每日下载额度没生效");
+assert.ok(els.dashQuota.innerHTML.includes("ready库存(条)") && els.dashQuota.innerHTML.includes("ready容量(GB)") && els.dashQuota.innerHTML.includes("批量下载暂停"), els.dashQuota.innerHTML);
 assert.ok(els.dashLogin.innerHTML.includes("抖音") && els.dashLogin.innerHTML.includes("tag err"));
 const da = els.dashAuto.innerHTML;
 assert.ok(da.includes("全天") && da.includes("commentary · edge") && da.includes("2 线关") && da.includes("自动适配") && da.includes("1 线定制"), da);
 assert.ok(els.dashMissions.innerHTML.includes("PGL新加坡Major&lt;x&gt;") && els.dashMissions.innerHTML.includes("1 条库存候选") && els.dashMissions.innerHTML.includes("openItem(8226)"), els.dashMissions.innerHTML);
 assert.ok(els.view.innerHTML.includes("doAutoDownload(this)") && els.view.innerHTML.includes("今日自动下载"), "总览快捷操作缺今日自动下载按钮");
+// 库存满时仍可确认续跑半成品; 但已有下载族任务时重复点击不再打出一个笼统 409
+calls.length = 0;
+await run(`doAutoDownload()`);
+assert.ok(calls.some(c => c[0] === "/api/auto-download" && c[1].method === "POST"), "确认库存闸门后应能启动今日自动下载");
+run(`J.jobs = [{id: "jrun", name: "download:auto", status: "running"}]`);
+calls.length = 0;
+await run(`doDownloadAll()`);
+assert.ok(!calls.some(c => c[0] === "/api/download" && c[1].method === "POST"), "下载族任务在跑时不应重复发批量下载");
+run(`J.jobs = []`); run(`go("dashboard")`); await tick();
 assert.ok(fs.readFileSync("web/static/view-queue.js", "utf8").includes("dwPmeta = m.platform_meta"), "重生成后必须同步 dwPmeta, 否则保存会覆盖分平台文案");
 assert.ok(fs.readFileSync("web/static/view-config.js", "utf8").includes('"missions.llm": true'), "missions.llm 前端缺省必须为 true, 否则保存无关设置会静默关闭语义复核");
 
@@ -587,6 +602,7 @@ assert.equal(calls[0][0], "/api/series/3/episodes/52"); assert.deepEqual(bodyOf(
 run(`go("sources")`);
 await tick();
 assert.ok(els.view.innerHTML.includes('value="rss"') && els.view.innerHTML.includes("包含关键词") && els.view.innerHTML.includes("srcToggleForm()"), "订阅源表单缺失");
+assert.ok(els.srcBody.innerHTML.includes("休渔") && els.srcBody.innerHTML.includes("线水位满(4/4)"), "调度休渔必须显示为休渔, 不能混同源故障");
 run(`for (const id of ["newsrc-name","newsrc-url","newsrc-kind","newsrc-line","newsrc-limit","newsrc-tid","newsrc-sub","newsrc-langcost","newsrc-minh","newsrc-inc","newsrc-exc","newsrc-mind","newsrc-maxd"]) $(id)`);
 els["newsrc-name"].value = "rsstest"; els["newsrc-url"].value = "https://rsshub.test/feed"; els["newsrc-kind"].value = "rss";
 els["newsrc-line"].value = "vlog"; els["newsrc-inc"].value = "美食,旅行"; els["newsrc-mind"].value = "60";
@@ -641,6 +657,16 @@ for (const k of keys) { const e = els["cfg-" + k]; e.value = ""; }
 for (const k of ["settings.line_icons", "settings.ready_stale_by_line", "missions.match", "settings.cover_line_policy", "dub.lines", "llm.line_styles"]) els["cfg-" + k].value = "{}";
 els["cfg-settings.max_height"].value = "720"; els["cfg-settings.publish_slots"].value = "12:00, 18:00"; els["cfg-dub.enabled"].checked = true;
 els["cfg-settings.idle_window"].value = "02:00-07:00"; els["cfg-settings.default_copyright"].value = "2";
+// 脏键追踪: 普通 cfg 输入、通知表单、按任务模型表单都必须能定位到自己所属的设置键
+run(`dirtyKeys.clear();
+     setMarkDirty({target: {id: "cfg-settings.max_height"}});
+     setMarkDirty({target: {id: "ntf-bark"}});
+     setMarkDirty({target: {id: "prof-translate-model"}})`);
+assert.ok(run(`dirtyKeys.has("settings.max_height") && dirtyKeys.has("settings.notify") && dirtyKeys.has("llm.profiles")`), "输入事件没有登记正确脏键");
+run(`dirtyKeys.clear()`);
+// 假 DOM 直接改 value 不触发 input/change; 显式登记脏键, 同时覆盖「留空数值恢复默认」
+run(`for (const k of ["settings.max_height", "settings.publish_slots", "dub.enabled", "settings.idle_window", "settings.default_copyright",
+     "settings.line_icons", "subtitles.policy", "settings.poll_limit"]) dirtyKeys.add(k)`);
 calls.length = 0;
 await run(`saveSettings()`);
 const put = calls.find(c => c[0] === "/api/settings" && c[1].method === "PUT");
@@ -648,8 +674,21 @@ assert.ok(put, "保存设置没有发 PUT");
 const sb = bodyOf(put);
 assert.equal(sb.settings.max_height, 720); assert.deepEqual(sb.settings.publish_slots, ["12:00", "18:00"]);
 assert.equal(sb.dub.enabled, true); assert.equal(sb.settings.default_copyright, 2);
-assert.ok(!("poll_limit" in sb.settings), "留空的数值项不应写入");
+assert.equal(sb.settings.line_icons.sports, null, "整表编辑删掉的 map 键必须提交 null 删除");
+assert.equal(sb.subtitles.policy.relax, null, "策略表里删掉的线必须提交 null 删除");
+assert.equal(sb.settings.poll_limit, null, "数值项留空必须提交 null, 让后端删除 override 恢复 yaml/默认");
+assert.ok(!("auto_workdays_only" in sb.settings), "未触碰的设置不得被快照写进 overrides");
+// 保存成功后脏集合清空: 再点保存不应发空 PUT/重新快照
+calls.length = 0;
+await run(`saveSettings()`);
+assert.ok(!calls.some(c => c[1]?.method === "PUT"), "没有修改时不应发 PUT");
+els["cfg-settings.max_height"].value = "abc";
+run(`dirtyKeys.add("settings.max_height")`);
+calls.length = 0;
+await run(`saveSettings()`);
+assert.ok(!calls.some(c => c[1]?.method === "PUT"), "数字项非法时不应保存(更不能被 JSON null 误当成恢复默认)");
 els["cfg-settings.idle_window"].value = "凌晨两点";
+run(`dirtyKeys.add("settings.idle_window")`);
 calls.length = 0;
 await run(`saveSettings()`);
 assert.ok(!calls.some(c => c[1]?.method === "PUT"), "闲时窗格式非法时不应保存");

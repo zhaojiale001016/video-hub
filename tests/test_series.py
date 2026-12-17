@@ -865,7 +865,7 @@ def test_series_delete_removes_poster(app_client, tmp_path):
 
 
 def test_settings_provider_delete_persists(app_client, monkeypatch, tmp_path):
-    """搜索源/模型接入传 null 删除后, overrides.json 里也要真删——深合并写回会让删除在重启后复活。"""
+    """搜索源/模型接入传 null 删除后, overrides 用 null 删除符持久化——重启展开后条目必须消失。"""
     import pipeline.config as C
     client, db, webapp = app_client
 
@@ -876,13 +876,26 @@ def test_settings_provider_delete_persists(app_client, monkeypatch, tmp_path):
             C.save_overrides(over)
             return over
     monkeypatch.setattr(webapp.C, "update_overrides", real_update)
-    src = {"kind": "torznab", "url": "http://127.0.0.1:9696/api", "api_key": "k"}
-    assert client.put("/api/settings", json={"finder": {"providers": {"t1": src}}}).status_code == 200
+    src = {"kind": "torznab", "url": "http://user:pass@127.0.0.1:9696/api", "api_key": "k"}
+    r0 = client.put("/api/settings", json={"finder": {"providers": {"t1": src}}})
+    assert r0.status_code == 200
+    assert r0.json()["applied"]["finder.providers"]["t1"]["api_key"] == "***"   # PUT 回包也不泄旧密钥
     over = json.loads((tmp_path / "ov.json").read_text())
     assert over["finder"]["providers"]["t1"]["kind"] == "torznab"
+    # 稀疏补丁不能把前端回显掩码落成真实配置: 掩码字段不落盘, 重启后仍保留原 key
+    assert client.put("/api/settings", json={"finder": {"providers": {"t1": {"api_key": "***", "url": "http://***@127.0.0.1:9696/api", "enabled": False}}}}).status_code == 200
+    assert webapp.cfg["finder"]["providers"]["t1"]["url"] == src["url"]       # 掩码不得写坏运行配置
+    over = json.loads((tmp_path / "ov.json").read_text())
+    assert "***" not in json.dumps(over, ensure_ascii=False)
+    reloaded = C.load_config()
+    assert reloaded["finder"]["providers"]["t1"]["api_key"] == "k"
+    assert reloaded["finder"]["providers"]["t1"]["url"] == src["url"]
+    assert reloaded["finder"]["providers"]["t1"]["enabled"] is False
     assert client.put("/api/settings", json={"finder": {"providers": {"t1": None}}}).status_code == 200
     over = json.loads((tmp_path / "ov.json").read_text())
-    assert "t1" not in over["finder"]["providers"], "删除必须持久化到 overrides"
+    assert over["finder"]["providers"]["t1"] is None, "删除必须以 null 删除符持久化(否则 yaml/旧覆盖里的条目会复活)"
+    reloaded = C.load_config()
+    assert "t1" not in ((reloaded.get("finder") or {}).get("providers") or {})
 
 
 # ---------- 片库易用性: 猜片名 / 从文件夹直接建 / 目录浏览 / 带资料新建 ----------

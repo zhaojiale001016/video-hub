@@ -21,8 +21,8 @@ settings:
   poll_limit: 15                 # 每源每轮最多发现的新视频数
   daily_upload_limit: 3          # 每日投稿上限: 条目级全局+每平台限额同值; 养号期 2-3, 成熟后可至 5
   default_copyright: 1           # 1=自制(可参加活动) 2=转载(需source,禁活动)
-  daily_download_limit: 5         # 每日自动下载+生成上限；建议≈每日投稿上限×1.5, 手动单条下载不受限
-  download_ready_cap: 0           # ready库存条数达上限后暂停自动下载新稿(0=关); 体育/电竞建议≈2天投稿量, 手动点名不受限
+  daily_download_limit: 5         # 每日自动/批量下载+生成上限；建议≈每日投稿上限×1.5, 手动点名下载不受限也不占额度
+  download_ready_cap: 0           # ready库存条数达上限后暂停自动/批量下载新稿(0=关); 体育/电竞建议≈2天投稿量, 手动点名不受限
   download_ready_gb: 0            # ready库存主文件容量上限GB(0=关); 控制磁盘占用, 建议 6-10
   download_mix_lines: true       # 按内容线轮转下载: 每日额度跨线均摊, 不被单一线吃满
   focus_lines: []                # 经营聚焦线(如 ["sports","esports"]): 轮询/下载/发布优先吃水位与额度; 空=关闭

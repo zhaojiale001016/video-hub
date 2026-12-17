@@ -1,9 +1,33 @@
 /* 总览 + 数据运营 + 全局动作(轮询/批量下载/批量发布/巡检/调和/清理/验证码)。 */
 
 /* ═══ 全局动作 ═══ */
-async function doAutoDownload(btn) { await act(btn, async () => { await api("/api/auto-download", "POST"); toast("今日自动下载已启动: 先轮询再下载加工", "ok"); await pollJobs(); }); }
+function downloadJobRunning() {
+  return J.jobs.find(j => j.status === "running" && String(j.name || "").split(":")[0].split("-")[0] === "download");
+}
+function noteDownloadJobRunning() {
+  const j = downloadJobRunning();
+  if (!j) return false;
+  toast(`${jobTitle(j.name)}正在跑，重复点击不会套用新设置；等本轮结束后再启动`);
+  go("jobs", j.id);
+  return true;
+}
+async function confirmDownloadGate() {
+  if (!S.download_gate) return true;
+  return await ask({
+    title: "ready库存已满",
+    body: `当前库存 ${S.download_gate}。批量/自动下载只会续跑已下载半成品，不会继续进新稿；可先发布/清理库存，或调高 ready 库存上限。仍要启动吗？`,
+    ok: "仍启动", cancel: "取消",
+  });
+}
+async function doAutoDownload(btn) {
+  if (noteDownloadJobRunning() || !await confirmDownloadGate()) return;
+  await act(btn, async () => { await api("/api/auto-download", "POST"); toast("今日自动下载已启动: 先轮询再下载加工", "ok"); await pollJobs(); });
+}
 async function doPoll(btn) { await act(btn, async () => { await api("/api/poll", "POST"); toast("轮询已启动", "ok"); await pollJobs(); }); }
-async function doDownloadAll(btn) { await act(btn, async () => { await api("/api/download", "POST"); toast("批量下载加工已启动", "ok"); await pollJobs(); }); }
+async function doDownloadAll(btn) {
+  if (noteDownloadJobRunning() || !await confirmDownloadGate()) return;
+  await act(btn, async () => { await api("/api/download", "POST"); toast("批量下载加工已启动", "ok"); await pollJobs(); });
+}
 async function doPlatformMetaBackfill(btn) {
   if (!await ask({title: "补齐待发布库存的分平台文案？", body: "会用 LLM 按抖音/快手/视频号分别改写标题、简介和标签；B站主稿沿用通用文案；已经人工写好的平台版本不会被覆盖。", ok: "开始补齐"})) return;
   await act(btn, async () => { await api("/api/platform-meta/backfill", "POST"); toast("分平台文案补齐已启动", "ok"); await pollJobs(); });
@@ -51,9 +75,9 @@ VIEWS.dashboard = {
           <div class="card"><div class="card-h">需要你处理 <small id="dashTodoN"></small></div><div id="dashTodo"></div></div>
           <div class="card"><div class="card-h">任务 <small id="dashJobsN"></small><div class="grow"></div><a class="btn ghost sm" onclick="go('jobs')">任务中心</a></div><div id="dashJobs"></div></div>
           <div class="card"><div class="card-h">快捷操作</div><div class="card-b"><div class="acts">
-            <button class="act" onclick="doAutoDownload(this)"><b>${ic("play")}今日自动下载</b><span>轮询全部源 → 下载加工, 不用等调度器到点</span></button>
+            <button class="act" onclick="doAutoDownload(this)"><b>${ic("play")}今日自动下载</b><span>轮询全部源 → 按每日额度与库存闸门下载加工</span></button>
             <button class="act" onclick="doPoll(this)"><b>${ic("rss")}轮询订阅源</b><span>拉取全部启用源的新视频</span></button>
-            <button class="act" onclick="doDownloadAll(this)"><b>${ic("download")}下载加工</b><span>下载 → 字幕 → 配音 → 元数据</span></button>
+            <button class="act" onclick="doDownloadAll(this)"><b>${ic("download")}下载加工</b><span>下载 → 字幕 → 配音 → 元数据; 受每日额度与库存闸门约束</span></button>
             <button class="act" onclick="doPublishAll(false,this)"><b>${ic("send")}发布全部</b><span>按每日限额把待发布投出去</span></button>
             <button class="act" onclick="doPublishAll(true,this)"><b>${ic("clock")}错峰定时</b><span>按定时档位给待发布排期</span></button>
             <button class="act" onclick="doPlatformMetaBackfill(this)"><b>${ic("doc")}补齐分平台文案</b><span>按平台重写标题/简介/标签，保留人工版本</span></button>
@@ -95,6 +119,7 @@ function drawDash() {
     todo.push(["err", `${platName(p)} 登录失效`, "投到该平台的腿会失败，重新扫码即可", "去登录", "go('platforms')"]);
   if (counts.failed) todo.push(["err", `${counts.failed} 条稿件失败`, "看失败原因后重试、强制发布或跳过", "查看", "go('queue','failed')"]);
   if (S.disk_free_gb != null && S.disk_free_gb < 15) todo.push(["warn", `磁盘只剩 ${S.disk_free_gb} GB`, "低于水位会暂停下载；可清理已跳过/失败条目的文件", "清理文件", "doCleanup(this)"]);
+  if (S.download_gate) todo.push(["warn", `ready库存满(${S.download_gate})`, "批量/自动下载已暂停进新稿；先发布或清理库存，也可调高 ready 库存上限。单条点名下载不受限", "去发布", "go('queue','ready')"]);
   if (counts.ready) todo.push(["info", `${counts.ready} 条待发布`, S.daily_limit && S.published_today >= S.daily_limit ? "今日投稿限额已用完，明天继续" : "审核标题/封面后发布", "去审核", "go('queue','ready')"]);
   if (S.llm_enabled === false) todo.push(["info", "LLM 未启用", "标题/简介走模板、外语字幕不会翻译", "去设置", "go('settings')"]);
   $("dashTodoN").textContent = todo.length ? `${todo.length} 项` : "";
@@ -105,7 +130,10 @@ function drawDash() {
 
   const meter = (label, used, limit) => `<div class="meter"><div class="t"><span>${label}</span><b class="num">${used ?? 0} / ${limit || "不限"}</b></div>
     <div class="bar ${limit && used >= limit ? "full" : ""}"><i style="width:${limit ? Math.min(100, used / limit * 100) : 0}%"></i></div></div>`;
-  setHtml($("dashQuota"), meter("今日发布", S.published_today, S.daily_limit) + meter("今日自动下载", S.downloaded_today, S.daily_download_limit) +
+  const gateNote = S.download_gate ? `<div class="alert warn">批量下载暂停：ready库存满(${esc(S.download_gate)})。每日额度还有余量也不会继续自动进新稿；先发布/清理库存，或调高「设置 → ready库存」上限。</div>` : "";
+  setHtml($("dashQuota"), meter("今日发布", S.published_today, S.daily_limit) + meter("今日批量下载", S.downloaded_today, S.daily_download_limit) +
+    (S.download_ready_cap ? meter("ready库存(条)", S.ready_stock, S.download_ready_cap) : "") +
+    (S.download_ready_gb_limit ? meter("ready容量(GB)", S.ready_stock_gb, S.download_ready_gb_limit) : "") + gateNote +
     `<div class="kv"><div><span>下轮轮询</span><b>${fmtPoll(S.next_poll_in)}</b></div>
       <div><span>磁盘可用</span><b class="${S.disk_free_gb < 15 ? "c-warn" : ""}">${S.disk_free_gb ?? "—"} GB</b></div>
       <div><span>下载目录占用</span><b>${S.downloads_gb ?? "—"} GB</b></div>

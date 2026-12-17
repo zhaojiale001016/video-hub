@@ -247,3 +247,25 @@ def test_job_brief_is_human_readable():
     import web.app as webapp
     assert webapp._job_brief({"scanned": 3, "refreshed": 2}) == "scanned 3 · refreshed 2"
     assert webapp._job_brief([{"ok": True}, {"error": "x"}]) == "共2条, 成功1"
+
+
+def test_job_brief_surfaces_batch_stop_reason_instead_of_fake_failure_count():
+    """回归: ready 库存闸门/网络熔断这类批级中止原因必须直接进任务摘要。
+    旧摘要只写「共1条, 成功0」，用户会误以为稿件失败或设置没生效。"""
+    import web.app as webapp
+    gate = "ready库存满(10/10条)，停止本轮后续新稿"
+    assert webapp._job_brief([{"id": 1, "ok": True}, {"id": None, "ok": False, "error": gate}]) == \
+        "共1条, 成功1 · " + gate
+    assert webapp._job_brief([{"id": None, "ok": False, "error": gate}]) == gate
+
+
+def test_job_brief_poll_counts_real_errors_not_throttled_sources():
+    """轮询休渔是有意调度，不能再被摘要成「源失败」。"""
+    import web.app as webapp
+    rows = [
+        {"source": "a", "found": 10, "new": 2, "skipped": 1, "error": ""},
+        {"source": "b", "found": 0, "new": 0, "skipped": 0, "error": "", "note": "线水位满(4/4), 本轮休渔"},
+        {"source": "c", "found": 0, "new": 0, "skipped": 0, "error": "HTTP Error 403"},
+    ]
+    brief = webapp._job_brief(rows, "poll")
+    assert "3源" in brief and "新入队2" in brief and "休渔1" in brief and "失败1" in brief

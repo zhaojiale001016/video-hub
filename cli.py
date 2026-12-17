@@ -216,8 +216,7 @@ def main():
         r = downloader.cleanup_stale(cfg, db, args.days)
         print(f"清理完成: 释放 {r['freed_gb']}GB, 删除目录 {r['removed']}")
     elif args.cmd == "reconcile":
-        from web.app import _reconcile
-        print(json.dumps(_reconcile(), ensure_ascii=False))
+        print(json.dumps(uploader.reconcile_pipeline(cfg, db), ensure_ascii=False))
     elif args.cmd == "jobs":
         p = C.abs_path(cfg, "data/jobs.log")
         try:

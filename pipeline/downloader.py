@@ -343,21 +343,21 @@ def poll_all(cfg: dict, db: DB) -> list[dict]:
         ln = src.get("line") or ""
         if exclusive and ln not in focus_set:
             out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
-                        "error": "非聚焦线，本轮休渔"})
+                        "error": "", "note": "非聚焦线，本轮休渔"})
             continue
         if total_cap:
             if focus_set and ln in focus_set:
                 if focus_new >= total_cap:
                     out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
-                                "error": f"聚焦线总水位满({focus_new}/{total_cap}), 本轮休渔"})
+                                "error": "", "note": f"聚焦线总水位满({focus_new}/{total_cap}), 本轮休渔"})
                     continue
             elif total_new >= total_cap:
                 out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
-                            "error": f"总水位满({total_new}/{total_cap}), 本轮休渔"})
+                            "error": "", "note": f"总水位满({total_new}/{total_cap}), 本轮休渔"})
                 continue
         if line_cap and line_depth.get(ln, 0) >= line_cap:
             out.append({"source": src["name"], "found": 0, "new": 0, "skipped": 0,
-                        "error": f"线水位满({line_depth[ln]}/{line_cap}), 本轮休渔"})
+                        "error": "", "note": f"线水位满({line_depth[ln]}/{line_cap}), 本轮休渔"})
             continue
         if line_cap:
             # 门内也要节水: 源单批次最多补到水位线, 防一个批次越过 cap 超额灌水
@@ -917,7 +917,7 @@ def cleanup_stale(cfg: dict, db: DB, days: int = 7) -> dict:
     except (TypeError, ValueError):
         days = 7
     days = max(1, min(days, 60))
-    dl = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir")))
+    dl = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads"))
     cut = time.time() - days * 86400
     freed, removed = 0, []
     if not dl.exists():
@@ -1035,8 +1035,8 @@ def _ready_inventory(db: DB, cfg: dict) -> dict:
     return {"count": len(rows), "bytes": size}
 
 
-def _ready_limit_detail(cfg: dict, db: DB) -> str:
-    """ready 库存超限描述(如 "11/10条+8.4/8GB"); 未启用/未超限返回空串。"""
+def ready_limit_state(cfg: dict, db: DB) -> dict:
+    """ready 库存闸门状态: 供下载循环与控制台总览共用同一份口径。"""
     try:
         ready_cap = int(C.get_setting(cfg, "download_ready_cap", 0) or 0)
     except (TypeError, ValueError):
@@ -1045,8 +1045,6 @@ def _ready_limit_detail(cfg: dict, db: DB) -> str:
         ready_gb = float(C.get_setting(cfg, "download_ready_gb", 0) or 0)
     except (TypeError, ValueError):
         ready_gb = 0.0
-    if not (ready_cap or ready_gb):
-        return ""
     inv = _ready_inventory(db, cfg)
     used_gb = inv["bytes"] / (1 << 30)
     bits = []
@@ -1054,15 +1052,22 @@ def _ready_limit_detail(cfg: dict, db: DB) -> str:
         bits.append(f"{inv['count']}/{ready_cap}条")
     if ready_gb and used_gb >= ready_gb:
         bits.append(f"{used_gb:.1f}/{ready_gb:g}GB")
-    return "+".join(bits)
+    return {"count": inv["count"], "gb": round(used_gb, 2),
+            "cap": ready_cap, "gb_limit": ready_gb,
+            "detail": "+".join(bits) if (ready_cap or ready_gb) else ""}
+
+
+def _ready_limit_detail(cfg: dict, db: DB) -> str:
+    """ready 库存超限描述(如 "11/10条+8.4/8GB"); 未启用/未超限返回空串。"""
+    return ready_limit_state(cfg, db)["detail"]
 
 
 def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
                       progress=None, item_ids: list[int] | None = None,
                       ignore_cap: bool = False) -> list[dict]:
     """下载 status=new 条目并生成元数据。limit=None 处理整队。
-    item_ids 指定条目(手动触发)；daily_download_limit 限每日自动下载量，
-    ignore_cap=True 时不受额度限制(手动单条下载用)。
+    item_ids 指定条目(手动触发)；daily_download_limit 限每日自动/批量下载量，
+    ignore_cap=True 时不受额度限制且不新增 downloaded_today 占用(手动单条/片库处理用)。
     progress(msg) 可选回调，逐条汇报进度。"""
     import time
     from . import metagen as mg  # 延迟导入避免环
@@ -1163,8 +1168,15 @@ def process_new_items(cfg: dict, db: DB, metagen=None, limit: int | None = None,
             if not has_file:
                 yt_attempt = is_yt
                 files = download_item(item, cfg)
+                now = int(time.time())
+                today0 = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
+                # 手动重下不新增/不占额度, 但也不能把同一天的批量下载额度"退掉":
+                # 该额度对应的带宽和加工成本已经发生。跨天后重下则按手动下载不计。
+                counted_today = (int(item.get("download_quota") or 0) == 1
+                                 and int(item.get("downloaded_at") or 0) >= today0)
                 db.update(item["id"], status="downloaded",
-                          downloaded_at=int(time.time()), **files)
+                          downloaded_at=now,
+                          download_quota=1 if (not ignore_cap or counted_today) else 0, **files)
             elif item.get("status") == "new":   # 文件在但还标new(异常情况)，补状态
                 db.update(item["id"], status="downloaded")
             # 中文字幕(可选): 翻译/转写+烧录，可能替换 file_path
@@ -1574,7 +1586,7 @@ def import_local_file(path: str, cfg: dict, db: DB, line: str = "local",
                   orig_title=title or p.stem, orig_desc=desc or "",
                   file_path="", cover_path="", cover_portrait_path="", subtitle_path="",
                   cover_text="")
-    item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(item_id)
+    item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads")) / str(item_id)
     item_dir.mkdir(parents=True, exist_ok=True)
     dst = item_dir / ("video" + p.suffix.lower())
     (shutil.move if move else shutil.copy2)(str(p), str(dst))

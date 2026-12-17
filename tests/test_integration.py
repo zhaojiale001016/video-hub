@@ -90,7 +90,7 @@ def test_put_settings_extra_platform_fields_persist(app_client, monkeypatch):
     import web.app as webapp
     monkeypatch.setattr(webapp.C, "update_overrides", lambda f: None)
     r = c.put("/api/settings", json={
-        "extra_platforms": {"douyin": {"cover": "auto", "offset_min": 30,
+        "extra_platforms": {"douyin": {"cover": "auto", "offset_min": 30, "account": "main",
                                        "headed": True, "declaration": "AI生成"},
                             "tencent": {"declare_original": "always"}}})
     assert r.status_code == 200
@@ -105,6 +105,12 @@ def test_put_settings_extra_platform_fields_persist(app_client, monkeypatch):
     # 非法值应被 400 拦住
     assert c.put("/api/settings", json={
         "extra_platforms": {"douyin": {"cover": "bogus"}}}).status_code == 400
+    # 设置页平台开关只提交 enabled; 后端必须保留 account/cover/offset 等未提交字段,
+    # 不能用设置页加载时的旧快照回写平台页后来改过的配置
+    assert c.put("/api/settings", json={
+        "extra_platforms": {"douyin": {"enabled": False}}}).status_code == 200
+    ep = webapp.cfg.get("extra_platforms", {}).get("douyin", {})
+    assert ep["enabled"] is False and ep["account"] == "main" and ep["cover"] == "auto" and ep["offset_min"] == 30
     # 平台接口回显这些字段, 前端平台卡依赖
     row = c.get("/api/platforms").json()["douyin"]
     for k in ("account", "offset_min", "headed", "declaration", "cover"):
@@ -423,6 +429,191 @@ def test_settings_focus_and_recency_validated(app_client, monkeypatch):
     assert c.put("/api/settings", json={"settings": {"cleanup_stale_days": 61}}).status_code == 400
 
 
+def test_poll_health_records_throttle_as_note_not_error(app_client, monkeypatch):
+    """源健康档案必须区分调度休渔和真实故障, 否则订阅源页/任务摘要会把蓄水策略误报成大批量报错。"""
+    c, _ = app_client
+    import web.app as webapp
+    row = {"source": "s1", "found": 0, "new": 0, "skipped": 0,
+           "error": "", "note": "线水位满(4/4), 本轮休渔"}
+    monkeypatch.setattr(webapp.downloader, "poll_all", lambda cfg, db: [row])
+    webapp._poll_and_record()
+    saved = json.loads((webapp.DATA_DIR / "source_health.json").read_text(encoding="utf-8"))
+    assert saved["s1"]["error"] == "" and saved["s1"]["note"] == row["note"]
+    # 老档案里误写进 error 的休渔, 接口回显时也要归一成 note
+    saved["s1"] = {"t": 1, "found": 0, "new": 0, "skipped": 0, "error": row["note"]}
+    (webapp.DATA_DIR / "source_health.json").write_text(json.dumps(saved), encoding="utf-8")
+    monkeypatch.setitem(webapp.cfg, "sources", [{"name": "s1", "url": "https://x", "line": "test", "enabled": True}])
+    h = c.get("/api/sources").json()["sources"][0]["health"]
+    assert h["note"] == row["note"] and not h.get("error")
+
+
+def test_stats_exposes_ready_inventory_gate(app_client, monkeypatch):
+    """总览必须能解释「每日下载还有额度为什么不继续下」: ready 库存闸门要结构化下发。"""
+    c, db = app_client
+    import web.app as webapp
+    iid = _ins(db)
+    db.update(iid, status="ready")
+    monkeypatch.setitem(webapp.cfg, "settings",
+                        {**(webapp.cfg.get("settings") or {}),
+                         "download_ready_cap": 1, "download_ready_gb": 0,
+                         "focus_lines": [], "focus_mode": "priority"})
+    d = c.get("/api/stats").json()
+    assert d["ready_stock"] == 1
+    assert d["download_ready_cap"] == 1
+    assert "1/1条" in d["download_gate"]
+
+
+def test_stats_masks_proxy_credentials(app_client, monkeypatch):
+    """总览可以展示代理地址, 但不能把 http://user:pass@host 的凭据泄进页面/API。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setitem(webapp.cfg, "settings",
+                        {**(webapp.cfg.get("settings") or {}), "proxy": "http://user:pass@proxy.local:7890"})
+    assert c.get("/api/stats").json()["proxy"] == "http://***@proxy.local:7890"
+
+
+def test_daily_download_limit_hot_applies_to_next_download_job(app_client, monkeypatch):
+    """回归/语义锁定: 设置页 PUT 后, 下一个批量下载任务必须读到新每日下载额度。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda fn: {})
+    old_cfg = webapp.cfg
+    seen = []
+
+    def fake_process(cfg, d, **kw):
+        seen.append(int(webapp.C.get_setting(cfg, "daily_download_limit", 5) or 0))
+        return []
+    monkeypatch.setattr(webapp.downloader, "process_new_items", fake_process)
+    try:
+        assert c.put("/api/settings", json={"settings": {"daily_download_limit": 20}}).status_code == 200
+        jid = c.post("/api/download").json()["job_id"]
+        end = time.time() + 5
+        while time.time() < end and webapp.JOBS.get(jid, {}).get("status") == "running":
+            time.sleep(0.02)
+        assert webapp.JOBS[jid]["status"] == "done"
+        assert seen == [20]
+        assert c.get("/api/stats").json()["daily_download_limit"] == 20
+    finally:
+        webapp.cfg = old_cfg
+
+
+def test_scalar_setting_null_deletes_override_and_restores_yaml(app_client):
+    """设置页数值留空必须是「恢复默认」: 删除 override; yaml 手写值优先于程序缺省。"""
+    c, _ = app_client
+    import web.app as webapp
+    Path(webapp.C.DEFAULT_CONFIG).write_text(
+        "sources: []\nsettings:\n  daily_download_limit: 7\n", encoding="utf-8")
+    r = c.put("/api/settings", json={"settings": {"daily_download_limit": 20}})
+    assert r.status_code == 200, r.text
+    assert webapp.cfg["settings"]["daily_download_limit"] == 20
+    r = c.put("/api/settings", json={"settings": {"daily_download_limit": None}})
+    assert r.status_code == 200, r.text
+    assert webapp.cfg["settings"]["daily_download_limit"] == 7
+    over = json.loads(Path(webapp.C.OVERRIDES).read_text(encoding="utf-8"))
+    assert "daily_download_limit" not in over.get("settings", {})
+
+    # yaml 也没写时, null 恢复为键不存在(运行时走程序缺省), 而不是把 null 留在配置里
+    Path(webapp.C.DEFAULT_CONFIG).write_text("sources: []\n", encoding="utf-8")
+    assert c.put("/api/settings", json={"settings": {"daily_download_limit": 20}}).status_code == 200
+    assert c.put("/api/settings", json={"settings": {"daily_download_limit": None}}).status_code == 200
+    assert "daily_download_limit" not in (webapp.cfg.get("settings") or {})
+
+    # 整个 map/平台传 null 也必须是删除覆盖, 不能因为 typ=dict 落成 400
+    assert c.put("/api/settings", json={"settings": {"line_icons": {"sports": ["⚽", "体育"]}}}).status_code == 200
+    assert c.put("/api/settings", json={"settings": {"line_icons": None}}).status_code == 200
+    assert "line_icons" not in (webapp.cfg.get("settings") or {})
+    assert c.put("/api/settings", json={"extra_platforms": {"douyin": {"enabled": True, "account": "main"}}}).status_code == 200
+    assert c.put("/api/settings", json={"extra_platforms": {"douyin": None}}).status_code == 200
+    assert "douyin" not in (webapp.cfg.get("extra_platforms") or {})
+
+
+def test_settings_commit_preserves_sources_changed_during_save(app_client, monkeypatch):
+    """settings 快照保存期间源列表被改动时, 原子换引用不能把新源从内存里覆盖掉。"""
+    c, _ = app_client
+    import web.app as webapp
+    real_update = webapp.C.update_overrides
+
+    def inject_source(fn):
+        webapp.cfg.setdefault("sources", []).append(
+            {"name": "race-injected", "kind": "channel", "url": "https://x", "line": "test", "enabled": True})
+        return real_update(fn)
+    monkeypatch.setattr(webapp.C, "update_overrides", inject_source)
+    assert c.put("/api/settings", json={"settings": {"daily_download_limit": 20}}).status_code == 200
+    assert any(s.get("name") == "race-injected" for s in webapp.cfg.get("sources", []))
+
+
+def test_settings_save_repairs_non_dict_section(app_client, monkeypatch):
+    """手写 yaml/旧配置把段落写成标量时, 设置保存应重建该段而不是 500。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setitem(webapp.cfg, "blacklist", "oops")
+    r = c.put("/api/settings", json={"blacklist": {"uploaders": ["x"]}})
+    assert r.status_code == 200, r.text
+    assert webapp.cfg["blacklist"]["uploaders"] == ["x"]
+
+
+def test_settings_dict_entries_can_be_deleted_with_null(app_client, monkeypatch):
+    """设置页里的 map 型配置必须能删项: 前端提交 null 表示删除, 不能只合并不删除。"""
+    c, _ = app_client
+    import web.app as webapp
+    monkeypatch.setattr(webapp.C, "update_overrides", lambda fn: {})
+    monkeypatch.setitem(webapp.cfg, "settings",
+                        {**(webapp.cfg.get("settings") or {}),
+                         "line_icons": {"sports": ["⚽", "体育"], "cs2": ["🎮", "CS2"]},
+                         "ready_stale_by_line": {"sports": 6, "cs2": 4},
+                         "cover_line_policy": {"local": "manual", "sports": "plain"}})
+    monkeypatch.setitem(webapp.cfg, "subtitles",
+                        {**(webapp.cfg.get("subtitles") or {}), "policy": {"music": "never", "sports": "auto"}})
+    r = c.put("/api/settings", json={
+        "settings": {"line_icons": {"sports": None},
+                     "ready_stale_by_line": {"sports": None},
+                     "cover_line_policy": {"local": None}},
+        "subtitles": {"policy": {"music": None}}})
+    assert r.status_code == 200, r.text
+    assert webapp.cfg["settings"]["line_icons"] == {"cs2": ["🎮", "CS2"]}
+    assert webapp.cfg["settings"]["ready_stale_by_line"] == {"cs2": 4}
+    assert webapp.cfg["settings"]["cover_line_policy"] == {"sports": "plain"}
+    assert webapp.cfg["subtitles"]["policy"] == {"sports": "auto"}
+
+
+def test_settings_map_updates_persist_sparsely_and_reload_deletes(app_client):
+    """map 型设置不能把合并后的整表快照进 overrides:  sparse patch + null 删除符重启后仍生效。"""
+    c, _ = app_client
+    import web.app as webapp
+    Path(webapp.C.DEFAULT_CONFIG).write_text(
+        "sources: []\nsettings:\n  line_icons:\n    sports: [\"⚽\", \"体育\"]\n", encoding="utf-8")
+    assert c.put("/api/settings", json={
+        "settings": {"line_icons": {"zz_sparse_test": ["🎮", "CS2"]}}}).status_code == 200
+    over = json.loads(Path(webapp.C.OVERRIDES).read_text(encoding="utf-8"))
+    assert over["settings"]["line_icons"] == {"zz_sparse_test": ["🎮", "CS2"]}     # yaml 里的 sports 不被快照
+    assert c.put("/api/settings", json={
+        "settings": {"line_icons": {"zz_sparse_test": None}}}).status_code == 200
+    over = json.loads(Path(webapp.C.OVERRIDES).read_text(encoding="utf-8"))
+    assert over["settings"]["line_icons"] == {"zz_sparse_test": None}
+    reloaded = webapp.C.load_config()
+    assert reloaded["settings"]["line_icons"] == {"sports": ["⚽", "体育"]}
+
+
+def test_follow_interval_hours_parse_and_default():
+    import web.app as webapp
+    assert webapp._follow_interval_hours({}) == 6
+    assert webapp._follow_interval_hours({"finder": {"follow_interval_h": 2}}) == 2
+    assert webapp._follow_interval_hours({"finder": {"follow_interval_h": "bad"}}) == 6
+    assert webapp._follow_interval_hours({"finder": {"follow_interval_h": 0}}) == 0
+
+
+def test_poll_cycle_due_is_recomputed_from_current_interval():
+    """调度器每轮睡眠中也要按当前配置重算到期点, 改轮询间隔不等上一个长间隔睡完。"""
+    import web.app as webapp
+    cfg = {"settings": {"auto_poll_interval_min": 30}}
+    assert webapp._poll_cycle_due(cfg, 1000, first=True) == 1120     # 启动补一轮仍是 2 分钟
+    assert webapp._poll_cycle_due(cfg, 1000, first=False) == 2800
+    cfg["settings"]["auto_poll_interval_min"] = 60
+    assert webapp._poll_cycle_due(cfg, 1000, first=False) == 4600
+    cfg["settings"]["auto_poll_interval_min"] = 0
+    assert webapp._poll_cycle_due(cfg, 1000, first=False) == 0
+
+
 # ---------- 新增: 抖音源 / 配音与通知设置 / 测试推送 ----------
 
 def test_add_douyin_source_validation(app_client, monkeypatch, tmp_path):
@@ -468,6 +659,39 @@ def test_settings_dub_and_notify_roundtrip(app_client, monkeypatch, tmp_path):
     assert c.put("/api/settings", json={"dub": {"bg_volume": 3}}).status_code == 400
     saved = json.loads((tmp_path / "ov.json").read_text())
     assert saved["dub"]["enabled"] is True
+
+
+def test_download_dir_hot_change_moves_media_root(app_client, tmp_path):
+    """下载目录是设置项: 改完后 /media 必须按新根目录出流, 不要求重启。"""
+    c, db = app_client
+    d = tmp_path / "new-downloads"
+    d.mkdir()
+    f = d / "v.mp4"
+    f.write_bytes(b"video")
+    assert c.put("/api/settings", json={"settings": {"download_dir": str(d)}}).status_code == 200
+    iid = _ins(db)
+    db.update(iid, status="ready", file_path=str(f))
+    item = c.get(f"/api/items/{iid}").json()
+    assert item["file_path_url"].startswith("/media/")
+    r = c.get(item["file_path_url"].split("?")[0])
+    assert r.status_code == 200 and r.content == b"video"
+    assert c.get("/media/../pipeline.db").status_code == 404
+
+
+def test_settings_masked_notify_url_does_not_clobber_runtime_or_disk(app_client):
+    """通知 webhook 里的 user:pass 回显会脱敏; 只改别的渠道时, 掩码原样提交不得覆盖真值。"""
+    c, _ = app_client
+    import web.app as webapp
+    real = "https://user:pass@example.com/hook"
+    assert c.put("/api/settings", json={"settings": {"notify": {"bark": real}}}).status_code == 200
+    assert c.get("/api/settings").json()["settings"]["notify"]["bark"] == "https://***@example.com/hook"
+    assert c.put("/api/settings", json={"settings": {"notify": {
+        "bark": "https://***@example.com/hook", "serverchan": "sct-key"}}}).status_code == 200
+    assert webapp.cfg["settings"]["notify"]["bark"] == real
+    assert webapp.cfg["settings"]["notify"]["serverchan"] == "sct-key"
+    saved = json.loads(Path(webapp.C.OVERRIDES).read_text(encoding="utf-8"))
+    assert saved["settings"]["notify"]["bark"] == real
+    assert "***@" not in json.dumps(saved, ensure_ascii=False)
 
 
 def test_notify_test_endpoint(app_client, monkeypatch):
@@ -952,6 +1176,9 @@ def test_cookies_browser_validated_at_settings_boundary(app_client, monkeypatch)
     assert webapp.cfg.get("settings", {}).get("proxy") == before_proxy
     ok = c.put("/api/settings", json={"settings": {"cookies_browser": "chrome:Default"}})
     assert ok.status_code == 200, ok.text
+    assert webapp.cfg["settings"]["cookies_browser"] == "chrome:Default"
+    masked = c.put("/api/settings", json={"settings": {"cookies_browser": "***"}})
+    assert masked.status_code == 200, masked.text       # 回显掩码不写回, 更不能被批量预检误判成非法浏览器名
     assert webapp.cfg["settings"]["cookies_browser"] == "chrome:Default"
 
 

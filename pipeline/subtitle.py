@@ -163,10 +163,10 @@ def _model(cfg: dict):
         os.environ.setdefault(k, str(threads))
     _apply_nice(prof["nice"])          # 进程级一次性降权, 服务整体随之变"闲"
     name = cfg.get("subtitles", {}).get("whisper_model", "small")
-    key = (name, threads)              # 线程数进缓存键: 改档位不重启也生效
+    dev = cfg.get("subtitles", {}).get("whisper_device", "cpu")
+    key = (name, dev, threads)         # 设备/线程数进缓存键: 改档位或后端不重启也生效
     if key not in _model_cache:
-        _model_cache.clear()           # 只留一份模型, 换档/换模型时释放旧的
-        dev = cfg.get("subtitles", {}).get("whisper_device", "cpu")
+        _model_cache.clear()           # 只留一份模型, 换档/换模型/换设备时释放旧的
         try:
             _model_cache[key] = WhisperModel(name, device=dev, compute_type="int8",
                                              cpu_threads=threads)

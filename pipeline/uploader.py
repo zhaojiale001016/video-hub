@@ -670,3 +670,37 @@ def qr_login_poll(cfg: dict, auth_code: str) -> dict:
     return {"status": {86090: "scanned", 86038: "expired",
                        86039: "waiting"}.get(code, "error"),
             "msg": d.get("message") or str(code)}
+
+
+def reconcile_pipeline(cfg: dict, db: DB) -> dict:
+    """调和上次进程死在任务中途的稿件文件残留(与 Web 任务登记无关的核心部分)。
+
+    published 且全平台已投完但文件还在 = 死在删文件前 → 按 delete_after_publish 补删;
+    部分成功的稿件文件是补投材料, 必须保留。供 Web 启动调和与 CLI 共用,
+    避免 CLI 为了这个纯流水线动作导入 web.app 而连到默认库。"""
+    orphans, pending, kept_series = [], [], []
+    auto_del = C.get_setting(cfg, "delete_after_publish", True)
+    from . import series
+    for it in db.list_items(status="published", limit=10 ** 6):
+        fp = it.get("file_path") or ""
+        if not (fp and Path(fp).exists()):
+            continue
+        if all_selected_done(it, cfg):
+            if series.is_series(it) and series.keep_files(cfg):
+                kept_series.append(it["id"])       # 片库本地文件是播放资产, 不是残留垃圾
+                continue
+            orphans.append(it["id"])
+            if _should_delete(it, cfg):
+                _delete_files(it, db)
+        else:
+            pending.append(it["id"])
+    if orphans:
+        log.warning("reconcile: 已发布残留文件%s: %s",
+                    "已清理" if auto_del else "待清理(开启 delete_after_publish 自动清)", orphans)
+    if pending:
+        log.info("reconcile: 部分平台未投完, 文件保留待补投: %s", pending)
+    stuck = [it["id"] for it in db.list_items(status="downloaded", limit=10 ** 6)]
+    if stuck:
+        log.info("reconcile: downloaded 中途态条目待续跑: %s", stuck)
+    return {"orphans": orphans, "pending_retry": pending,
+            "stuck_downloaded": stuck, "kept_series": kept_series}

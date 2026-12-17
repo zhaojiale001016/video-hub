@@ -55,13 +55,15 @@ async function loadSources() {
     setHtml($("srcBody"), sources.length ? sources.map(s => {
       const h = s.health, nm = esc(s.name);
       const st = !s.enabled ? `<span class="tag">停用</span>` : h && h.error ? `<span class="tag err" title="${esc(h.error)}">出错</span>`
+        : h && h.note ? `<span class="tag warn" title="${esc(h.note)}">休渔</span>`
         : h ? `<span class="tag ok">正常</span>` : `<span class="tag">未轮询</span>`;
       return `<tr class="${s.enabled ? "" : "off"}">
         <td><label class="switch"><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="srcToggle('${nm}',this.checked)"><i></i></label></td>
         <td><div class="b">${nm}</div>${s.language_cost || s.min_height ? `<div class="faint tiny">${[s.language_cost ? `语言成本 ${esc(s.language_cost)}` : "", s.min_height ? `≥${s.min_height}p` : ""].filter(Boolean).join(" · ")}</div>` : ""}</td>
         <td>${lineTag(s.line)}</td><td>${esc(s.kind || "channel")}</td>
         <td style="max-width:320px"><div class="truncate faint" title="${esc(s.url || "")}">${esc(s.url || "")}</div>
-          ${h && h.error ? `<div class="truncate c-err small" title="${esc(h.error)}">${esc(h.error)}</div>` : ""}</td>
+          ${h && h.error ? `<div class="truncate c-err small" title="${esc(h.error)}">${esc(h.error)}</div>` :
+            h && h.note ? `<div class="truncate c-warn small" title="${esc(h.note)}">${esc(h.note)}</div>` : ""}</td>
         <td class="faint">${h ? fmtAgo(h.t) : "—"}</td>
         <td class="num">${h ? `${h.found} / ${h.new} / ${h.skipped}` : "—"}</td><td>${st}</td>
         <td><button class="btn ghost icon sm" title="删除源（已入库条目不受影响）" onclick="srcDelete('${nm}')">${ic("trash", "sm")}</button></td></tr>`;
@@ -195,9 +197,9 @@ const SGROUPS = [
  ["sched", "限额与调度", [
   ["settings.auto_poll_interval_min", "轮询间隔 (分钟)", "int", "默认 360, 0 = 关闭自动轮询"],
   ["settings.idle_window", "闲时下载窗口", "", "如 02:00-07:00(可跨零点); 自动下载只在窗内跑, 手动下载不受限; 留空 = 不限"],
-  ["settings.daily_download_limit", "每日自动下载", "int", "默认 5, 0 = 不限"],
-  ["settings.download_ready_cap", "ready库存条数上限", "int", "默认 0=关; ready 达到上限后暂停自动下载新稿, 防体育/电竞库存放过期, 手动点名不受限"],
-  ["settings.download_ready_gb", "ready库存容量上限 (GB)", "float", "默认 0=关; 按发布主文件实际大小控制磁盘占用, 建议 6-10GB"],
+  ["settings.daily_download_limit", "每日下载额度", "int", "默认 5, 0 = 不限; 自动/手动批量共用此每日总闸门, ready 库存满了仍会先暂停进新稿; 单条/勾选点名可强制且不占额度"],
+  ["settings.download_ready_cap", "ready库存条数上限", "int", "默认 0=关; ready 达到上限后暂停批量/自动下载新稿, 防体育/电竞库存放过期, 手动点名不受限; 总览会显示当前水位"],
+  ["settings.download_ready_gb", "ready库存容量上限 (GB)", "float", "默认 0=关; 按发布主文件实际大小控制磁盘占用, 建议 6-10GB; 条数/容量任一达线都暂停"],
   ["settings.focus_lines", "聚焦内容线", "csv", "逗号分隔。聚焦线在轮询/下载/发布自动调度中优先; 空 = 不启用"],
   ["settings.focus_mode", "聚焦模式", "sel:priority|exclusive", "priority = 聚焦线优先其他线补位; exclusive = 批量轮询/下载/发布只跑聚焦线(手动点名不受限)"],
   ["settings.focus_core_lines", "核心加权内容线", "csv", "聚焦线里的主线(如 basketball,football,lol); 自动轮转时获得更多份额, 空 = 全部聚焦线等权"],
@@ -252,7 +254,7 @@ const SGROUPS = [
   ["subtitles.burn_crf", "烧录画质 CRF", "int", "16-28, 默认 20; 22 约省 15-20% 空间, 体育/电竞不建议超过 23"],
   ["subtitles.whisper_model", "whisper 模型", "sel:tiny|base|small|medium", "small 平衡速度/质量"],
   ["subtitles.whisper_device", "转写设备", "sel:cpu|mps", "mps = Apple 芯片加速, 失败自动回退 cpu"],
-  ["subtitles.whisper_profile", "资源策略", "sel:eco|balanced|performance", "eco = 30% CPU + 最低优先级; balanced = 50%; performance = 80%"],
+  ["subtitles.whisper_profile", "资源策略", "sel:eco|balanced|performance", "eco = 30% CPU + 最低优先级; balanced = 50%; performance = 80%; 进程优先级只降不升, eco 切回 performance 需重启才恢复"],
   ["subtitles.font_size", "字号", "int", "0 = 自适应"],
   ["subtitles.margin_v", "下边距", "int", "0 = 自适应"],
   ["subtitles.policy", "各内容线策略", "policy", "always 强制转写 | auto 有语音才配 | subs_only 只译官方字幕 | never 不配"],
@@ -329,6 +331,7 @@ const PROF_TASKS = [["translate", "字幕翻译"], ["search", "片名搜索归�
 const PROV_KINDS = [["torznab", "Torznab (Prowlarr / Jackett)"], ["ytdlp", "yt-dlp 站内搜索"], ["http", "自定义 JSON 接口"]];
 const POL_OPTS = ["always", "auto", "subs_only", "never"];
 let _cfg = null, setSec = "base", setDirty = false;
+const dirtyKeys = new Set();
 
 function provRow(n, p, isNew) {
   return `<div class="r prov" data-pl="${esc(n)}">
@@ -343,8 +346,13 @@ function provAdd(id) {
   const row = document.createElement("div");
   row.innerHTML = provRow("", {kind: "torznab"}, true);
   $(id).appendChild(row.firstElementChild || row);
+  dirtyKeys.add(id.slice(4)); setMarkDirty();
 }
-function provDel(btn) { const r = btn.closest(".prov"); r.dataset.del = "1"; r.style.display = "none"; setMarkDirty(); }
+function provDel(btn) {
+  const r = btn.closest(".prov"); r.dataset.del = "1"; r.style.display = "none";
+  const host = btn.closest('[id^="cfg-"]'); if (host) dirtyKeys.add(host.id.slice(4));
+  setMarkDirty();
+}
 function polRow(ln, p) {
   return `<div class="r pol" data-pl="${esc(ln)}"><span class="truncate">${esc(lineLabel(ln))} <span class="faint mono">${esc(ln)}</span></span>
     <select class="select sm pol-sel">${POL_OPTS.map(o => `<option ${o === p ? "selected" : ""}>${o}</option>`).join("")}</select></div>`;
@@ -356,7 +364,8 @@ function polAdd(id) {
   if (box.querySelector(`[data-pl="${ln}"]`)) { toast("该线已存在", "err"); return; }
   const row = document.createElement("div");
   row.innerHTML = polRow(ln, "auto");
-  box.appendChild(row.firstElementChild || row); inp.value = ""; setMarkDirty();
+  box.appendChild(row.firstElementChild || row); inp.value = "";
+  dirtyKeys.add(id.slice(4)); setMarkDirty();
 }
 const UI_DEFAULTS = {
   "settings.auto_workdays_only": true,
@@ -444,7 +453,7 @@ VIEWS.settings = {
     try { await ensurePlats(); _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now(); }
     catch (e) { toast(e.message, "err"); return; }
     if (view !== "settings") return;
-    setDirty = false;
+    setDirty = false; dirtyKeys.clear();
     $("view").innerHTML = `<div class="page"><div class="set">
       <div class="set-nav"><div class="search" style="margin-bottom:8px">${ic("search")}<input id="setQ" class="input" placeholder="搜索设置项" oninput="setFilter()"></div>
         ${SGROUPS.map(([id, t, items]) => `<a id="setn-${id}" class="${id === setSec ? "on" : ""}" onclick="setJump('${id}')">${t}<span class="tiny faint">${items.length}</span></a>`).join("")}</div>
@@ -452,15 +461,28 @@ VIEWS.settings = {
         ${SGROUPS.map(([id, t, items]) => `<section class="card set-sec ${id === setSec ? "" : "hidden"}" id="sec-${id}"><div class="card-h">${t}</div>
           <div class="card-b">${items.map(f => settingField(...f)).join("")}</div></section>`).join("")}
         <div class="savebar"><span class="tag warn hidden" id="setDirty">有未保存的修改</span>
-          <span class="muted small">保存后新任务立即生效，无需重启；运行中的任务按启动时配置跑完</span><div class="grow"></div>
+          <span class="muted small">只写入改过的项；数值留空恢复 yaml/默认；除特别标注外保存后新任务立即生效，无需重启；运行中的任务按启动时配置跑完</span><div class="grow"></div>
           <button class="btn" onclick="setDiscard()">放弃修改</button>
           <button class="btn primary" onclick="saveSettings(this)">${ic("save")}保存设置</button></div>
       </div></div></div>`;
-    const body = $("setBody"); if (body) body.oninput = body.onchange = () => setMarkDirty();
+    const body = $("setBody"); if (body) body.oninput = body.onchange = e => setMarkDirty(e);
   },
   refresh(soft) { if (!soft && !setDirty) return this.render(); },
 };
-function setMarkDirty() { setDirty = true; $("setDirty")?.classList.remove("hidden"); }
+function setMarkDirty(ev) {
+  const t = ev?.target;
+  let key = "";
+  if (t?.id?.startsWith("cfg-")) key = t.id.slice(4);
+  else {
+    const host = t?.closest?.('[id^="cfg-"]');
+    if (host) key = host.id.slice(4);
+  }
+  if (key.endsWith("-new")) key = key.slice(0, -4);       // “加线策略”的新线名输入框归属该 map 字段
+  if (!key && t?.id?.startsWith("ntf-")) key = "settings.notify";
+  if (!key && t?.id?.startsWith("prof-")) key = "llm.profiles";
+  if (key) dirtyKeys.add(key);
+  setDirty = true; $("setDirty")?.classList.remove("hidden");
+}
 async function setDiscard() {
   if (setDirty && !await ask({title: "放弃未保存的修改？", ok: "放弃", danger: true})) return;
   VIEWS.settings.render();
@@ -483,10 +505,19 @@ function setFilter() {
     sec.classList.toggle("hidden", !hit); $("setn-" + k)?.classList.remove("on");
   }
 }
+// map 型设置在页面上是整表编辑: 旧配置里有、编辑后没有的键要显式提交 null 删除;
+// 否则后端为了兼容 API 局部更新的合并语义会让已删项永久复活。
+function withDeletedMapKeys(key, v) {
+  const old = cfgVal(key);
+  if (!old || typeof old !== "object" || Array.isArray(old)) return v;
+  for (const k of Object.keys(old)) if (!(k in v)) v[k] = null;
+  return v;
+}
 async function saveSettings(btn) {
   const body = {};
   let bad = "";
   for (const [, , items] of SGROUPS) for (const [key, label, type] of items) {
+    if (!dirtyKeys.has(key)) continue;      // 只写改动项: 未触碰字段不得快照进 overrides 遮蔽 yaml 后续编辑
     const [sec, ...rest] = key.split("."), last = rest[rest.length - 1];
     let v;
     if (type === "notify") {
@@ -511,15 +542,20 @@ async function saveSettings(btn) {
       const el = $(fieldId(key));
       if (!el) continue;
       if (type === "bool") v = el.checked;
-      else if (type === "int" || type === "float") { if (el.value.trim() === "") continue; v = +el.value; }
+      else if (type === "int" || type === "float") {
+        const raw = el.value.trim(), n = +raw;
+        if (raw === "") v = null;                     // 数值留空 = 删除 override, 恢复 yaml/默认
+        else if (!Number.isFinite(n)) { toast(`「${label}」不是合法数字, 未保存`, "err"); return; }
+        else v = n;
+      }
       else if (type === "copy") v = +el.value;
       else if (type === "csv") v = splitList(el.value);
       else if (type === "lines") v = el.value.split("\n").map(s => s.trim()).filter(Boolean);
-      else if (type === "dict") { try { v = JSON.parse(el.value || "{}"); } catch (e) { bad = label; continue; } }
-      else if (type === "policy") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => v[r.dataset.pl] = r.querySelector(".pol-sel").value); }
+      else if (type === "dict") { try { v = withDeletedMapKeys(key, JSON.parse(el.value || "{}")); } catch (e) { bad = label; continue; } }
+      else if (type === "policy") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => v[r.dataset.pl] = r.querySelector(".pol-sel").value); v = withDeletedMapKeys(key, v); }
       else if (type === "platforms") { v = {}; el.querySelectorAll("[data-pl]").forEach(r => {
         const p = r.dataset.pl, on = r.querySelector(".plat-sel")?.checked ?? false, old = _cfg?.extra_platforms?.[p];
-        if (on || old) v[p] = {enabled: on, account: old?.account || "main"}; }); }
+        if (on || old) v[p] = {enabled: on}; }); }   // 只写开关: account/cover 等未提交字段由后端合并保留, 防页面旧快照回写
       else v = el.value.trim();
       if (key === "settings.idle_window" && v && !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(v)) { toast("闲时下载窗口格式应为 HH:MM-HH:MM", "err"); return; }
     }
@@ -528,12 +564,20 @@ async function saveSettings(btn) {
     body[sec][last] = v;
   }
   if (bad) { toast(`「${bad}」不是合法 JSON, 未保存`, "err"); return; }
+  if (!Object.keys(body).length) {
+    setDirty = false; dirtyKeys.clear(); $("setDirty")?.classList.add("hidden");
+    toast("没有需要保存的修改", "ok");
+    return;
+  }
   await act(btn, async () => {
     const r = await api("/api/settings", "PUT", body);
     await ensurePlats(true);
     _cfg = await api("/api/settings"); _auto = _cfg; _autoAt = Date.now();
-    setDirty = false; $("setDirty")?.classList.add("hidden");
-    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 新任务即时生效`, "ok");
+    setDirty = false; dirtyKeys.clear(); $("setDirty")?.classList.add("hidden");
+    toast(`已保存 ${Object.keys(r.applied || {}).length} 项, 除特别标注外新任务即时生效`, "ok");
+    const st = _cfg?.settings || {}, dl = +st.daily_download_limit || 0, rc = +st.download_ready_cap || 0;
+    if (dl && rc && dl > rc)
+      toast(`提示: 每日下载额度 ${dl} 高于 ready库存上限 ${rc}; 库存没发布前, 批量下载最多先进 ${rc} 条`);
     loadStats();
   });
 }

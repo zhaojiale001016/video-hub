@@ -82,6 +82,61 @@ def test_network_outage_breaks_batch_and_keeps_items_queued(db, monkeypatch):
     assert all(db.get(i)["retries"] == 0 for i in ids if i not in calls)
 
 
+def test_whisper_device_is_part_of_model_cache_key(monkeypatch):
+    """设置页改 whisper_device 必须热生效: 旧设备模型不能因缓存键缺设备而继续用。"""
+    from types import SimpleNamespace
+    from pipeline import subtitle
+    calls = []
+
+    class FakeWhisper:
+        def __init__(self, name, device, compute_type, cpu_threads):
+            calls.append((name, device, compute_type, cpu_threads))
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeWhisper))
+    monkeypatch.setattr(subtitle, "_apply_nice", lambda target: None)
+    subtitle._model_cache.clear()
+    try:
+        cfg = {"subtitles": {"whisper_model": "tiny", "whisper_device": "cpu",
+                             "whisper_profile": "balanced"}}
+        subtitle._model(cfg); subtitle._model(cfg)
+        assert len(calls) == 1 and calls[0][1] == "cpu"
+        cfg["subtitles"]["whisper_device"] = "mps"
+        subtitle._model(cfg)
+        assert [c[1] for c in calls] == ["cpu", "mps"]
+    finally:
+        subtitle._model_cache.clear()
+
+
+def test_manual_item_download_does_not_consume_daily_quota(db, tmp_path, monkeypatch):
+    """文档语义锁定: 手动点名/勾选下载可越过额度, 且成功后也不占 downloaded_today。"""
+    manual, auto = _add(db, 2)
+    def fake_download(item, cfg):
+        p = tmp_path / f"{item['id']}.mp4"; p.write_bytes(b"v")
+        return {"file_path": str(p)}
+    monkeypatch.setattr(downloader, "download_item", fake_download)
+    from pipeline import assets, dubbing, metagen, subtitle
+    monkeypatch.setattr(subtitle, "ensure_zh_subtitle", lambda item, cfg: {})
+    monkeypatch.setattr(dubbing, "maybe_dub", lambda item, cfg: {})
+    monkeypatch.setattr(assets, "refresh_item_asset", lambda *a, **k: {})
+    monkeypatch.setattr(metagen, "maybe_gen_platform_meta", lambda *a, **k: {})
+    meta = lambda item, cfg, db: {"title": "t", "desc": "", "tags": [], "tid": 0}
+
+    downloader.process_new_items(CFG, db, metagen=meta, item_ids=[manual], ignore_cap=True)
+    assert db.get(manual)["status"] == "ready"
+    assert db.get(manual)["download_quota"] == 0
+    assert db.downloaded_today() == 0
+
+    downloader.process_new_items(CFG, db, metagen=meta)
+    assert db.get(auto)["status"] == "ready"
+    assert db.get(auto)["download_quota"] == 1
+    assert db.downloaded_today() == 1
+
+    # 同一天手动重下已按批量计费的稿件: 不新增占用, 但也不能把已发生额度退掉
+    db.update(auto, status="new", file_path="", downloaded_at=int(time.time()))
+    downloader.process_new_items(CFG, db, metagen=meta, item_ids=[auto], ignore_cap=True)
+    assert db.get(auto)["download_quota"] == 1
+    assert db.downloaded_today() == 1
+
+
 def test_transient_item_fails_for_real_after_max_retries(db, monkeypatch):
     """"看着像网络错误"的坏稿不能永久堵队头: 单条累计 3 次才判 failed。"""
     (iid,) = _add(db, 1)
@@ -460,6 +515,32 @@ def test_failed_sau_retry_keeps_published(db, monkeypatch, tmp_path):
     assert db.get(iid)["status"] == "published"
 
 
+def test_reconcile_pipeline_shared_by_web_and_cli(db, tmp_path):
+    """CLI/Web 共用一个调和实现: 全平台已投完的 published 残留文件要补删。"""
+    root = tmp_path / "downloads"
+    item_dir = root / "1"; item_dir.mkdir(parents=True)
+    video = item_dir / "video.mp4"; video.write_bytes(b"v")
+    (iid,) = _add(db, 1)
+    assert iid == 1
+    db.update(iid, status="published", file_path=str(video), bvid="BV1x")
+    (stuck,) = _add(db, 1, source_id="stuck")
+    db.update(stuck, status="downloaded")
+    cfg = {"settings": {"download_dir": str(root), "delete_after_publish": True}}
+    out = uploader.reconcile_pipeline(cfg, db)
+    assert out["orphans"] == [iid] and out["stuck_downloaded"] == [stuck]
+    assert not video.exists() and not db.get(iid)["file_path"]
+
+    # 片库分集的本地文件是本地播放资产: series_keep_files 默认保留, 调和绝不能当残留清掉
+    sid = db.insert_series("某剧")
+    (ep,) = _add(db, 1, source_id="series-ep")
+    ep_dir = root / str(ep); ep_dir.mkdir(parents=True)
+    ep_video = ep_dir / "video.mp4"; ep_video.write_bytes(b"ep")
+    db.update(ep, series_id=sid, status="published", file_path=str(ep_video), bvid="BV1ep")
+    out = uploader.reconcile_pipeline(cfg, db)
+    assert ep in out["kept_series"] and ep not in out["orphans"]
+    assert ep_video.exists() and db.get(ep)["file_path"] == str(ep_video)
+
+
 # ---------- 迁移 / 备份 / 搜索 ----------
 
 def test_migrations_upgrade_legacy_db(tmp_path):
@@ -482,6 +563,7 @@ def test_migrations_upgrade_legacy_db(tmp_path):
         d = DB(str(p))
         it = d.list_items()[0]
         assert it["orig_title"] == "旧数据" and it["retries"] == 0 and it["stats"] == ""
+        assert it["download_quota"] == 1       # 老库无法追溯手动/自动来源, 保守计入额度
         assert d.conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         d.add_attempt(it["id"], "kuaishou", True)
         d.conn.close()
@@ -566,7 +648,8 @@ def test_poll_line_cap_satiated_line_takes_break(db, monkeypatch):
     _fake_poll(monkeypatch)
     out = downloader.poll_all(_poll_cfg([("s1", "relax"), ("s2", "gaming")],
                                         poll_line_queue_cap=4), db)
-    assert "线水位满" in out[0]["error"] and out[0]["new"] == 0
+    assert "线水位满" in out[0]["note"] and out[0]["new"] == 0
+    assert not out[0]["error"]                                  # 休渔是调度结果, 不是源故障
     assert out[1]["new"] == 1 and not out[1]["error"]          # 别的线照常
 
 
@@ -585,7 +668,7 @@ def test_poll_line_cap_accounts_new_items_within_round(db, monkeypatch):
     out = downloader.poll_all(_poll_cfg([("s1", "relax"), ("s2", "relax")],
                                         poll_line_queue_cap=2), db)
     assert out[0]["new"] == 2
-    assert "线水位满" in out[1]["error"]
+    assert "线水位满" in out[1]["note"] and not out[1]["error"]
 
 
 def test_poll_total_cap_is_global_backstop(db, monkeypatch):
@@ -594,7 +677,7 @@ def test_poll_total_cap_is_global_backstop(db, monkeypatch):
     _fake_poll(monkeypatch)
     out = downloader.poll_all(_poll_cfg([("s1", "gaming"), ("s2", "food")],
                                         poll_line_queue_cap=0, poll_queue_cap=5), db)
-    assert all("总水位满" in o["error"] for o in out)
+    assert all("总水位满" in o["note"] and not o["error"] for o in out)
 
 
 def test_poll_caps_zero_means_unlimited(db, monkeypatch):
@@ -691,7 +774,7 @@ def test_focus_total_cap_ignores_nonfocus_backlog_for_focus_lines(db, monkeypatc
     out = downloader.poll_all(cfg, db)
     by_src = {o["source"]: o for o in out}
     assert by_src["sport_src"]["new"] == 1
-    assert "总水位满" in by_src["relax_src"]["error"]
+    assert "总水位满" in by_src["relax_src"]["note"] and not by_src["relax_src"]["error"]
 
 
 def test_focus_exclusive_skips_nonfocus_sources_even_without_caps(db, monkeypatch):
@@ -702,7 +785,7 @@ def test_focus_exclusive_skips_nonfocus_sources_even_without_caps(db, monkeypatc
     out = downloader.poll_all(cfg, db)
     by_src = {o["source"]: o for o in out}
     assert by_src["sport_src"]["new"] == 1
-    assert "非聚焦线" in by_src["relax_src"]["error"]
+    assert "非聚焦线" in by_src["relax_src"]["note"] and not by_src["relax_src"]["error"]
 
 
 def test_process_priority_puts_focus_before_high_score_nonfocus(db, monkeypatch):

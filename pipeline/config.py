@@ -15,8 +15,31 @@ OVERRIDES = ROOT / "config" / "overrides.json"
 
 def _deep_merge(base: dict, over: dict):
     for k, v in over.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        if v is None:
+            # null 是覆盖层删除符: UI/API 只有这样表达「删掉 yaml/旧覆盖里的这个键」,
+            # 否则合并语义会让已删条目在下次启动时复活。
+            base.pop(k, None)
+        elif isinstance(v, dict):
+            # base 还没有这个 map(或手写 yaml 类型错了)也要先建空 dict 再展开补丁;
+            # 否则补丁内层 null 删除符会被原样存进运行配置。
+            if not isinstance(base.get(k), dict):
+                base[k] = {}
             _deep_merge(base[k], v)
+        else:
+            base[k] = v
+
+
+def merge_patch(base: dict, patch: dict):
+    """合并 overrides 补丁并保留 null 删除符。
+    与 _deep_merge 不同, 这里是在写「补丁存储」而不是展开最终配置:
+    null 必须留在文件里, 才能在下次展开时删掉 yaml/旧覆盖里的同名键。"""
+    for k, v in patch.items():
+        if v is None:
+            base[k] = None
+        elif isinstance(v, dict):
+            if not isinstance(base.get(k), dict):
+                base[k] = {}
+            merge_patch(base[k], v)
         else:
             base[k] = v
 
@@ -57,7 +80,9 @@ def apply_overrides(cfg: dict) -> dict:
     return cfg
 
 
-def load_config(path: str | None = None) -> dict:
+def load_base_config(path: str | None = None) -> dict:
+    """只读 yaml 基础层, 不叠 overrides。设置页「留空恢复默认」需要它区分
+    程序缺省和用户 yaml 手写值。"""
     cfg_path = Path(path) if path else DEFAULT_CONFIG
     if not cfg_path.exists():
         # 首启: sources.yaml 是本地私有文件, 从示例复制一份再改
@@ -68,7 +93,11 @@ def load_config(path: str | None = None) -> dict:
     with open(cfg_path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     cfg["_root"] = str(ROOT)
-    return apply_overrides(cfg)
+    return cfg
+
+
+def load_config(path: str | None = None) -> dict:
+    return apply_overrides(load_base_config(path))
 
 
 def abs_path(cfg: dict, p: str) -> str:

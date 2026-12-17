@@ -56,7 +56,9 @@ def test_platform_pub_counts(db):
 def test_downloaded_today(db):
     i = _add(db)
     db.update(i, downloaded_at=int(time.time()))
-    assert db.downloaded_today() == 1
+    manual = _add(db, sid="manual")
+    db.update(manual, downloaded_at=int(time.time()), download_quota=0)
+    assert db.downloaded_today() == 1          # 手动点名/片库下载不占自动批量额度
 
 
 def test_dup_title_exists(db):

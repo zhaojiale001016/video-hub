@@ -415,7 +415,7 @@ def clip_to_item(db, cfg: dict, clip_id: int) -> int:
     if iid is None:
         old = db.find_source("local", f"clip-{clip_id}") or {}
         return int(old.get("id") or 0)
-    item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir"))) / str(iid)
+    item_dir = Path(C.abs_path(cfg, C.get_setting(cfg, "download_dir") or "data/downloads")) / str(iid)
     item_dir.mkdir(parents=True, exist_ok=True)
     dst = item_dir / ("video" + src.suffix.lower())
     shutil.copy2(src, dst)

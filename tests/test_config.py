@@ -15,6 +15,21 @@ def test_deep_merge_nested():
     assert base == {"a": {"x": 1, "y": 9, "z": 4}, "b": 3}
 
 
+def test_deep_merge_null_is_delete_tombstone():
+    """overrides 里 null 是删除符: map 项删除不能靠整表快照, 否则 yaml 后续编辑被遮蔽。"""
+    base = {"a": {"x": 1, "y": 2}, "b": 3}
+    C._deep_merge(base, {"a": {"x": None, "z": 4}, "b": None})
+    assert base == {"a": {"y": 2, "z": 4}}
+
+
+def test_merge_patch_preserves_tombstones_while_merging_sparse_updates():
+    patch_store = {"providers": {"t1": {"kind": "torznab", "api_key": "k"}}}
+    C.merge_patch(patch_store, {"providers": {"t1": {"enabled": False}}})
+    assert patch_store["providers"]["t1"] == {"kind": "torznab", "api_key": "k", "enabled": False}
+    C.merge_patch(patch_store, {"providers": {"t1": None}})
+    assert patch_store["providers"]["t1"] is None
+
+
 def test_get_setting_default():
     cfg = {"settings": {"x": 5}}
     assert C.get_setting(cfg, "x") == 5

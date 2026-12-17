@@ -119,6 +119,9 @@ MIGRATIONS = [
        ALTER TABLE series ADD COLUMN follow_season INTEGER DEFAULT 0;
        ALTER TABLE series ADD COLUMN follow_seen TEXT DEFAULT '';
        ALTER TABLE series ADD COLUMN followed_at INTEGER DEFAULT 0;""",
+    # v12: 是否占每日下载额度——手动点名/片库处理可强制下载但不消耗自动批量额度;
+    # 老库无法追溯来源, 默认 1 保持保守口径
+    """ALTER TABLE items ADD COLUMN download_quota INTEGER DEFAULT 1;""",
 ]
 
 
@@ -600,8 +603,8 @@ class DB:
             (series_id,)).fetchall()]
 
     def downloaded_today(self) -> int:
-        """今日完成下载的条数，用于每日下载额度。"""
+        """今日计入额度的完成下载数。手动点名/片库 download_quota=0, 不消耗自动批量额度。"""
         start = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
         return self.conn.execute(
-            "SELECT COUNT(*) c FROM items WHERE downloaded_at >= ?", (start,)
+            "SELECT COUNT(*) c FROM items WHERE downloaded_at >= ? AND download_quota = 1", (start,)
         ).fetchone()["c"]
