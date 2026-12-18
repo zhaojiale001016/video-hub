@@ -1145,7 +1145,10 @@ def collections_sync():
 def collections_preview():
     """各平台合集现状预览: B站已有合集列表 + 当前库存/已发布稿件按分类器推演需要的合集名。"""
     from pipeline import collections as coll
-    items = db.list_items(limit=500)
+    import time as _t
+    cutoff = int(_t.time()) - 90 * 86400
+    items = [it for it in db.list_items(limit=500)
+             if (it.get("published_at") or 0) >= cutoff or it.get("status") == "ready"]
     wanted = coll.wanted_names(
         [it for it in items if not it.get("series_id")], cfg)
     assignments = []
