@@ -198,11 +198,24 @@ async def kuaishou_create(state: str, name: str, headed: bool = False):
                 return False, "未找到创建按钮"
             await btn.click(timeout=5000)
             await page.wait_for_timeout(4000)
-            txt = await page.evaluate("() => document.body.innerText")
-            for kw in ("已存在", "重复", "失败", "错误"):
+            # 成败只看弹层(modal)文字: 成功后页面常态文案里也可能带"重复"等字样,
+            # 扫全文会把成功误报成失败(2026-12 实测: 合集实际已创建却被归进 existing)。
+            txt = await page.evaluate("""() => {
+                const m = Array.from(document.querySelectorAll('.ant-modal, [class*="modal"], [class*="dialog"], [role="dialog"], [class*="Message"], [class*="message"]'))
+                    .filter(e => e.offsetParent !== null)
+                    .map(e => (e.innerText||'').trim()).filter(Boolean).join(' | ');
+                return m.slice(0, 200);
+            }""")
+            for kw in ("已存在", "重复", "失败", "错误", "出错"):
                 if kw in txt:
-                    i = txt.index(kw)
-                    return False, txt[max(0, i - 20):i + 40].replace("\n", " ")[:100]
+                    return False, txt.replace("\n", " ")[:100]
+            # 弹层还在(无论成败提示)则按掉确认, 别留残层
+            try:
+                cfm = page.locator('[class*="dialog"] button:has-text("确认"), .ant-modal button:has-text("确认"), [class*="modal"] button:has-text("确认")').first
+                if await cfm.count():
+                    await cfm.click(timeout=2000)
+            except Exception:
+                pass
             return True, "created"
         except Exception as e:
             return False, str(e)[:150]

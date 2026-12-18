@@ -84,6 +84,33 @@ def create_one(platform: str, name: str, cfg: dict, headed: bool = False,
     return bool(r.get("ok")), str(r.get("msg") or r.get("error") or "")
 
 
+def _state_path(cfg: dict) -> Path:
+    return Path(C.abs_path(cfg, "data")) / "collections_state.json"
+
+
+def _state_load(cfg: dict) -> dict:
+    try:
+        return json.loads(_state_path(cfg).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _state_mark(cfg: dict, platform: str, names: list) -> None:
+    """把"已确认存在"的合集名写进本地缓存(创建成功/重名错误都算)。
+
+    快手没有列表接口, 不缓存的话每次 sync 都要把全部名字逐个撞一遍重名错误,
+    每个都要开一遍浏览器(~40s)。缓存失效场景: 用户在平台上手动删了合集——
+    投稿按名勾选静默跳过, 危害可控; 删掉 data/collections_state.json 即可重建。"""
+    st = _state_load(cfg)
+    cur = set(st.get(platform) or [])
+    cur.update(n for n in names if n)
+    st[platform] = sorted(cur)
+    try:
+        _state_path(cfg).write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        log.warning("合集状态缓存写入失败: %s", e)
+
+
 def sync_platform(platform: str, names: list[str], cfg: dict,
                   headed: bool = False, kw_map: dict | None = None) -> dict:
     """为一个 sau 平台创建缺失合集。返回 {created, existing, failed}。"""
@@ -92,20 +119,23 @@ def sync_platform(platform: str, names: list[str], cfg: dict,
     if not _cookie_state(cfg, platform):
         return {"skipped": True, "reason": "无登录cookie"}
     existing = list_platform(platform, cfg)
+    cached = set((_state_load(cfg).get(platform)) or [])
     out = {"created": [], "existing": [], "failed": []}
     for name in names:
         tn = trunc_name(platform, name)
         if not tn:
             continue
-        if tn in existing or tn in out["created"]:
+        if tn in existing or tn in cached or tn in out["created"]:
             out["existing"].append(tn)
             continue
         ok, msg = create_one(platform, tn, cfg, headed=headed,
                              keywords=(kw_map or {}).get(tn) or (kw_map or {}).get(name))
         if ok:
             out["created"].append(tn)
+            _state_mark(cfg, platform, [tn])
         elif "已存在" in msg or "重复" in msg:
             out["existing"].append(tn)
+            _state_mark(cfg, platform, [tn])
         else:
             out["failed"].append({"name": tn, "error": msg})
         import time as _t
