@@ -102,6 +102,11 @@ VIEWS.platforms = {
   render() {
     $("view").innerHTML = `<div class="page">
       <div class="page-h"><p>开关打开即进入投递矩阵。「创作中心」等链接在当前浏览器新开标签；「带登录态打开」用本机的自动化浏览器（已登录的那个）。</p></div>
+      <div class="card" id="collCard"><div class="row"><div class="grow"><b>合集归集</b>
+        <div class="faint small">发布时自动按内容归进对应合集。B站/微博/YouTube 投稿时自动建+挂；抖音/快手需先在这里把合集建出来（抖音平台强制要求合集至少带 2 个已发布同主题作品）。</div></div>
+        <button class="btn sm" onclick="collPreview(this)" title="干跑分类器, 看库存稿件会归进哪些合集">预览归集</button>
+        <button class="btn sm pri" onclick="collSync(this)" title="为抖音/快手创建缺失合集(浏览器自动化, 每个合集要勾同主题作品, 需一两分钟)">同步合集到平台</button></div>
+        <div id="collOut" class="small" style="margin-top:6px"></div></div>
       <div class="pgrid" id="platGrid"></div></div>`;
     return loadPlats();
   },
@@ -143,6 +148,24 @@ async function loadPlats() {
           <button class="btn sm" onclick="platOpen('${id}',this)" title="带登录态在本机浏览器打开创作中心">${ic("ext", "sm")}带登录态打开</button></div></div>`;
     }).join(""));
   } catch (e) { toast(e.message, "err"); }
+}
+async function collSync(btn) {
+  await act(btn, async () => {
+    const r = await api("/api/collections/sync", "POST");
+    toast(`合集同步任务已启动(#${r.job_id}), 在「任务」页看进度; 抖音每个合集要勾选同主题作品, 请别操作弹出的浏览器`, "ok");
+  });
+}
+async function collPreview(btn) {
+  await act(btn, async () => {
+    const r = await api("/api/collections/preview");
+    const rows = (r.wanted || []).map(n => {
+      const cnt = (r.assignments || []).filter(a => a.collection === n).length;
+      return `<span class="tag" title="${cnt} 件库存会归进来">${esc(n)} · ${cnt}</span>`;
+    }).join(" ");
+    const bili = (r.bilibili || []).map(b => `<span class="tag ok">${esc(b.title)}(已有)</span>`).join(" ");
+    $("collOut").innerHTML = `<div class="row wrap gap-s" style="margin-top:4px">${rows || '<span class="faint">库存暂无可归集稿件</span>'}</div>
+      ${bili ? `<div class="row wrap gap-s" style="margin-top:4px"><span class="faint">B站已有:</span>${bili}</div>` : ""}`;
+  });
 }
 async function platLogin(pid, btn) { await act(btn, async () => { await api(`/api/platforms/${pid}/login`, "POST"); toast("登录浏览器已弹出, 请扫码; 完成后点右上角刷新", "ok"); }); }
 async function platOpen(pid, btn) { await act(btn, async () => { const r = await api(`/api/platforms/${pid}/open`, "POST", {target: "home"}); toast(`已在本机浏览器打开 ${r.url || pid}`, "ok"); }); }
@@ -245,6 +268,9 @@ const SGROUPS = [
   ["settings.sau_upload_min_mb_s", "上传保底速率 (MB/s)", "float", "默认 1.5: sau 平台按文件大小延长上传预算, 防大文件慢上行被误杀"],
   ["settings.sau_upload_timeout_cap_s", "单平台超时上限 (秒)", "int", "默认 10800(3小时); 仅快手/抖音/小红书等浏览器自动化平台"],
   ["missions.match", "活动匹配关键词", "dict", "JSON: 线名 → 关键词数组; 具体项目词比泛词更可靠"],
+  ["collections.enabled", "自动归集到合集", "bool", "发布时按分类器归集: B站API全自动建+塞; 微博/YouTube投稿时自建; 抖音/快手需先在「同步合集」创建"],
+  ["collections.line_fallback", "线名兜底成合集", "bool", "无规则/前缀命中时用内容线中文名当合集名; 关闭则只有命中规则才归集"],
+  ["collections.rules", "合集归类规则", "dict", "JSON对象: {合集名: {keywords:[], exclude:[]}}, 键序=优先级, 匹配标题/标签/来源; exclude 负向词优先"],
   ["settings.cover_line_policy", "内容线封面策略", "dict", 'JSON: 线名 → auto(取图+压字) | plain(不压字) | manual(等人工上传)。例 {"local":"manual"}'],
   ["settings.sau_headed_platforms", "有头浏览器平台", "csv", "高级兜底: 这些 sau 平台弹真实浏览器便于人工过验证码; 优先用「平台」页分平台 headed"],
  ]],
@@ -379,6 +405,8 @@ const UI_DEFAULTS = {
   "settings.series_keep_files": true,
   "missions.enabled": true,
   "missions.llm": true,
+  "collections.enabled": true,
+  "collections.line_fallback": true,
   "subtitles.enabled": false,
   "subtitles.burn": true,
   "dub.enabled": false,

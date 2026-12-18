@@ -289,6 +289,17 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
     in_series = _series.is_series(item)
     if in_series:
         item["_collection"] = ((db.get_series(item["series_id"]) or {}).get("collection") or "").strip()
+    collection_name = ""
+    if in_series:
+        collection_name = item.get("_collection") or ""
+    else:
+        # 非片库条目: 智能归集(规则/标题前缀/线级兜底)。sau 各腿发布时按名勾选,
+        # 空串=不归集。私密稿也照常算(对 sau 无副作用), 仅B站侧跳过私密挂载。
+        # 存局部变量: missions 分支会重取 item, 发布前再断言回 _collection。
+        from . import collections as _coll
+        if _coll.enabled(cfg):
+            collection_name = _coll.classify(item, cfg)
+    item["_collection"] = collection_name
     enabled_multi = multipub.enabled_platforms(cfg)
     want_bili = (sel is None or "bilibili" in sel) and "bilibili" not in done
     base = enabled_multi if sel is None else [p for p in sel if p != "bilibili"]
@@ -369,6 +380,7 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
             return "DRY: sau-only " + ",".join(sorted(multi_wanted))
         merged = dict(prev)
         merged.setdefault("bilibili", {"ok": None, "name": "B站", "msg": "未勾选"})
+        item["_collection"] = item.get("_collection") or collection_name
         extra = multipub.publish_all(item, cfg, allow=multi_wanted,
                                      on_result=_leg_saver(item_id, db, merged))
         cut = jobctl.stop_requested() and multi_wanted - {r["platform"] for r in extra}
@@ -384,6 +396,17 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
                      "OK" if r["ok"] else r["msg"][-120:])
         from . import progress as _prog
         _prog.clear(item_id)
+        # B站合集补挂: sau-only 路径不经过B站腿, 但补投场景常带历史 bvid——
+        # 在这里挂载(无合集自动建), 与主路径同一语义: best-effort 只记账。
+        if item.get("bvid") and not private and collection_name and not in_series \
+                and not (((merged.get("bilibili") or {}).get("collection") or {}).get("ok")):
+            from . import collections as _coll
+            if _coll.enabled(cfg):
+                cr2 = _coll.bili_assign(item, cfg, collection_name, item["bvid"])
+                merged.setdefault("bilibili", {"ok": None, "name": "B站"})["collection"] = cr2
+                db.update(item_id, extra_pub=json.dumps(merged, ensure_ascii=False))
+                log.info("item %s B站合集「%s」(sau-only): %s", item_id, cr2.get("name"),
+                         "已归集" if cr2.get("ok") else "未归集-" + str(cr2.get("msg", ""))[:80])
         if any(r["ok"] for r in extra):
             db.mark_published(item_id, item.get("bvid") or "", "仅多平台投递")
             if _should_delete(item, cfg) \
@@ -509,6 +532,7 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
     # 多平台投递: 无论B站成败, 剩余勾选平台照常执行
     extra = []
     if multi_wanted:
+        item["_collection"] = item.get("_collection") or collection_name
         try:
             extra = multipub.publish_all(item, cfg, allow=multi_wanted,
                                          on_result=_leg_saver(item_id, db, results))
@@ -518,6 +542,18 @@ def _publish(item_id: int, cfg: dict, db: DB, dry_run: bool, force: bool) -> str
                              "OK" if r["ok"] else r["msg"][-120:])
         except Exception as e:
             log.warning("multipub error: %s", e)
+    # B站合集归集: bvid 确认后 best-effort 挂载(无合集自动建+封面复用)。
+    # 必须在最终 extra_pub 落盘前做, 结果一并记账; 失败只影响 collection 字段, 不动发布结论。
+    final_bvid = bvid or item.get("bvid") or ""
+    bili_leg = results.get("bilibili") or {}
+    if final_bvid and not private and collection_name and not in_series \
+            and not (bili_leg.get("collection") or {}).get("ok"):
+        from . import collections as _coll
+        if _coll.enabled(cfg):
+            cr = _coll.bili_assign(item, cfg, collection_name, final_bvid)
+            results.setdefault("bilibili", {"ok": bool(final_bvid), "name": "B站"})["collection"] = cr
+            log.info("item %s B站合集「%s」: %s", item_id, cr.get("name"),
+                     "已归集" if cr.get("ok") else "未归集-" + str(cr.get("msg", ""))[:80])
     db.update(item_id, extra_pub=json.dumps(results, ensure_ascii=False))
     progress.clear(item_id)   # multipub 各阶段进度兜底清理
 

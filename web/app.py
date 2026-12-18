@@ -1047,6 +1047,124 @@ def platform_meta_backfill():
     return {"job_id": _run_or_409("platform-meta-backfill", _platform_meta_backfill_job)}
 
 
+def _collections_backfill_job() -> dict:
+    """B站已发布稿件批量补挂合集(无合集自动建)。只处理: 有bvid、非私密、非片库、
+    extra_pub.bilibili.collection.ok 不为 true 的条目。接口限流保守串行。"""
+    from pipeline import collections as coll
+    from pipeline import multipub as mp
+    items = [it for it in db.list_items(status="published", limit=1000)
+             if it.get("bvid") and not it.get("series_id")
+             and (it.get("visibility") or "") != "private"]
+    done, failed, skipped = 0, 0, 0
+    details = []
+    for it in items:
+        try:
+            ep = json.loads(it.get("extra_pub") or "{}")
+        except Exception:
+            ep = {}
+        if ((ep.get("bilibili") or {}).get("collection") or {}).get("ok"):
+            skipped += 1
+            continue
+        name = coll.classify(it, cfg)
+        if not name:
+            skipped += 1
+            continue
+        r = coll.bili_assign(it, cfg, name, it["bvid"])
+        if r.get("ok"):
+            done += 1
+            ep.setdefault("bilibili", {})["collection"] = r
+            db.update(it["id"], extra_pub=json.dumps(ep, ensure_ascii=False))
+            details.append({"id": it["id"], "collection": name})
+        else:
+            failed += 1
+            details.append({"id": it["id"], "collection": name, "error": r.get("msg", "")[:100]})
+        import time as _t
+        _t.sleep(1.5)      # 每条2~3个接口调用, 压节奏防风控
+    return {"ok": True, "assigned": done, "failed": failed, "skipped": skipped,
+            "details": details[:50]}
+
+
+@app.post("/api/collections/backfill")
+def collections_backfill():
+    """B站已发布稿件批量补挂合集(后台任务)。"""
+    return {"job_id": _run_or_409("collections-backfill", _collections_backfill_job)}
+
+
+def _collections_sync_job() -> dict:
+    """为 sau 系平台创建缺失合集(浏览器自动化, 低频操作)。
+
+    名字来源: 近 90 天已发布 + 当前 ready 库存按分类器推演;
+    微博/YouTube 投稿时自动新建不用管, 视频号/小红书当前无创建自动化。"""
+    from pipeline import collections as coll
+    from pipeline import saucollections as scoll
+    import time as _t
+    cutoff = int(_t.time()) - 90 * 86400
+    items = [it for it in db.list_items(status="published", limit=500)
+             if (it.get("published_at") or 0) >= cutoff and not it.get("series_id")]
+    items += [it for it in db.list_items(status="ready", limit=500) if not it.get("series_id")]
+    names = coll.wanted_names(items, cfg)
+    out = {"wanted": names, "platforms": {}}
+    for pid in multipub.enabled_platforms(cfg):
+        if pid in ("weibo", "youtube", "xiaohongshu"):
+            continue     # 微博/YouTube 投稿时自建; 小红书无合集概念挂载
+        # 抖音创建合集要勾选≥2个同主题已发布作品: 搜索词首选"我们自己发布到该平台、
+        # 且被分类器归进这个合集的稿件标题片段"(精确命中), 规则关键词兜底。
+        kw_map = {}
+        if pid == "douyin":
+            from pipeline import pmeta as _pm
+            for it in items:
+                ep = it.get("extra_pub") or {}
+                if not ((ep.get("douyin") or {}).get("ok")):
+                    continue
+                cname = coll.classify(it, cfg)
+                if not cname:
+                    continue
+                t = ((_pm.variant(it, "douyin") or {}).get("title") or it.get("title") or "").strip()[:16]
+                if t:
+                    kw_map.setdefault(cname, [])
+                    if t not in kw_map[cname]:
+                        kw_map[cname].append(t)
+        for n in names:
+            kws = kw_map.get(n) or []
+            if len(kws) < 2:
+                kws = kws + [k for k in coll.rule_keywords(n, cfg) if k not in kws]
+            kw_map[n] = kws[:6]
+        r = scoll.sync_platform(pid, names, cfg, headed=bool(
+            (cfg.get("extra_platforms") or {}).get(pid, {}).get("headed")), kw_map=kw_map)
+        out["platforms"][pid] = r
+    return {"ok": True, **out}
+
+
+@app.post("/api/collections/sync")
+def collections_sync():
+    """为抖音/快手等平台创建缺失合集(浏览器自动化后台任务)。"""
+    return {"job_id": _run_or_409("collections-sync", _collections_sync_job)}
+
+
+@app.get("/api/collections/preview")
+def collections_preview():
+    """各平台合集现状预览: B站已有合集列表 + 当前库存/已发布稿件按分类器推演需要的合集名。"""
+    from pipeline import collections as coll
+    items = db.list_items(limit=500)
+    wanted = coll.wanted_names(
+        [it for it in items if not it.get("series_id")], cfg)
+    assignments = []
+    for it in items:
+        if it.get("series_id"):
+            continue
+        cname = coll.classify(it, cfg)
+        if cname:
+            assignments.append({"id": it["id"], "title": (it.get("title") or "")[:40],
+                                "collection": cname, "status": it.get("status")})
+    out = {"wanted": wanted, "bilibili": [], "assignments": assignments[:200]}
+    try:
+        out["bilibili"] = [{"id": x["id"], "title": x["title"]}
+                           for x in coll.bili_list_seasons(cfg)]
+    except Exception as e:
+        out["bilibili_error"] = str(e)[:150]
+    return out
+
+
 @app.delete("/api/items/{item_id}/files")
 def delete_files(item_id: int):
     """手动清理稿件本地文件(视频+封面+字幕目录)。仅已发布条目可用;
@@ -2540,6 +2658,10 @@ SETTINGS_SCHEMA = {
         "line_icons": dict},                 # {线slug: ["emoji","显示名"]}, 前端图标映射
     "extra_platforms": {"*": dict},   # 任意 sau 平台: {平台id: {enabled,account,cover,offset_min,headed,declaration}}
     "missions": {"enabled": bool, "llm": bool, "match": dict},
+    "collections": {                        # 多平台合集归集
+        "enabled": bool,                    # 总开关(默认开): 关掉则发布时不归集不挂载
+        "line_fallback": bool,              # 无规则/前缀命中时是否用线名兜底成合集(默认开)
+        "rules": dict},                     # {合集名: {keywords[], exclude[]}} 键序=优先级
     "dub": {
         "enabled": bool, "mode": str, "backend": str, "voice": str,
         "speed": float, "pitch": int, "bg_volume": float, "max_speed": float,

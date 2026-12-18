@@ -197,6 +197,21 @@ extra_platforms:
   #          原创声明是视频号创作者分成计划的参与前提; 搬运内容勾原创会被平台处罚, 慎用 always
   # douyin: {enabled: false, account: "main"}   # 抖音(示例, 登录后开启)
 
+# 多平台合集归集: 发布时自动把稿件归入合集——有合集就用, 没有就建。
+# 能力: B站=发布后API全自动(建+塞); 微博/YouTube=投稿时选, 没有自动新建(sau内置);
+#       抖音/快手/视频号=投稿时按名勾选(sau), 合集需在「同步合集」任务里提前创建。
+# 分类器优先级: 源级 collection 覆盖 → rules 顺序匹配(exclude 负向词优先) → 标题【前缀】 → 线名兜底。
+collections:
+  enabled: true
+  line_fallback: true    # 无规则命中时用内容线中文名兜底成合集; false=只有命中才归集
+  rules:              # {合集名: {keywords[], exclude[]}} 插入序=优先级; exclude 负向词优先
+    LOL电竞高光:
+      keywords: [LOL, 英雄联盟]
+      exclude: [动画, 真人剧, 短剧, animation]   # 防止剧场类混进赛事高光合集
+    篮球高光:
+      keywords: [NBA, 篮球, 街球]
+      exclude: [动画, 剧场, animation]
+
 # 自动参加B站投稿活动(投稿页"参与活动"，需已登录)
 missions:
   enabled: true

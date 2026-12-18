@@ -345,7 +345,8 @@ def publish_to(platform: str, item: dict, cfg: dict, timeout: int | None = None)
     if private:
         cmd += PRIVATE_OK[platform]
     if item.get("_collection") and platform in _COLLECTION_ARG:
-        cmd += [_COLLECTION_ARG[platform], str(item["_collection"])]
+        from . import saucollections as _sc
+        cmd += [_COLLECTION_ARG[platform], _sc.trunc_name(platform, str(item["_collection"]))]
     # 自主声明(仅抖音 sau 命令支持): extra_platforms.douyin.declaration="内容由AI生成"
     # 显式才标, 默认不标——误标会误导平台且损害真实视频分发;
     # 配到其他平台会 rc=2 恒败, 故做能力白名单
