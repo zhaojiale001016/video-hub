@@ -1113,7 +1113,7 @@ def _collections_sync_job() -> dict:
         if pid == "douyin":
             from pipeline import pmeta as _pm
             for it in items:
-                ep = it.get("extra_pub") or {}
+                ep = _parse_json_field(it.get("extra_pub"), {})
                 if not ((ep.get("douyin") or {}).get("ok")):
                     continue
                 cname = coll.classify(it, cfg)
